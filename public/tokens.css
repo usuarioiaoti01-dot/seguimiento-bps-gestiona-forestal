@@ -43,6 +43,12 @@
   --today-fill: #e8ebf6;
   --scrim: rgba(20, 26, 14, 0.45);
   --scrim-foto: rgba(20, 26, 14, 0.72);
+  --ingreso-cielo: #eef0e6;
+  --ingreso-crema: #f4f0e5;
+  --ingreso-arena: #e4dac6;
+  --ingreso-follaje: rgba(169, 174, 152, 0.55);
+  --ingreso-tierra: rgba(128, 119, 108, 0.42);
+  --ingreso-brote: rgba(153, 199, 115, 0.22);
   --shadow-pop: 0 4px 16px rgba(31, 38, 23, 0.14);
   --shadow-tooltip: 0 4px 16px rgba(31, 38, 23, 0.14);
 }
@@ -89,6 +95,12 @@
   --today-fill: #1e2440;
   --scrim: rgba(0, 0, 0, 0.6);
   --scrim-foto: rgba(20, 26, 14, 0.72);
+  --ingreso-cielo: #1a1e15;
+  --ingreso-crema: #171610;
+  --ingreso-arena: #211d16;
+  --ingreso-follaje: rgba(84, 81, 69, 0.55);
+  --ingreso-tierra: rgba(39, 33, 27, 0.8);
+  --ingreso-brote: rgba(153, 199, 115, 0.1);
   --shadow-pop: 0 4px 16px rgba(0, 0, 0, 0.5);
   --shadow-tooltip: 0 4px 16px rgba(0, 0, 0, 0.5);
 }
@@ -136,6 +148,12 @@
     --today-fill: #1e2440;
     --scrim: rgba(0, 0, 0, 0.6);
     --scrim-foto: rgba(20, 26, 14, 0.72);
+    --ingreso-cielo: #1a1e15;
+    --ingreso-crema: #171610;
+    --ingreso-arena: #211d16;
+    --ingreso-follaje: rgba(84, 81, 69, 0.55);
+    --ingreso-tierra: rgba(39, 33, 27, 0.8);
+    --ingreso-brote: rgba(153, 199, 115, 0.1);
     --shadow-pop: 0 4px 16px rgba(0, 0, 0, 0.5);
   --shadow-tooltip: 0 4px 16px rgba(0, 0, 0, 0.5);
   }

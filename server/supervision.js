@@ -100,6 +100,11 @@ function crearSupervision({ servicio, repo, almacen, contrataciones }) {
     for (const g of porActividad.values()) {
       const cambios = { ...g.cambios };
       if (g.subs.length) { cambios.subactividades = JSON.stringify(g.subs); cambios.avance = servicio.avanceDeSubs(g.subs); }
+      // fechas reales: las del parte en que empezó (avance > 0) o terminó (100 %), si aún no tenía
+      const av = Number(cambios.avance ?? g.previa.avance) || 0;
+      // (un parte con fecha anterior al inicio real registrado lo adelanta: se registró después, pero ocurrió antes)
+      if (av > 0 && (!g.previa.inicio_real || e.fecha < String(g.previa.inicio_real).slice(0, 10))) cambios.inicio_real = e.fecha;
+      if (av >= 100 && !g.previa.fin_real) cambios.fin_real = e.fecha;
       const { cambios: finales } = servicio.consolidarActividad(g.previa, filtrarColumnas('actividad', cambios), hoy, null);
       delete finales.plan_id;
       cambiosPorActividad.push({ a: g.previa, cambios: finales });
@@ -183,15 +188,20 @@ function crearSupervision({ servicio, repo, almacen, contrataciones }) {
   /** entrada: { fecha, documento (token: PDF, Word, Excel o imagen), observacion?, revision } — presentación o subsanación. */
   async function presentar(id, entrada, ctx) {
     const x = entrada || {};
-    const { e, k, c } = await contextoEntregable(id);
+    const { d, e, k, c } = await contextoEntregable(id);
     if (!['PENDIENTE', 'OBSERVADO'].includes(e.estado)) throw error(409, `${nombreE(e)} está ${e.estado.toLowerCase()}: no se puede presentar`);
     const subsana = e.estado === 'OBSERVADO';
+    // con el plan en seguimiento, presentar el entregable concluye las actividades de su hito que seguían pendientes
+    const cierres = subsana ? [] : servicio.cierresPorPresentacion(d, c.consultor_id, e, x.fecha);
     fechaValida(x.fecha, { desde: subsana ? e.fecha_observacion : k.fecha_inicio, rotulo: subsana ? 'subsanación' : 'presentación' });
     exigirRevision(x.revision, e.revision, 'el entregable');
     const obs = x.observacion ? String(x.observacion).trim().slice(0, 1000) : undefined;
-    const r = await conDocumento(x.documento, { tipo: 'ENTREGABLE', e, c, rotulo: subsana ? 'el documento de la subsanación' : 'el documento del entregable', obligatorio: true, soloPdf: false }, ctx, () =>
-      repo.actualizar('entregable_servicio', e.entregable_servicio_id, subsana ? { estado: 'SUBSANADO', fecha_subsanacion: x.fecha, ...(obs ? { observacion: obs } : {}) } : { estado: 'PRESENTADO', fecha_presentacion: x.fecha, ...(obs ? { observacion: obs } : {}) },
-        { revision: x.revision, usuario: ctx.usuario, origen: ctx.origen || 'UI', consultor_id: c.consultor_id, motivo: `${subsana ? 'Subsanación' : 'Presentación'} del ${nombreE(e)} el ${ff(x.fecha)}${!subsana && e.fecha_limite && x.fecha > e.fecha_limite ? ` (${aDia(x.fecha) - aDia(e.fecha_limite)} día(s) después de la fecha límite)` : ''}` }));
+    const r = await conDocumento(x.documento, { tipo: 'ENTREGABLE', e, c, rotulo: subsana ? 'el documento de la subsanación' : 'el documento del entregable', obligatorio: true, soloPdf: false }, ctx, () => repo.transaccion(async (tx) => {
+      const fila = await tx.actualizar('entregable_servicio', e.entregable_servicio_id, subsana ? { estado: 'SUBSANADO', fecha_subsanacion: x.fecha, ...(obs ? { observacion: obs } : {}) } : { estado: 'PRESENTADO', fecha_presentacion: x.fecha, ...(obs ? { observacion: obs } : {}) },
+        { revision: x.revision, usuario: ctx.usuario, origen: ctx.origen || 'UI', consultor_id: c.consultor_id, motivo: `${subsana ? 'Subsanación' : 'Presentación'} del ${nombreE(e)} el ${ff(x.fecha)}${!subsana && e.fecha_limite && x.fecha > e.fecha_limite ? ` (${aDia(x.fecha) - aDia(e.fecha_limite)} día(s) después de la fecha límite)` : ''}` });
+      for (const o of cierres) await tx.actualizar('actividad', o.actividad_id, o.cambios, { revision: o.revision, usuario: ctx.usuario, origen: 'SISTEMA', consultor_id: c.consultor_id, motivo: o.motivo });
+      return { ...fila, actividades_concluidas: cierres.map((o) => o.numero) };
+    }));
     await servicio.recalcularYGuardar(ctx.usuario, `${subsana ? 'Subsanación' : 'Presentación'} del ${nombreE(e)}`);
     return r;
   }
@@ -245,7 +255,100 @@ function crearSupervision({ servicio, repo, almacen, contrataciones }) {
     return { ...r, os_culminada: culmina, proyecto_concluido: concluye };
   }
 
-  return { registrarParte, listarPartes, presentar, observar, conformidad };
+  // ================================================================ acciones ejecutadas por actividad
+  /**
+   * Ritmo de una actividad (o subactividad): cuántos días tiene en el plan, cuánto vale un día de trabajo en
+   * porcentaje (100 / días) y cuánto se esperaría tener a la fecha. Días hábiles (el plan se formula en hábiles).
+   */
+  function ritmo(cal, inicio, fin, avance, hoy) {
+    const ini = aDia(inicio); const f = aDia(fin); const h = aDia(hoy);
+    const dias = Math.max(1, cal.duracion(ini, f));
+    const transcurridos = h < ini ? 0 : cal.duracion(ini, Math.min(h, f));
+    const porDia = Math.round((100 / dias) * 100) / 100;
+    return { dias, por_dia: porDia, transcurridos, esperado: Math.min(100, Math.round((transcurridos * 100 / dias) * 100) / 100), avance: Number(avance) || 0 };
+  }
+
+  /**
+   * Acciones registradas de un profesional, agrupadas por actividad ({ actividad_id: [acción, …] }), de la más reciente
+   * a la más antigua. Cada acción es un ítem de un parte diario: fecha, lo hecho, avance anterior → alcanzado y documentos.
+   */
+  async function accionesDeConsultor(proyecto_id, consultor_id) {
+    const partes = await listarPartes(proyecto_id, { consultor_id, limite: 1000 });
+    const porActividad = {};
+    for (const p of partes) {
+      for (const i of p.items) {
+        (porActividad[i.actividad_id] = porActividad[i.actividad_id] || []).push({
+          parte_id: p.parte_id, fecha: p.fecha, descripcion: p.descripcion, justificacion: p.justificacion || null, registrado_por: p.modificado_por, registrado_en: p.registrado_en,
+          subactividad_indice: i.subactividad_indice ?? null, numero: i.numero, avance_anterior: i.avance_anterior === null || i.avance_anterior === undefined ? null : Number(i.avance_anterior), avance: Number(i.avance_reportado), comentario: i.comentario || null,
+          evidencias: p.evidencias,
+        });
+      }
+    }
+    for (const k of Object.keys(porActividad)) porActividad[k].sort((x, y) => String(y.fecha).slice(0, 10).localeCompare(String(x.fecha).slice(0, 10)) || y.parte_id - x.parte_id);
+    return porActividad;
+  }
+
+  /** Actividad con su plan, su profesional y su proyecto; el PROFESIONAL solo las suyas. */
+  async function contextoActividad(actividad_id, ctx) {
+    const d = await servicio.datos(true);
+    const a = d.actividades.find((x) => x.actividad_id === Number(actividad_id) && vivo(x));
+    if (!a) throw error(404, 'Actividad no encontrada');
+    const plan = d.planes.find((p) => p.plan_id === a.plan_id);
+    const c = plan && d.consultores.find((x) => x.consultor_id === plan.consultor_id);
+    if (!c) throw error(404, 'Actividad no encontrada');
+    if (ctx.rol === 'PROFESIONAL' && Number(ctx.consultor_id) !== c.consultor_id) throw error(403, 'Solo puede registrar acciones de sus propias actividades');
+    const proy = d.proyectos.find((p) => p.proyecto_id === c.proyecto_id) || null;
+    return { d, a, plan, c, proy };
+  }
+
+  /**
+   * Acciones ejecutadas de una actividad: cada registro es un parte diario con esa actividad (lo que se hizo, el
+   * avance que alcanzó y sus documentos). Trae el ritmo (cuánto vale un día de trabajo) de la actividad y de cada
+   * subactividad, y si se puede registrar.
+   */
+  async function accionesDeActividad(actividad_id, ctx) {
+    const { d, a, plan, c, proy } = await contextoActividad(actividad_id, ctx);
+    const hoy = hoyLima();
+    const cal = crearCalendario({ tipo: 'HABILES', feriados: (d.feriados || []).map((f) => f.fecha) });
+    const subs = servicio.subsDe(a);
+    let cursor = aDia(a.inicio_plan);
+    const subactividades = subs.map((s, i) => {
+      const ini = cal.siguienteLaborable(cursor); const fin = cal.finDesde(ini, s.d || 1); cursor = fin + 1;
+      return { indice: i, texto: s.t, avance: Number(s.a) || 0, inicio_plan: aFecha(ini), fin_plan: aFecha(fin), ritmo: ritmo(cal, aFecha(ini), aFecha(fin), s.a, hoy) };
+    });
+    const acciones = proy ? ((await accionesDeConsultor(proy.proyecto_id, c.consultor_id))[a.actividad_id] || []) : [];
+    let motivo_no = null;
+    if (!plan || SIN_SEGUIMIENTO.includes(plan.estado)) motivo_no = 'El plan de trabajo aún no está aprobado: las acciones se registran desde su aprobación';
+    else if (a.es_resumen || a.estado === 'ANULADA') motivo_no = 'Esta actividad no admite registro de avance';
+    else if (a.cierre_entregable === 'REGULARIZACION' && ctx.rol === 'PROFESIONAL') motivo_no = 'Concluida por la presentación de su entregable (regularización): no admite nuevos registros';
+    else if (!proy || proy.estado !== 'EN_EJECUCION') motivo_no = 'El proyecto no está en ejecución';
+    return {
+      actividad: { actividad_id: a.actividad_id, numero: a.numero, descripcion: a.descripcion, producto: a.producto || '', estado: a.estado, avance: Number(a.avance) || 0, inicio_plan: a.inicio_plan, fin_plan: a.fin_plan, inicio_real: a.inicio_real, fin_real: a.fin_real, hito_numero: a.hito_numero ?? null, revision: a.revision },
+      ritmo: ritmo(cal, a.inicio_plan, a.fin_plan, a.avance, hoy), subactividades, acciones, hoy,
+      parte_dias_atras: Number(parametro(d, 'PARTE_DIAS_ATRAS', 3)),
+      puede_registrar: !motivo_no, motivo_no,
+    };
+  }
+
+  /**
+   * Registra una acción ejecutada: qué se hizo (descripción), el avance alcanzado (de la actividad o de una de sus
+   * subactividades) y sus documentos (PDF, Word o imagen). Queda como parte diario con una sola actividad: el avance se
+   * aplica en la misma transacción, con su bitácora, y el equipo lo ve también en Supervisión diaria.
+   *   entrada: { fecha, descripcion, avance, subactividad_indice?, motivo_baja?, justificacion?, evidencias: [token] }
+   */
+  async function registrarAccion(actividad_id, entrada, ctx) {
+    const e = entrada || {};
+    const info = await accionesDeActividad(actividad_id, ctx);
+    if (!info.puede_registrar) throw error(409, info.motivo_no);
+    const { c, proy } = await contextoActividad(actividad_id, ctx);
+    return registrarParte(proy.proyecto_id, {
+      consultor_id: c.consultor_id, fecha: e.fecha, descripcion: e.descripcion, justificacion: e.justificacion,
+      items: [{ actividad_id: Number(actividad_id), subactividad_indice: e.subactividad_indice, avance: e.avance, comentario: e.motivo_baja }],
+      evidencias: e.evidencias,
+    }, ctx);
+  }
+
+  return { registrarParte, listarPartes, presentar, observar, conformidad, accionesDeActividad, accionesDeConsultor, registrarAccion };
 }
 
 module.exports = { crearSupervision };

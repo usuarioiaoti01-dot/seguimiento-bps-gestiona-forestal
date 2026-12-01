@@ -1,6 +1,7 @@
 'use strict';
 // Perfiles de usuario: Administrador, Jefe de Proyecto y Profesional (alcance, cuentas y claves).
 const test = require('node:test');
+const { hoyLima } = require('../server/motor/calendario');
 const assert = require('node:assert/strict');
 const os = require('os');
 const path = require('path');
@@ -144,25 +145,31 @@ test('Profesional: solo ve su propia información y no accede a nada más', asyn
   assert.equal((await p('POST', `/api/planes/${det.plan.plan_id}/actividades`, { numero: '99', descripcion: 'x' })).estado, 403, 'no crea actividades');
 });
 
-test('Profesional: solo modifica el estado y el avance de sus propias actividades', async () => {
+test('Profesional: no edita el plan en seguimiento; registra lo que hizo y su avance con «Acciones»', async () => {
   const p = cliente();
   const x = globalThis.__claves.CAC;
   await p.entrar(x.correo, 'ClaveCAC2026x1');
   const det = (await p('GET', `/api/consultores/${ids.CAC}`)).cuerpo;
-  const a = det.actividades.find((v) => !v.es_resumen && v.estado === 'PENDIENTE');
-  const ok = await p('PATCH', `/api/actividades/${a.actividad_id}`, { avance: 40, estado: 'EN_CURSO', revision: a.revision });
+  const a = det.actividades.find((v) => !v.es_resumen && v.estado === 'PENDIENTE' && !v.subactividades.length);
+  // la edición directa se rechaza, también el avance y el estado
+  for (const campo of [{ avance: 40 }, { estado: 'EN_CURSO' }, { descripcion: 'otra' }, { fin_plan: '2026-12-30' }]) {
+    const r = await p('PATCH', `/api/actividades/${a.actividad_id}`, { ...campo, revision: a.revision });
+    assert.equal(r.estado, 403, JSON.stringify(campo));
+  }
+  assert.equal((await p('PATCH', `/api/actividades/${a.actividad_id}/subactividades/0`, { avance: 50, revision: a.revision })).estado, 403);
+  // el avance entra por «Acciones» (con la acción y su fecha)
+  const info = await p('GET', `/api/actividades/${a.actividad_id}/acciones`);
+  assert.equal(info.estado, 200, JSON.stringify(info.cuerpo));
+  assert.equal(info.cuerpo.puede_registrar, true, 'el plan de GF2026 (RECIBIDO) está en seguimiento');
+  const ok = await p('POST', `/api/actividades/${a.actividad_id}/acciones`, { fecha: hoyLima(), descripcion: 'Avance del desarrollo de la actividad', avance: 40 });
   assert.equal(ok.estado, 200, JSON.stringify(ok.cuerpo));
   const luego = (await p('GET', `/api/consultores/${ids.CAC}`)).cuerpo.actividades.find((v) => v.actividad_id === a.actividad_id);
   assert.equal(Number(luego.avance), 40);
   assert.equal(luego.estado, 'EN_CURSO');
-  // cualquier otro campo, aunque se envíe a mano, se rechaza
-  for (const campo of [{ descripcion: 'otra' }, { fin_plan: '2026-12-30' }, { inicio_plan: '2026-11-20' }, { clasificacion: 'NUEVA' }, { observacion: 'x' }, { evidencia: 'x' }]) {
-    const r = await p('PATCH', `/api/actividades/${a.actividad_id}`, { ...campo, revision: luego.revision });
-    assert.equal(r.estado, 403, JSON.stringify(campo));
-  }
   // actividad de otro profesional
   const otra = (await admin('GET', `/api/consultores/${ids.ERB}`)).cuerpo.actividades.find((v) => !v.es_resumen);
-  assert.equal((await p('PATCH', `/api/actividades/${otra.actividad_id}`, { avance: 100, revision: otra.revision })).estado, 403);
+  assert.equal((await p('GET', `/api/actividades/${otra.actividad_id}/acciones`)).estado, 403);
+  assert.equal((await p('POST', `/api/actividades/${otra.actividad_id}/acciones`, { fecha: hoyLima(), descripcion: 'Intento sobre otra actividad', avance: 100 })).estado, 403);
   // queda en la bitácora con su usuario
   const bit = (await p('GET', `/api/bitacora?consultor_id=${ids.CAC}`)).cuerpo;
   assert.ok(bit.some((b) => b.usuario === x.correo && b.entidad === 'actividad'));

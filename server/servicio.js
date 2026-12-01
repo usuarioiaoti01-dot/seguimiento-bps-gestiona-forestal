@@ -9,6 +9,7 @@ const { recalcularPlan } = require('./motor/recalculo');
 const { construirEstado, coberturaLineaBase, parametro } = require('./motor/estado');
 const { ENTIDADES, filtrarColumnas } = require('./datos/entidades');
 const { MODALIDADES, ESTADOS_PROYECTO, ESTADOS_ABIERTOS, modalidadDe, configDe } = require('./modalidades');
+const { cierresPorEntregable, PRESENTADOS } = require('./hitos');
 
 // Columnas de la Orden de Servicio (db/17) que no se editan por la vía genérica (PATCH /api/contratos/:id)
 const COLUMNAS_CONTRATACION = ['fecha_notificacion', 'medio_notificacion', 'plazo_dias', 'fecha_fin', 'monto', 'estado_contratacion', 'contrato_anterior_id', 'fecha_culminacion', 'fecha_registro'];
@@ -144,8 +145,13 @@ function crearServicio(repo) {
     const d = await datos(true);
     const previa = d.actividades.find((a) => a.actividad_id === Number(id));
     if (!previa) throw error(404, 'Actividad no encontrada');
+    // concluida por regularización (su entregable ya estaba presentado al aprobarse el plan): el profesional no la cambia
+    if (previa.cierre_entregable === 'REGULARIZACION' && ctx.rol === 'PROFESIONAL') throw error(403, 'Esta actividad quedó concluida porque su entregable ya estaba presentado (regularización): no se puede modificar');
     const hoy = hoyLima();
-    const { cambios, reprograma, finRealAsumido } = consolidarActividad(previa, filtrarColumnas('actividad', cambiosEntrada), hoy, ctx.motivo);
+    const entrada = filtrarColumnas('actividad', cambiosEntrada);
+    delete entrada.cierre_entregable; // la marca la pone solo el sistema
+    const { cambios, reprograma, finRealAsumido } = consolidarActividad(previa, entrada, hoy, ctx.motivo);
+    if (previa.cierre_entregable && { ...previa, ...cambios }.estado !== 'CONCLUIDA') cambios.cierre_entregable = null; // reabierta
     delete cambios.plan_id;
     // Validar que el cambio no rompa el cálculo (p. ej., datos incoherentes)
     const copia = { ...d, actividades: d.actividades.map((a) => (a.actividad_id === previa.actividad_id ? { ...a, ...cambios } : a)) };
@@ -370,6 +376,18 @@ function crearServicio(repo) {
     consultor: () => {},
   };
 
+  /**
+   * Línea base: solo tiene sentido si el proyecto continúa uno anterior (sus entregables son la referencia). En la
+   * modalidad Orden de Servicio se indica con `es_continuidad` (no es columna: fija con_linea_base); el caso atípico
+   * GF2026 siempre la tiene y la gestión interna nunca.
+   */
+  function aplicarContinuidad(f, entrada, previa = {}) {
+    if (!entrada || !('es_continuidad' in entrada)) return;
+    const modalidad = f.modalidad || modalidadDe(previa.proyecto_id ? previa : null);
+    if (modalidad !== 'ORDEN_SERVICIO') return;
+    f.con_linea_base = entrada.es_continuidad === true || entrada.es_continuidad === 1 || entrada.es_continuidad === '1' || entrada.es_continuidad === 'true' ? 1 : 0;
+  }
+
   async function actualizarEntidad(entidad, id, entrada, ctx) {
     if (!VALIDADORES[entidad]) throw error(400, 'Entidad no editable por esta vía');
     const d = await datos(true);
@@ -386,6 +404,7 @@ function crearServicio(repo) {
       }
     }
     VALIDADORES[entidad](f, previa);
+    if (entidad === 'proyecto') aplicarContinuidad(f, entrada, previa);
     if (entidad === 'proyecto' && f.modalidad && f.modalidad !== modalidadDe(previa) && d.consultores.some((c) => c.proyecto_id === Number(id) && c.activo !== 0)) throw error(409, 'Con profesionales ya registrados no se puede cambiar la modalidad del proyecto');
     // El cierre formal (P9) se hace con «Cerrar proyecto» (cierre.js): exige el informe de cierre y las lecciones aprendidas
     if (entidad === 'proyecto' && f.estado === 'CERRADO' && previa.estado !== 'CERRADO') throw error(409, 'Para cerrar el proyecto use «Cerrar proyecto»: verifica los requisitos y pide el informe de cierre y las lecciones aprendidas');
@@ -503,6 +522,7 @@ function crearServicio(repo) {
     // Proyecto nuevo: modalidad ORDEN_SERVICIO salvo que se indique otra (o, por compatibilidad, que se deduzca de las características enviadas)
     if (entidad === 'proyecto' && !f.modalidad) f.modalidad = BANDERAS_PROYECTO.some((k) => k in (entrada || {})) ? modalidadDe({ ...BANDERAS_DEFECTO, ...Object.fromEntries(BANDERAS_PROYECTO.filter((k) => k in f).map((k) => [k, f[k] ? 1 : 0])) }) : 'ORDEN_SERVICIO';
     VALIDADORES[entidad](f);
+    if (entidad === 'proyecto') aplicarContinuidad(f, entrada);
     if (entidad === 'adenda') {
       f.tipo_periodo = 'ADENDA'; // los periodos ORIGINAL y AMPLIACION de una OS los crea solo contrataciones.js
       const k = d.contratos.find((x) => x.contrato_id === Number(f.contrato_id));
@@ -601,6 +621,74 @@ function crearServicio(repo) {
     return r;
   }
 
+  // ---------------------------------------------------------------- alertas vistas (db/21)
+  /**
+   * Clave estable de una alerta: código + profesional + título sin las cifras que cambian con los días («hace 69 días»,
+   * «69 días hábiles», fechas). Así la alerta quitada no reaparece al día siguiente, pero sí si es otra (otro código u
+   * otro entregable: «Entregable 1» se conserva).
+   */
+  const claveAlerta = (a) => `${a.codigo}|${a.consultor_id}|${String(a.titulo || '').replace(/\d{1,2}\/\d{1,2}\/\d{4}/g, '').replace(/\b\d+\s*d[ií]as?(\s+h[aá]biles|\s+calendario)?\b/gi, '').replace(/\s+/g, ' ').trim()}`.slice(0, 400);
+
+  /** Marca las alertas del profesional como vistas por `ctx.usuario` (las quita de su lista). */
+  async function marcarAlertasVistas(consultor_id, claves, ctx) {
+    const lista = [...new Set((Array.isArray(claves) ? claves : []).map((c) => String(c || '').slice(0, 400)).filter(Boolean))].slice(0, 100);
+    if (!lista.length) throw error(400, 'Marque al menos una alerta');
+    const ya = new Set((await repo.alertasVistas(ctx.usuario, consultor_id)).map((x) => x.clave));
+    const nuevas = lista.filter((c) => !ya.has(c));
+    if (nuevas.length) {
+      await repo.transaccion(async (t) => {
+        for (const clave of nuevas) await t.crear('alerta_vista', { usuario: ctx.usuario, consultor_id: Number(consultor_id), clave, codigo: clave.split('|')[0].slice(0, 40) }, { usuario: ctx.usuario, motivo: 'Alerta revisada: se quita de la lista del usuario', origen: ctx.origen || 'UI', consultor_id: Number(consultor_id) });
+      });
+    }
+    return { quitadas: nuevas.length };
+  }
+
+  /** Vuelve a mostrar las alertas que el usuario había quitado (baja lógica de las marcas). */
+  async function restaurarAlertas(consultor_id, ctx) {
+    const marcas = await repo.alertasVistas(ctx.usuario, consultor_id);
+    if (marcas.length) {
+      await repo.transaccion(async (t) => {
+        for (const m of marcas) await t.actualizar('alerta_vista', m.alerta_vista_id, { activo: 0 }, { usuario: ctx.usuario, motivo: 'Se vuelven a mostrar las alertas quitadas', origen: ctx.origen || 'UI', consultor_id: Number(consultor_id) });
+      });
+    }
+    return { restauradas: marcas.length };
+  }
+
+  // ---------------------------------------------------------------- cierre de actividades por entregable
+  /** Plan aprobado vigente del profesional (el seguimiento solo corre sobre planes aprobados). */
+  const planAprobadoDe = (d, consultor_id) => d.planes.filter((p) => p.consultor_id === Number(consultor_id) && p.activo !== 0 && p.estado === 'APROBADO').sort((a, b) => b.plan_id - a.plan_id)[0] || null;
+  const motivoCierre = (e, tipo, fecha) => `Concluida por la presentación del Entregable ${e.numero} el ${String(fecha).slice(0, 10).split('-').reverse().join('/')}${tipo === 'REGULARIZACION' ? ' (regularización: el entregable ya estaba presentado al aprobarse el plan)' : ''}`;
+
+  /**
+   * Operaciones (sin escribir) para concluir las actividades del hito de `entregable` al presentarlo con el plan ya en
+   * seguimiento. Se leen antes de la transacción; quien presenta el entregable las escribe en la misma transacción.
+   */
+  function cierresPorPresentacion(d, consultor_id, entregable, fecha) {
+    const plan = planAprobadoDe(d, consultor_id);
+    return cierresPorEntregable({ actividades: d.actividades, plan, entregable, tipo: 'PRESENTACION', fecha })
+      .map((o) => ({ ...o, motivo: motivoCierre(entregable, 'PRESENTACION', fecha), consultor_id: Number(consultor_id) }));
+  }
+
+  /**
+   * Regularización (al aprobar el plan de un servicio ya iniciado): las actividades del hito de cada entregable ya
+   * presentado quedan concluidas y bloqueadas para el profesional. Una sola transacción, con bitácora (origen SISTEMA).
+   */
+  async function regularizarPorEntregables(consultor_id, ctx) {
+    const d = await datos(true);
+    const plan = planAprobadoDe(d, consultor_id);
+    if (!plan) return { cerradas: [] };
+    const ks = d.contratos.filter((k) => k.consultor_id === Number(consultor_id) && k.activo !== 0).map((k) => k.contrato_id);
+    const ents = (d.entregables_servicio || []).filter((e) => ks.includes(e.contrato_id) && e.activo !== 0 && PRESENTADOS.includes(e.estado) && e.fecha_presentacion);
+    const ops = ents.flatMap((e) => cierresPorEntregable({ actividades: d.actividades, plan, entregable: e, tipo: 'REGULARIZACION', fecha: String(e.fecha_presentacion).slice(0, 10) }).map((o) => ({ ...o, motivo: motivoCierre(e, 'REGULARIZACION', e.fecha_presentacion) })));
+    if (!ops.length) return { cerradas: [] };
+    await repo.transaccion(async (t) => {
+      for (const o of ops) await t.actualizar('actividad', o.actividad_id, o.cambios, { revision: o.revision, usuario: ctx.usuario, motivo: o.motivo, origen: 'SISTEMA', consultor_id: Number(consultor_id) });
+    });
+    invalidar();
+    await recalcularYGuardar(ctx.usuario, 'Regularización: actividades concluidas por entregables ya presentados');
+    return { cerradas: ops.map((o) => o.numero) };
+  }
+
   // ---------------------------------------------------------------- lecturas
   // Subactividades: JSON [{ t, d, p, a }] (texto, días hábiles, producto, avance 0-100)
   const subsDe = (a) => { try { const x = JSON.parse((a && a.subactividades) || '[]'); return Array.isArray(x) ? x : []; } catch { return []; } };
@@ -642,7 +730,8 @@ function crearServicio(repo) {
     const cal = crearCalendario({ tipo: 'HABILES', feriados: d.feriados });
     const deps = it.plan ? d.dependencias.filter((x) => x.activo !== 0 && it.actividades.some((a) => a.actividad_id === x.actividad_id)) : [];
     return {
-      corte: e.corte, metodo: e.metodo, consultor, contrato: it.contrato, contrataciones: it.contratos, entregables: it.entregables, semaforo_entregables: it.semaforo_entregables,
+      corte: e.corte, metodo: e.metodo, consultor, contrato: it.contrato,
+      proyecto: (() => { const p = (d.proyectos || []).find((x) => x.proyecto_id === consultor.proyecto_id); return p ? { proyecto_id: p.proyecto_id, codigo: p.codigo, nombre: p.nombre, modalidad: modalidadDe(p), con_linea_base: Number(p.con_linea_base) ? 1 : 0 } : null; })(), contrataciones: it.contratos, entregables: it.entregables, semaforo_entregables: it.semaforo_entregables,
       adendas: [...it.adendas].sort((a, b) => a.numero - b.numero),
       plan: it.plan, pronostico: it.pronostico && { ...it.pronostico, actividades: undefined },
       vigencia: it.vigencia,
@@ -697,7 +786,8 @@ function crearServicio(repo) {
     AREAS_TECNICAS, JEFES_PROYECTO, validarProfesionalNuevo, registrarProfesional, ampliarOrdenServicio, actualizarActividad, actualizarSubactividad, crearActividad, anularActividad, definirDependencias, simular, adoptarPronostico, revisarPlan,
     actualizarEntidad, crearEntidad, detalleConsultor, lineaBase, sanearBitacora,
     equipoDe, agregarMiembro, actualizarMiembro, quitarMiembro,
-    consolidarActividad, aDia, subsDe, avanceDeSubs,
+    consolidarActividad, aDia, subsDe, avanceDeSubs, regularizarPorEntregables, cierresPorPresentacion,
+    claveAlerta, marcarAlertasVistas, restaurarAlertas,
   };
 }
 

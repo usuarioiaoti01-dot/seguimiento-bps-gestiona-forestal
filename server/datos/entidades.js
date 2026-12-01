@@ -30,7 +30,7 @@ const ENTIDADES = {
   },
   actividad: {
     tabla: 'sgf.actividad', pk: 'actividad_id', coleccion: 'actividades',
-    columnas: ['plan_id', 'numero', 'orden', 'descripcion', 'producto', 'edt_ref', 'clasificacion', 'entregable_id', 'control_cambio_id', 'es_hito', 'es_resumen', 'inicio_plan', 'fin_plan', 'inicio_real', 'fin_real', 'avance', 'estado', 'evidencia', 'observacion', 'fecha_revision', 'dias_plan', 'subactividades', 'agregada_por', 'activo', 'entregable_servicio_id'],
+    columnas: ['plan_id', 'numero', 'orden', 'descripcion', 'producto', 'edt_ref', 'clasificacion', 'entregable_id', 'control_cambio_id', 'es_hito', 'es_resumen', 'inicio_plan', 'fin_plan', 'inicio_real', 'fin_real', 'avance', 'estado', 'evidencia', 'observacion', 'fecha_revision', 'dias_plan', 'subactividades', 'agregada_por', 'activo', 'entregable_servicio_id', 'hito_numero', 'cierre_entregable'],
   },
   actividad_dependencia: {
     tabla: 'sgf.actividad_dependencia', pk: 'dependencia_id', coleccion: 'dependencias', sinRevision: true,
@@ -60,6 +60,10 @@ const ENTIDADES = {
     columnas: ['tipo', 'entidad', 'entidad_id', 'proyecto_id', 'consultor_id', 'nombre_original', 'raiz', 'ruta_relativa', 'tipo_mime', 'bytes', 'sha256', 'version', 'reemplaza_id', 'confidencial', 'subido_por', 'activo'],
   },
   // db/15: equipo de cada proyecto (Jefes de Proyecto que escriben en él)
+  alerta_vista: { // db/21: alertas que cada usuario quitó de su lista (preferencia personal)
+    tabla: 'sgf.alerta_vista', pk: 'alerta_vista_id', coleccion: 'alertas_vistas', sinRevision: true,
+    columnas: ['usuario', 'consultor_id', 'clave', 'codigo', 'activo'],
+  },
   proyecto_miembro: {
     tabla: 'sgf.proyecto_miembro', pk: 'miembro_id', coleccion: 'miembros',
     columnas: ['proyecto_id', 'usuario_id', 'es_responsable', 'desde', 'hasta', 'activo'],

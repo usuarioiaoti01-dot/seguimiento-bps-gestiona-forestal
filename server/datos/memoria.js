@@ -245,6 +245,11 @@ function crearRepositorioMemoria({ semilla, archivo } = {}) {
 
     async ultimoRecalculo() { return copia(db.recalculos[db.recalculos.length - 1] || null); },
 
+    /** Alertas que `usuario` quitó de su lista para el profesional (db/21). */
+    async alertasVistas(usuario, consultor_id) {
+      return (db.alertas_vistas || []).filter((x) => x.activo !== 0 && x.usuario === usuario && x.consultor_id === Number(consultor_id)).map(copia);
+    },
+
     async historialPronostico(plan_id) {
       return copia(db.plan_pronostico_historial.filter((h) => h.plan_id === Number(plan_id)));
     },

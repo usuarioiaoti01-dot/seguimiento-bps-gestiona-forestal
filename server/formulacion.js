@@ -4,6 +4,7 @@
  *
  *   POR_REGISTRAR / EN_FORMULACION  el profesional formula (cabecera y actividades se graban al registrarlas)
  *   → EN_REVISION_JEFE              el plan queda fijo para el profesional; el Jefe de Proyecto puede modificarlo y aprobarlo
+ *                                   o DEVOLVERLO al profesional (con comentario) para que lo modifique o complemente
  *   → EN_REVISION_ADMIN             el Administrador lo aprueba o lo observa con comentarios (OBSERVADO vuelve al Jefe de Proyecto)
  *   → APROBADO                      el plan queda fijo y arranca el seguimiento (fechas y actividades)
  *
@@ -16,6 +17,8 @@ const path = require('path');
 const crypto = require('crypto');
 const { generarPdfPlan } = require('./plan-trabajo-pdf');
 const { planDeTablas, normalizarPlan } = require('./documentos/plan');
+const { componerPlan, dictaminar, pedidos, asignarHitosPorDias } = require('./documentos/asistente-plan');
+const { claveHito, resumenHitos, faltantesHitos, tituloHito } = require('./hitos');
 
 const error = (estado, mensaje) => Object.assign(new Error(mensaje), { estado });
 const esFecha = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
@@ -55,6 +58,7 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
       puedeEditar,
       puedeEnviar: puedeEditar && EN_FORMULACION.includes(estado),
       puedeAprobarJefe: jefeOAdmin(ctx) && EN_REVISION_JEFE.includes(estado),
+      puedeDevolver: jefeOAdmin(ctx) && EN_REVISION_JEFE.includes(estado), // vuelve al profesional para que lo modifique
       puedeRevisarAdmin: ctx.rol === 'ADMIN' && estado === 'EN_REVISION_ADMIN',
     };
   }
@@ -77,7 +81,8 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     });
   };
   const filaActividad = (a, cal) => ({ ...a, subactividades: fechasSubs(a, cal), dias_habiles: a.dias_plan ?? cal.duracion(aDia(a.inicio_plan), aDia(a.fin_plan)), documentos: docs ? docs.listar(a.actividad_id) : [] });
-  const activasDe = (d, plan) => d.actividades.filter((a) => a.plan_id === plan.plan_id && vivo(a) && a.estado !== 'ANULADA').sort((x, y) => (x.orden || 0) - (y.orden || 0));
+  // Orden del plan: por hito (HITO 0, 1, 2…; sin hito al final) y, dentro de cada hito, por el orden de registro
+  const activasDe = (d, plan) => d.actividades.filter((a) => a.plan_id === plan.plan_id && vivo(a) && a.estado !== 'ANULADA').sort((x, y) => claveHito(x) - claveHito(y) || (x.orden || 0) - (y.orden || 0));
 
   /** Formulario completo: datos de la plantilla, periodo de la adenda vigente, actividades, permisos e historial. */
   async function detalle(consultor_id, ctx) {
@@ -110,6 +115,8 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
         tiene_pdf: !!(planesPdf && planesPdf.info(plan.plan_id).existe), documento_origen: plan.documento_origen || null,
       },
       actividades, permisos: permisos(plan, ctx, consultor_id), historial,
+      hitos: resumenHitos(actividades, entregablesDe({ d, consultor }), per),
+      aprobacion_fechas: plan && plan.estado === 'EN_REVISION_ADMIN' ? opcionesAprobacion({ d, plan, adenda }) : null,
       entregables: entregablesDe({ d, consultor }).map((e) => ({ entregable_servicio_id: e.entregable_servicio_id, numero: e.numero, nombre: e.nombre, plazo_dias: e.plazo_dias, fecha_limite: e.fecha_limite || null })),
     };
   }
@@ -119,7 +126,8 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     if (!c.adenda) throw error(409, 'El profesional no tiene una adenda vigente: el plazo del plan lo fija la adenda');
     const opts = { usuario: ctx.usuario, origen: ctx.origen || 'UI', consultor_id: c.consultor.consultor_id };
     if (!c.plan) {
-      await repo.crear('plan_trabajo', { consultor_id: c.consultor.consultor_id, adenda_id: c.adenda.adenda_id, nombre: `Plan de trabajo · Adenda N.° ${String(c.adenda.numero).padStart(2, '0')}`, estado: 'EN_FORMULACION', tipo_dias: 'HABILES' }, { ...opts, motivo: 'Inicio de la formulación del plan de trabajo' });
+      const nombre = c.contrato && c.contrato.estado_contratacion ? `Plan de trabajo · Orden de Servicio N.° ${c.contrato.numero}` : `Plan de trabajo · Adenda N.° ${String(c.adenda.numero).padStart(2, '0')}`;
+      await repo.crear('plan_trabajo', { consultor_id: c.consultor.consultor_id, adenda_id: c.adenda.adenda_id, nombre, estado: 'EN_FORMULACION', tipo_dias: 'HABILES' }, { ...opts, motivo: 'Inicio de la formulación del plan de trabajo' });
     } else if (EN_FORMULACION.includes(c.plan.estado) && (c.plan.estado !== 'EN_FORMULACION' || c.plan.adenda_id !== c.adenda.adenda_id || c.plan.tipo_dias !== 'HABILES')) {
       await repo.actualizar('plan_trabajo', c.plan.plan_id, { estado: 'EN_FORMULACION', adenda_id: c.adenda.adenda_id, tipo_dias: 'HABILES' }, { ...opts, motivo: 'Inicio de la formulación del plan de trabajo' });
     }
@@ -154,7 +162,9 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     return {
       subs,
       f: { descripcion: String(e.descripcion ?? '').trim(), producto: subs.length ? subs.map((s) => s.p).filter(Boolean).join('; ') : String(e.producto ?? '').trim(), dias_plan: Number(e.dias_plan), subactividades: subs.length ? JSON.stringify(subs) : null,
-        entregable_servicio_id: e.entregable_servicio_id === '' || e.entregable_servicio_id === undefined || e.entregable_servicio_id === null ? null : Number(e.entregable_servicio_id) },
+        entregable_servicio_id: e.entregable_servicio_id === '' || e.entregable_servicio_id === undefined || e.entregable_servicio_id === null ? null : Number(e.entregable_servicio_id),
+        // HITO 0 (plan de trabajo) se indica así; el hito de un entregable se deriva de él en validarActividad
+        hito_numero: e.hito_numero === 0 || e.hito_numero === '0' ? 0 : null },
     };
   }
 
@@ -166,7 +176,14 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
 
   function validarActividad(f, subs, c, otrasDias) {
     if (!f.descripcion) throw error(400, 'Indique la actividad');
-    if (f.entregable_servicio_id !== null && f.entregable_servicio_id !== undefined && !entregablesDe(c).some((e) => e.entregable_servicio_id === f.entregable_servicio_id)) throw error(400, 'El entregable elegido no pertenece a la Orden de Servicio vigente del profesional');
+    const ents = entregablesDe(c);
+    if (f.hito_numero === 0) f.entregable_servicio_id = null;
+    if (f.entregable_servicio_id !== null && f.entregable_servicio_id !== undefined) {
+      const ent = ents.find((e) => e.entregable_servicio_id === f.entregable_servicio_id);
+      if (!ent) throw error(400, 'El entregable elegido no pertenece a la Orden de Servicio vigente del profesional');
+      f.hito_numero = ent.numero; // el hito es el entregable
+    }
+    if (ents.length && (f.hito_numero === null || f.hito_numero === undefined)) throw error(400, 'Indique el hito (entregable del TDR) al que pertenece la actividad');
     if (!subs.length && !f.producto) throw error(400, 'Indique el producto / evidencia verificable');
     if (f.descripcion.length > MAX.descripcion) throw error(400, `La actividad admite hasta ${MAX.descripcion} caracteres`);
     if (!subs.length && f.producto.length > MAX.producto) throw error(400, `El producto admite hasta ${MAX.producto} caracteres`);
@@ -188,19 +205,22 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
 
   /**
    * Fechas de las actividades según sus días: una tras otra, en días hábiles, desde `desde` (día numérico).
-   * En formulación son referenciales (desde el inicio de la adenda); al aprobar el Administrador se recalculan
-   * contando los plazos desde ese día.
+   * Van desde el inicio del periodo (adenda u Orden de Servicio); al aprobar se conservan, salvo que el Administrador
+   * elija contarlas desde la aprobación (ver `transicion`).
    */
   async function recalcularFechas(plan_id, desde, ctx, motivo) {
     const d = await servicio.datos(true);
     const plan = d.planes.find((p) => p.plan_id === Number(plan_id));
     const cal = crearCalendario({ tipo: 'HABILES', feriados: d.feriados });
     let cursor = desde;
-    for (const a of activasDe(d, plan)) {
+    const acts = activasDe(d, plan);
+    // numeración correlativa en el orden del plan (por hito); no toca numeraciones jerárquicas («2.1») de planes anteriores
+    const renumerar = acts.every((a) => /^\d+$/.test(String(a.numero)));
+    for (const [i, a] of acts.entries()) {
       const ini = cal.siguienteLaborable(cursor);
       const fin = cal.finDesde(ini, a.dias_plan || 1);
-      const f = { inicio_plan: aFecha(ini), fin_plan: aFecha(fin) };
-      if (a.inicio_plan !== f.inicio_plan || a.fin_plan !== f.fin_plan) {
+      const f = { inicio_plan: aFecha(ini), fin_plan: aFecha(fin), ...(renumerar && String(a.numero) !== String(i + 1) ? { numero: String(i + 1) } : {}) };
+      if (a.inicio_plan !== f.inicio_plan || a.fin_plan !== f.fin_plan || f.numero) {
         await repo.actualizar('actividad', a.actividad_id, f, { usuario: ctx.usuario, motivo, origen: ctx.origen || 'UI', consultor_id: plan.consultor_id, accion: 'REPROGRAMAR' });
       }
       cursor = fin + 1;
@@ -231,11 +251,13 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
       plan = normalizarPlan(r.plan);
       if (!plan.actividades.length) throw error(400, 'No se encontraron actividades en el documento. Compruebe que sea un plan de trabajo o cronograma de actividades');
     }
+    // cada actividad en su hito (entregable): el documento no lo dice, se asigna por sus días y se pide revisarlo
+    asignarHitosPorDias(plan.actividades, entregablesDe(c), periodo(c.adenda, c.d), c.d.feriados || []);
     const existentes = c.plan ? activasDe(c.d, c.plan) : [];
     let acumulado = existentes.reduce((t, a) => t + (Number(a.dias_plan) || 0), 0);
     for (const a of plan.actividades) {
       try {
-        const { f, subs } = preparar({ descripcion: a.descripcion, producto: a.producto, dias_plan: a.dias, subactividades: a.subactividades });
+        const { f, subs } = preparar({ descripcion: a.descripcion, producto: a.producto, dias_plan: a.dias, subactividades: a.subactividades, entregable_servicio_id: a.entregable_servicio_id, hito_numero: a.hito_numero });
         validarActividad(f, subs, c, acumulado);
         acumulado += f.dias_plan; a.valida = true;
       } catch (e) { a.valida = false; a.error = e.message; }
@@ -261,26 +283,185 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     for (const i of [...new Set(elegidas)].sort((a, b) => a - b)) {
       const a = imp.plan.actividades[i];
       try {
-        const fila = await agregarActividad(consultor_id, { descripcion: a.descripcion, producto: a.producto, dias_plan: a.dias, subactividades: a.subactividades }, ctxAct);
+        const fila = await agregarActividad(consultor_id, { descripcion: a.descripcion, producto: a.producto, dias_plan: a.dias, subactividades: a.subactividades, entregable_servicio_id: a.entregable_servicio_id, hito_numero: a.hito_numero }, ctxAct);
         creadas.push({ indice: i, numero: fila.numero, descripcion: a.descripcion });
       } catch (e) { fallidas.push({ indice: i, descripcion: a.descripcion, motivo: e.message }); }
     }
-    if (creadas.length) {
-      const c = await contexto(consultor_id, ctx);
-      const cab = {};
-      if (imp.plan.area_usuaria && !c.plan.area_usuaria) cab.area_usuaria = imp.plan.area_usuaria.slice(0, MAX.area_usuaria);
-      if (imp.plan.supuestos && !c.plan.supuestos) cab.supuestos = imp.plan.supuestos.slice(0, MAX.supuestos);
-      await repo.actualizar('plan_trabajo', c.plan.plan_id, { ...cab, documento_origen: imp.nombre.slice(0, 300) }, { usuario: ctx.usuario, motivo: `Plan registrado desde el documento «${imp.nombre}»`, origen: ctx.origen || 'UI', consultor_id: c.consultor.consultor_id });
-      if (dirOrigen) {
-        fs.mkdirSync(dirOrigen, { recursive: true });
-        const m = imp.nombre.match(/\.[a-z0-9]+$/i);
-        const archivo = `plan-${c.plan.plan_id}-${Date.now()}${m ? m[0].toLowerCase() : '.bin'}`;
-        fs.writeFileSync(path.join(dirOrigen, archivo), imp.buffer);
-        // también en el almacén documental (db/14), en su carpeta de siempre
-        if (almacen) await almacen.registrarExistente({ tipo: 'ORIGEN_PLAN', entidad: 'plan_trabajo', entidad_id: c.plan.plan_id, consultor_id: c.consultor.consultor_id, raiz: 'PLANES_ORIGEN', ruta_relativa: archivo, nombre: imp.nombre, buffer: imp.buffer }, { usuario: ctx.usuario, motivo: `Documento de origen del plan: «${imp.nombre}»`, origen: ctx.origen || 'UI' });
-      }
-    }
+    if (creadas.length) await cerrarRegistro(consultor_id, imp.plan, [{ nombre: imp.nombre, buffer: imp.buffer }], ctx, `Plan registrado desde el documento «${imp.nombre}»`);
     importaciones.delete(importacion_id);
+    return { creadas, fallidas };
+  }
+
+  /** Tras crear actividades desde documentos: área usuaria y supuestos (si faltan), documento de origen y su archivo. */
+  async function cerrarRegistro(consultor_id, plan, archivos, ctx, motivo) {
+    const c = await contexto(consultor_id, ctx);
+    const cab = {};
+    if (plan.area_usuaria && !c.plan.area_usuaria) cab.area_usuaria = plan.area_usuaria.slice(0, MAX.area_usuaria);
+    if (plan.supuestos && !c.plan.supuestos) cab.supuestos = plan.supuestos.slice(0, MAX.supuestos);
+    const nombres = archivos.map((x) => x.nombre).join(' · ');
+    await repo.actualizar('plan_trabajo', c.plan.plan_id, { ...cab, ...(nombres ? { documento_origen: nombres.slice(0, 300) } : {}) }, { usuario: ctx.usuario, motivo, origen: ctx.origen || 'UI', consultor_id: c.consultor.consultor_id });
+    if (!dirOrigen) return;
+    fs.mkdirSync(dirOrigen, { recursive: true });
+    for (const x of archivos) {
+      const m = x.nombre.match(/\.[a-z0-9]+$/i);
+      const archivo = `plan-${c.plan.plan_id}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}${m ? m[0].toLowerCase() : '.bin'}`;
+      fs.writeFileSync(path.join(dirOrigen, archivo), x.buffer);
+      // también en el almacén documental (db/14), en su carpeta de siempre
+      if (almacen) await almacen.registrarExistente({ tipo: 'ORIGEN_PLAN', entidad: 'plan_trabajo', entidad_id: c.plan.plan_id, consultor_id: c.consultor.consultor_id, raiz: 'PLANES_ORIGEN', ruta_relativa: archivo, nombre: x.nombre, buffer: x.buffer, reemplazar: false }, { usuario: ctx.usuario, motivo: `Documento de origen del plan: «${x.nombre}»`, origen: ctx.origen || 'UI' });
+    }
+  }
+
+  // ---- Asistente de formulación: analiza los documentos que se le suben (y el TDR ya registrado) y arma el plan.
+  // COMPLETO → se genera con una confirmación; PARCIAL → muestra lo que sirve y pide lo faltante; INSUFICIENTE → a mano.
+  const sesiones = new Map(); // id -> { usuario, consultor_id, archivos: [{ nombre, buffer }], creada, analisis }
+  const TTL_SESION = 60 * 60000;
+  const MAX_ARCHIVOS = 8;
+  const limpiarSesiones = () => { const t = Date.now(); for (const [id, x] of sesiones) if (t - x.creada > TTL_SESION) sesiones.delete(id); };
+  const sesionDe = (id, consultor_id, ctx) => {
+    limpiarSesiones();
+    const s = id && sesiones.get(String(id));
+    if (!s || s.usuario !== ctx.usuario || s.consultor_id !== Number(consultor_id)) return null;
+    return s;
+  };
+  const puedeFormular = (c, ctx) => {
+    if (c.plan) exigirEdicion(c, ctx); else if (ctx.rol !== 'PROFESIONAL' && !jefeOAdmin(ctx)) throw error(403, 'Sin permiso');
+    if (!c.adenda) throw error(409, 'El profesional no tiene un periodo vigente: el plazo del plan lo fija su adenda u Orden de Servicio');
+  };
+
+  /** TDR que ya está en el sistema: el de la Orden de Servicio vigente del profesional o, si no, el del proyecto. */
+  function tdrRegistrado(c) {
+    if (!almacen) return null;
+    const ks = c.d.contratos.filter((k) => k.consultor_id === c.consultor.consultor_id && vivo(k) && ['REGISTRADA', 'EN_EJECUCION'].includes(k.estado_contratacion)).sort((a, b) => b.contrato_id - a.contrato_id);
+    const f = ks.map((k) => almacen.vigente('TDR', 'contrato', k.contrato_id)).find(Boolean) || (c.consultor.proyecto_id ? almacen.vigente('TDR', 'proyecto', c.consultor.proyecto_id) : null);
+    const ruta = f && almacen.rutaAbsoluta(f);
+    return ruta && fs.existsSync(ruta) ? { nombre: f.nombre_original || 'TDR.pdf', ruta } : null;
+  }
+
+  /** Lo que el asistente ya tiene a mano: periodo, entregables y el TDR registrado. */
+  async function asistenteContexto(consultor_id, ctx) {
+    const c = await contexto(consultor_id, ctx);
+    puedeFormular(c, ctx);
+    const tdr = tdrRegistrado(c);
+    return { ia: !!extraerPlanConIA, periodo: periodo(c.adenda, c.d), entregables: entregablesDe(c).length, tdr: tdr ? { nombre: tdr.nombre } : null, existentes: c.plan ? activasDe(c.d, c.plan).length : 0 };
+  }
+
+  async function asistenteSubir(consultor_id, { buffer, nombre, sesion_id }, ctx) {
+    const c = await contexto(consultor_id, ctx);
+    puedeFormular(c, ctx);
+    if (!Buffer.isBuffer(buffer) || !buffer.length) throw error(400, 'Adjunte el documento');
+    if (!/\.(pdf|docx|xlsx|csv|xml)$/i.test(nombre)) throw error(400, 'Formato no admitido: use PDF, Word (.docx), Excel (.xlsx), CSV o XML de MS Project');
+    let s = sesionDe(sesion_id, consultor_id, ctx);
+    if (!s) { s = { usuario: ctx.usuario, consultor_id: Number(consultor_id), archivos: [], creada: Date.now(), analisis: null }; sesion_id = crypto.randomUUID(); sesiones.set(sesion_id, s); }
+    if (s.archivos.length >= MAX_ARCHIVOS) throw error(400, `Se admiten hasta ${MAX_ARCHIVOS} documentos por análisis`);
+    s.archivos.push({ nombre, buffer }); s.analisis = null; s.creada = Date.now();
+    return { sesion_id, archivos: s.archivos.map((x, i) => ({ indice: i, nombre: x.nombre, tamano: x.buffer.length })) };
+  }
+
+  async function asistenteQuitar(consultor_id, { sesion_id, indice }, ctx) {
+    const s = sesionDe(sesion_id, consultor_id, ctx);
+    if (!s) throw error(404, 'La sesión del asistente venció: suba los documentos otra vez');
+    s.archivos.splice(Number(indice), 1); s.analisis = null;
+    return { sesion_id, archivos: s.archivos.map((x, i) => ({ indice: i, nombre: x.nombre, tamano: x.buffer.length })) };
+  }
+
+  async function asistenteAnalizar(consultor_id, { sesion_id, usar_tdr = true }, ctx) {
+    const c = await contexto(consultor_id, ctx);
+    puedeFormular(c, ctx);
+    if (!leerDocumento) throw error(503, 'La lectura de documentos no está disponible');
+    let s = sesionDe(sesion_id, consultor_id, ctx);
+    if (!s) { s = { usuario: ctx.usuario, consultor_id: Number(consultor_id), archivos: [], creada: Date.now(), analisis: null }; sesion_id = crypto.randomUUID(); sesiones.set(sesion_id, s); }
+    const per = periodo(c.adenda, c.d);
+    const ents = entregablesDe(c);
+    const tdr = usar_tdr ? tdrRegistrado(c) : null;
+    const docs = [...s.archivos.map((x) => ({ ...x, propio: true })), ...(tdr ? [{ nombre: tdr.nombre, buffer: fs.readFileSync(tdr.ruta), sistema: true }] : [])];
+    if (!docs.length) throw error(400, 'Suba al menos un documento (plan, cronograma o TDR) para que el asistente lo analice');
+    const fuentes = []; const leidos = []; const textos = [];
+    for (const x of docs) {
+      const r = { archivo: x.nombre, origen: x.sistema ? 'SISTEMA' : 'SUBIDO', tipo: null, nota: null };
+      try {
+        const l = await leerDocumento(x.buffer, x.nombre);
+        if (l.tipo === 'tablas') {
+          const p = planDeTablas(l.hojas);
+          if (p) { fuentes.push({ archivo: x.nombre, tipo: 'PLAN', plan: p }); r.tipo = 'PLAN_ELABORADO'; r.nota = `${p.actividades.length} actividad(es) en la tabla`; }
+          else r.nota = 'No tiene la tabla de actividades (N.°, Actividad, Producto / evidencia, Días)';
+        } else if (String(l.texto || '').trim().length < 40) r.nota = 'No tiene texto legible (¿es una imagen escaneada?)';
+        else textos.push({ nombre: x.nombre, texto: l.texto });
+      } catch (e) { r.nota = `No se pudo leer: ${e.message}`; }
+      leidos.push(r);
+    }
+    let ia = null;
+    if (textos.length && extraerPlanConIA) {
+      const { quitarMontos } = require('./proyectos');
+      const contextoIA = [
+        per ? `Periodo del plan: del ${per.inicio} al ${per.fin} (${per.dias_habiles} días hábiles).` : '',
+        ents.length ? `Entregables de su Orden de Servicio (plazo en días calendario desde el inicio):\n${ents.map((e) => `- Entregable ${e.numero}: ${e.nombre} (${e.plazo_dias} días)`).join('\n')}` : 'No tiene entregables registrados.',
+      ].filter(Boolean).join('\n');
+      try {
+        const r = await extraerPlanConIA({ modo: 'formular_plan', contexto: contextoIA, texto: textos.map((t) => `<<<DOCUMENTO «${t.nombre}»\n${quitarMontos(t.texto)}\nFIN DEL DOCUMENTO>>>`).join('\n\n'), usuario: { correo: ctx.usuario } });
+        ia = r.formulacion || null;
+      } catch (e) { for (const t of textos) leidos.find((x) => x.archivo === t.nombre).nota = `El asistente de IA no pudo analizarlo: ${e.message}`; }
+      if (ia) {
+        for (const d of ia.documentos || []) { const x = leidos.find((y) => y.archivo === d.archivo); if (x && !x.tipo) x.tipo = d.tipo; }
+        if (ia.base !== 'NINGUNA' && ia.actividades.length) fuentes.push({ archivo: textos.map((t) => t.nombre), tipo: ia.base === 'PLAN' ? 'PLAN' : 'DERIVADO', plan: normalizarPlan(ia) });
+        // normalizarPlan descarta entregable_numero: se recupera en el mismo orden
+        const f = fuentes[fuentes.length - 1];
+        if (f && f.plan && ia.base !== 'NINGUNA') {
+          const conDesc = ia.actividades.filter((a) => String(a.descripcion || '').trim());
+          f.plan.actividades.forEach((a, i) => { a.entregable_numero = conDesc[i] && conDesc[i].entregable_numero; });
+        }
+      }
+    } else if (textos.length) for (const t of textos) leidos.find((x) => x.archivo === t.nombre).nota = 'Los PDF y Word los lee el asistente de IA, que no está configurado en este servidor';
+    const plan = componerPlan({ fuentes, entregables: ents, periodo: per, feriados: c.d.feriados || [], planTrabajo: ia && ia.plan_trabajo });
+    // misma validación que una actividad registrada a mano (días, producto, subactividades y tope del periodo)
+    const existentes = c.plan ? activasDe(c.d, c.plan) : [];
+    let acumulado = existentes.reduce((t, a) => t + (Number(a.dias_plan) || 0), 0);
+    for (const a of plan.actividades) {
+      try {
+        const { f, subs } = preparar({ descripcion: a.descripcion, producto: a.producto, dias_plan: a.dias, subactividades: a.subactividades, entregable_servicio_id: a.entregable_servicio_id, hito_numero: a.hito_numero });
+        validarActividad(f, subs, c, acumulado);
+        acumulado += f.dias_plan; a.valida = true;
+      } catch (e) { a.valida = false; a.error = e.message; }
+    }
+    const dictamen = dictaminar(plan.actividades);
+    const faltan = pedidos({ actividades: plan.actividades, faltantesIA: ia ? ia.faltantes : [], diasPeriodo: per ? per.dias_habiles - existentes.reduce((t, a) => t + (Number(a.dias_plan) || 0), 0) : null });
+    if (dictamen === 'INSUFICIENTE' && !faltan.length) faltan.push('Adjunte el plan de trabajo elaborado (Excel con la plantilla, PDF o Word) o el TDR con sus actividades y entregables');
+    if (plan.hito0 && !plan.hito0.presentado) faltan.unshift(`El TDR exige presentar el plan de trabajo${plan.hito0.plazo_dias ? ` en ${plan.hito0.plazo_dias} días calendario` : ''} (${tituloHito(0)}). Cuando el profesional lo presente, súbalo: con él se formulan los hitos siguientes`);
+    s.analisis = { plan, archivos: docs.filter((x) => x.propio).map((x) => ({ nombre: x.nombre, buffer: x.buffer })) };
+    return {
+      sesion_id, dictamen, base: plan.base, documentos: leidos, observaciones: ia ? ia.observaciones : null,
+      faltantes: faltan, existentes: existentes.length,
+      resumen: { actividades: plan.actividades.length, validas: plan.actividades.filter((a) => a.valida).length, estimadas: plan.actividades.filter((a) => a.estimada).length, dias_total: plan.actividades.reduce((t, a) => t + (Number(a.dias) || 0), 0), dias_periodo: per ? per.dias_habiles : null, dias_existentes: existentes.reduce((t, a) => t + (Number(a.dias_plan) || 0), 0) },
+      plan: { area_usuaria: plan.area_usuaria, supuestos: plan.supuestos, actividades: plan.actividades },
+      entregables: ents.map((e) => ({ entregable_servicio_id: e.entregable_servicio_id, numero: e.numero, nombre: e.nombre, plazo_dias: e.plazo_dias })),
+      hito0: plan.hito0,
+      hitos: [...(plan.hito0 ? [{ numero: 0, titulo: tituloHito(0), nombre: 'Elaboración y presentación del plan de trabajo' }] : []), ...ents.map((e) => ({ numero: e.numero, titulo: tituloHito(e.numero), nombre: e.nombre, entregable_servicio_id: e.entregable_servicio_id }))],
+    };
+  }
+
+  /**
+   * Genera el plan con las actividades que el usuario confirmó (las del análisis, completadas por él donde faltaba).
+   * Cada una pasa por la misma validación que el registro a mano; origen IA. El plan sigue en formulación.
+   */
+  async function asistenteGenerar(consultor_id, { sesion_id, actividades }, ctx) {
+    const s = sesionDe(sesion_id, consultor_id, ctx);
+    if (!s || !s.analisis) throw error(404, 'El análisis venció: vuelva a analizar los documentos');
+    const lista = (Array.isArray(actividades) ? actividades : []).slice(0, 60);
+    if (!lista.length) throw error(400, 'Seleccione al menos una actividad');
+    const c = await contexto(consultor_id, ctx);
+    puedeFormular(c, ctx);
+    const fuentes = s.analisis.archivos.map((x) => `«${x.nombre}»`).join(', ');
+    const motivo = `Plan formulado con el Asistente de formulación${fuentes ? ` (documentos: ${fuentes})` : ' (TDR registrado)'}`.slice(0, 480);
+    const ctxAct = { ...ctx, origen: 'IA', motivo };
+    const creadas = []; const fallidas = [];
+    for (const a of lista) {
+      const entrada = { descripcion: a.descripcion, producto: a.producto, dias_plan: a.dias === '' || a.dias === null || a.dias === undefined ? NaN : Number(a.dias), subactividades: Array.isArray(a.subactividades) ? a.subactividades : [], entregable_servicio_id: a.entregable_servicio_id || null, hito_numero: Number(a.hito_numero) === 0 && a.hito_numero !== null && a.hito_numero !== '' ? 0 : null };
+      try {
+        const fila = await agregarActividad(consultor_id, entrada, ctxAct);
+        creadas.push({ numero: fila.numero, descripcion: String(a.descripcion || '') });
+      } catch (e) { fallidas.push({ descripcion: String(a.descripcion || ''), motivo: e.message }); }
+    }
+    if (creadas.length) await cerrarRegistro(consultor_id, s.analisis.plan, s.analisis.archivos, ctxAct, motivo);
+    if (!fallidas.length) sesiones.delete(String(sesion_id));
     return { creadas, fallidas };
   }
 
@@ -294,6 +475,17 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     return { archivo: path.join(dirOrigen, archivos[archivos.length - 1]), nombre: c.plan.documento_origen };
   }
 
+  /** El HITO 0 (plan de trabajo) tiene una sola actividad: la elaboración del plan. */
+  const unicoHitoCero = (c, f, excluir) => {
+    if (f.hito_numero !== 0 || !c.plan) return;
+    if (activasDe(c.d, c.plan).some((x) => x.hito_numero === 0 && x.actividad_id !== excluir)) throw error(400, `El ${tituloHito(0)} ya tiene su actividad (la elaboración del plan)`);
+  };
+  /** Antes de enviar o aprobar: cada actividad en su hito y cada entregable (hito) con al menos una actividad. */
+  const exigirHitos = (c) => {
+    const faltan = faltantesHitos(activasDe(c.d, c.plan), entregablesDe(c));
+    if (faltan.length) throw error(400, `Complete los hitos del plan: ${faltan.join('; ')}`);
+  };
+
   /** Agrega una actividad (se graba al registrarla). */
   async function agregarActividad(consultor_id, entrada, ctx) {
     let c = await contexto(consultor_id, ctx);
@@ -303,6 +495,7 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     const { f, subs } = preparar(entrada);
     const otras = activasDe(c.d, c.plan).reduce((t, a) => t + (Number(a.dias_plan) || 0), 0);
     validarActividad(f, subs, c, otras);
+    unicoHitoCero(c, f, null);
     const hermanas = c.d.actividades.filter((a) => a.plan_id === c.plan.plan_id);
     const numero = String(Math.max(0, ...hermanas.filter((a) => vivo(a) && a.estado !== 'ANULADA').map((a) => parseInt(a.numero, 10) || 0)) + 1);
     const fila = await repo.crear('actividad', { ...f, inicio_plan: c.adenda.fecha_inicio, fin_plan: c.adenda.fecha_inicio, plan_id: c.plan.plan_id, agregada_por: ctx.rol !== 'PROFESIONAL' ? ctx.rol : null, numero, orden: Math.max(0, ...hermanas.map((a) => a.orden || 0)) + 10, clasificacion: 'ALINEADA', es_resumen: 0, avance: 0, estado: 'PENDIENTE' }, { usuario: ctx.usuario, motivo: ctx.motivo || 'Actividad del plan de trabajo', origen: ctx.origen || 'UI', consultor_id: c.consultor.consultor_id });
@@ -326,6 +519,7 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     const { f, subs } = preparar({ ...a, ...entrada });
     const otras = activasDe(c.d, c.plan).filter((x) => x.actividad_id !== a.actividad_id).reduce((t, x) => t + (Number(x.dias_plan) || 0), 0);
     validarActividad(f, subs, c, otras);
+    unicoHitoCero(c, f, a.actividad_id);
     const r = await repo.actualizar('actividad', a.actividad_id, f, { revision: entrada.revision ?? a.revision, usuario: ctx.usuario, motivo: ctx.motivo || 'Actividad del plan de trabajo', origen: ctx.origen || 'UI', consultor_id: c.consultor.consultor_id });
     await recalcularFechas(c.plan.plan_id, aDia(c.adenda.fecha_inicio), ctx, motivoFechas);
     await servicio.recalcularYGuardar(ctx.usuario, `Formulación del plan: actividad ${a.numero}`);
@@ -375,8 +569,42 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     return r;
   }
 
-  /** ENVIAR · APROBAR_JEFE · OBSERVAR (Administrador, con comentario) · APROBAR (Administrador). */
-  async function transicion(consultor_id, accion, comentario, ctx) {
+  /**
+   * Fechas que tendría el plan si sus actividades corren una tras otra desde `desde` (día numérico), sin grabar nada.
+   * Sirve para que el Administrador elija al aprobar: conservar las del plan o contarlas desde la aprobación.
+   */
+  function simularFechas(c, desde) {
+    const acts = c.plan ? activasDe(c.d, c.plan) : [];
+    if (!acts.length) return null;
+    const cal = crearCalendario({ tipo: 'HABILES', feriados: c.d.feriados });
+    let cursor = desde; let inicio = null; let fin = null;
+    for (const a of acts) { const i = cal.siguienteLaborable(cursor); const f = cal.finDesde(i, a.dias_plan || 1); if (inicio === null) inicio = i; fin = f; cursor = f + 1; }
+    return { inicio: aFecha(inicio), fin: aFecha(fin) };
+  }
+
+  /** Las dos opciones de fechas al aprobar (y si la segunda se sale del periodo). */
+  function opcionesAprobacion(c) {
+    if (!c.adenda || !c.plan) return null;
+    const hoy = hoyLima();
+    const plan = simularFechas(c, aDia(c.adenda.fecha_inicio));
+    const desdeAprobacion = simularFechas(c, aDia(hoy));
+    if (!plan || !desdeAprobacion) return null;
+    return {
+      periodo: { inicio: c.adenda.fecha_inicio, fin: c.adenda.fecha_fin },
+      plan, aprobacion: { ...desdeAprobacion, fecha: hoy, excede: desdeAprobacion.fin > String(c.adenda.fecha_fin).slice(0, 10) },
+      regularizacion: hoy > String(c.adenda.fecha_inicio).slice(0, 10), // el plan se aprueba con el periodo ya iniciado
+    };
+  }
+
+  /**
+   * ENVIAR · APROBAR_JEFE · DEVOLVER (Jefe de Proyecto, con comentario: el plan vuelve al profesional para que lo
+   * modifique o complemente; mientras tanto, enviado, no admite cambios del profesional) · OBSERVAR (Administrador,
+   * con comentario) · APROBAR (Administrador).
+   * Al APROBAR las fechas del plan se conservan (las de la formulación, desde el inicio del periodo que fijan los
+   * documentos: así se regulariza un plan formulado con el periodo ya iniciado). Solo se cuentan desde la aprobación si
+   * el Administrador lo indica expresamente (`opciones.fechas === 'APROBACION'`) y el plan sigue cabiendo en el periodo.
+   */
+  async function transicion(consultor_id, accion, comentario, ctx, opciones = {}) {
     const c = await contexto(consultor_id, ctx);
     if (!c.plan) throw error(409, 'El plan aún no tiene datos registrados');
     const p = permisos(c.plan, ctx, c.consultor.consultor_id);
@@ -387,9 +615,17 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
       if (!p.puedeEnviar) throw error(409, 'El plan no se puede enviar en su etapa actual o con su perfil');
       const acts = c.d.actividades.filter((a) => a.plan_id === c.plan.plan_id && vivo(a) && a.estado !== 'ANULADA');
       if (!acts.length) throw error(400, 'Registre al menos una actividad antes de enviar el plan');
-      campos = { estado: 'EN_REVISION_JEFE', fecha_envio: hoy }; motivo = 'Plan de trabajo enviado para revisión y aprobación';
+      exigirHitos(c);
+      campos = { estado: 'EN_REVISION_JEFE', fecha_envio: hoy, observacion_revision: null }; motivo = 'Plan de trabajo enviado para revisión y aprobación';
+    } else if (accion === 'DEVOLVER') {
+      if (!p.puedeDevolver) throw error(409, 'Solo el Jefe de Proyecto (o el Administrador) devuelve un plan en su revisión');
+      if (texto.length < 5) throw error(400, 'Indique qué debe modificar o complementar el profesional (mínimo 5 caracteres)');
+      if (texto.length > 1000) throw error(400, 'El comentario admite hasta 1000 caracteres');
+      campos = { estado: 'EN_FORMULACION', observacion_revision: texto, fecha_envio: null, fecha_aprobacion_jefe: null };
+      motivo = `Plan devuelto al profesional para su modificación o complemento: ${texto}`;
     } else if (accion === 'APROBAR_JEFE') {
       if (!p.puedeAprobarJefe) throw error(409, 'El plan no está en revisión del Jefe de Proyecto o su perfil no lo permite');
+      exigirHitos(c);
       campos = { estado: 'EN_REVISION_ADMIN', fecha_aprobacion_jefe: hoy, aprobado_jefe_por: ctx.nombre || ctx.usuario, observacion_revision: null }; motivo = texto || 'Plan aprobado por el Jefe de Proyecto; pasa a revisión del Administrador';
     } else if (accion === 'OBSERVAR') {
       if (!p.puedeRevisarAdmin) throw error(409, 'Solo el Administrador puede observar un plan en su revisión');
@@ -398,11 +634,22 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
       campos = { estado: 'OBSERVADO', observacion_revision: texto, fecha_aprobacion_jefe: null }; motivo = texto;
     } else if (accion === 'APROBAR') {
       if (!p.puedeRevisarAdmin) throw error(409, 'Solo el Administrador puede aprobar un plan en su revisión');
-      await recalcularFechas(c.plan.plan_id, aDia(hoy), ctx, 'Fechas recalculadas a partir de la aprobación del plan por el Administrador');
-      campos = { estado: 'APROBADO', fecha_aprobacion: hoy, observacion_revision: null, fecha_subsanacion: null }; motivo = texto || 'Plan de trabajo aprobado; inicia el seguimiento';
+      exigirHitos(c);
+      const fechas = opciones.fechas === 'APROBACION' ? 'APROBACION' : 'PLAN';
+      if (fechas === 'APROBACION') {
+        const op = opcionesAprobacion(c);
+        if (op && op.aprobacion.excede) throw error(400, `Contadas desde la aprobación, las actividades terminarían el ${op.aprobacion.fin.split('-').reverse().join('/')}, después del fin del periodo (${String(c.adenda.fecha_fin).slice(0, 10).split('-').reverse().join('/')}). Conserve las fechas del plan`);
+        await recalcularFechas(c.plan.plan_id, aDia(hoy), ctx, 'Fechas del plan contadas desde su aprobación, por indicación expresa del Administrador');
+      } else {
+        await recalcularFechas(c.plan.plan_id, aDia(c.adenda.fecha_inicio), ctx, 'Aprobación del plan: se conservan las fechas formuladas desde el inicio del periodo');
+      }
+      campos = { estado: 'APROBADO', fecha_aprobacion: hoy, observacion_revision: null, fecha_subsanacion: null };
+      motivo = `${texto || 'Plan de trabajo aprobado; inicia el seguimiento'} · ${fechas === 'APROBACION' ? 'Fechas contadas desde la aprobación (indicación del Administrador)' : 'Se conservan las fechas del plan formulado'}`;
     } else throw error(400, 'Acción no válida');
     await repo.actualizar('plan_trabajo', c.plan.plan_id, campos, { revision: c.plan.revision, usuario: ctx.usuario, motivo, origen: ctx.origen || 'UI', consultor_id: c.consultor.consultor_id });
     await servicio.recalcularYGuardar(ctx.usuario, `Plan de trabajo: ${accion}`);
+    // Regularización: si al aprobarse el plan ya había entregables presentados, sus actividades quedan concluidas
+    if (accion === 'APROBAR') await servicio.regularizarPorEntregables(consultor_id, ctx);
     // Al aprobar el Jefe de Proyecto se genera el PDF que se remite al Administrador; al aprobar éste, el definitivo.
     if (accion === 'APROBAR_JEFE' || accion === 'APROBAR') await guardarPdfAutomatico(consultor_id, c.plan.plan_id, ctx, accion === 'APROBAR' ? 'PDF del plan aprobado' : 'PDF del plan remitido al Administrador');
     return detalle(consultor_id, ctx);
@@ -457,7 +704,7 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     return { planes, actividades };
   }
 
-  return { detalle, historialGeneral, generarPdf, agregarDocumento, quitarDocumento, rutaDocumento, guardarCabecera, agregarActividad, previsualizarPlan, aplicarPlan, rutaOrigen, modificarActividad, quitarActividad, transicion, reiniciarPlanes };
+  return { detalle, historialGeneral, generarPdf, agregarDocumento, quitarDocumento, rutaDocumento, guardarCabecera, agregarActividad, previsualizarPlan, aplicarPlan, asistenteContexto, asistenteSubir, asistenteQuitar, asistenteAnalizar, asistenteGenerar, rutaOrigen, modificarActividad, quitarActividad, transicion, reiniciarPlanes };
 }
 
 module.exports = { crearFormulacion };

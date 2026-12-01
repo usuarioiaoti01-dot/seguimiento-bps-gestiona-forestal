@@ -261,6 +261,12 @@ async function crearRepositorioSqlServer(config) {
       return r.recordset.length ? normalizar(r.recordset[0]) : null;
     },
 
+    /** Alertas que `usuario` quitó de su lista para el profesional (db/21). */
+    async alertasVistas(usuario, consultor_id) {
+      const r = await consulta('SELECT alerta_vista_id, clave, codigo, vista_en FROM sgf.alerta_vista WHERE activo = 1 AND usuario = @usuario AND consultor_id = @consultor_id;', { usuario, consultor_id: Number(consultor_id) });
+      return normalizarTodas(r.recordset);
+    },
+
     async historialPronostico(plan_id) {
       const r = await consulta('SELECT * FROM sgf.plan_pronostico_historial WHERE plan_id = @id ORDER BY recalculo_id;', { id: Number(plan_id) });
       return normalizarTodas(r.recordset);

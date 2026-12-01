@@ -4,6 +4,7 @@
  * Servidor web: API REST + interfaz estática (carpeta public/).
  */
 const path = require('path');
+const fs = require('fs');
 const express = require('express');
 const cookieParser = require('cookie-parser');
 const config = require('./config');
@@ -78,8 +79,7 @@ async function crearApp() {
   app.use('/api', seg.exigirCabeceraApp);
 
   // Perfil PROFESIONAL: solo su ficha, el PDF de su plan, su bitácora, el asistente (acotado a su información)
-  // y el estado y el avance de sus propias actividades. Todo lo demás se rechaza aquí, antes de llegar a la ruta.
-  const CAMPOS_PROFESIONAL = ['avance', 'estado', 'revision', 'motivo'];
+  // y las acciones ejecutadas de sus actividades (con su avance y documentos). Todo lo demás se rechaza aquí, antes de la ruta.
   app.use('/api', async (req, res, next) => {
     if (!req.usuario || req.usuario.rol !== 'PROFESIONAL' || req.path.startsWith('/auth/')) return next();
     const mio = req.usuario.consultor_id;
@@ -90,20 +90,22 @@ async function crearApp() {
       if (m === 'GET' && p === '/parametros') return next();
       if (p.startsWith('/formulacion/')) return next(); // formular su plan; el servicio exige que sea el suyo y su etapa
       if (m === 'POST' && p === '/ia/mensaje') return next();
+      if (m === 'POST' && (g = p.match(/^\/consultores\/(\d+)\/alertas\/(vistas|restaurar)$/))) return Number(g[1]) === mio ? next() : denegar(); // quitar o restaurar alertas de su propia lista
       if (m === 'GET' && (g = p.match(/^\/consultores\/(\d+)$/))) return Number(g[1]) === mio ? next() : denegar();
       if (m === 'GET' && p === '/bitacora') return String(req.query.consultor_id) === String(mio) ? next() : denegar();
       if (m === 'GET' && (g = p.match(/^\/planes\/(\d+)\/pdf$/))) {
         const plan = (await servicio.datos()).planes.find((x) => x.plan_id === Number(g[1]));
         return plan && plan.consultor_id === mio ? next() : denegar();
       }
-      if (m === 'PATCH' && (g = p.match(/^\/actividades\/(\d+)(?:\/subactividades\/\d+)?$/))) {
-        const d = await servicio.datos();
-        const act = d.actividades.find((x) => x.actividad_id === Number(g[1]));
-        const plan = act && d.planes.find((x) => x.plan_id === act.plan_id);
-        if (!plan || plan.consultor_id !== mio) return denegar();
-        if (Object.keys(req.body || {}).some((k) => !CAMPOS_PROFESIONAL.includes(k))) return denegar('Solo puede modificar el avance y el estado de sus actividades');
-        return next();
+      // acciones ejecutadas de sus actividades (el servicio verifica que la actividad sea suya) y sus documentos
+      if ((m === 'GET' || m === 'POST') && /^\/actividades\/\d+\/acciones$/.test(p)) return next();
+      if (m === 'POST' && p === '/acciones/temporales') return next();
+      if (m === 'GET' && (g = p.match(/^\/documentos\/(\d+)\/(?:archivo|contenido)$/))) {
+        const f = almacen.buscar(g[1]);
+        return f && !f.confidencial && f.entidad === 'parte_diario' && Number(f.consultor_id) === mio ? next() : denegar();
       }
+      // el plan en seguimiento no se edita: el avance se registra con «Acciones» (queda la acción, su fecha y sus documentos)
+      if (m === 'PATCH' && /^\/actividades\/\d+(?:\/subactividades\/\d+)?$/.test(p)) return denegar('El plan en seguimiento no se edita: registre lo que hizo y su avance con «Acciones» de cada actividad');
       return denegar();
     } catch (err) { return next(err); }
   });
@@ -122,7 +124,7 @@ async function crearApp() {
   const tdrPdf = almacen.coleccion({ tipo: 'TDR', entidad: 'contrato', legado: crearPlanesPdf({ dir: config.contratosPdf, prefijo: 'tdr' }) }); // Términos de Referencia
   const documentos = crearDocumentos({ servicio, repo, dir: config.documentos, adendasPdf, almacen, extraerConIA: (a) => agente.extraerDocumento(a) });
   const actividadDocs = crearActividadDocs({ dir: config.actividadesPdf });
-  const formulacion = crearFormulacion({ servicio, repo, docs: actividadDocs, planesPdf, almacen, leerDocumento: leerArchivo, extraerPlanConIA: (a) => agente.extraerDocumento({ ...a, modo: 'plan' }), dirOrigen: config.planesOrigen });
+  const formulacion = crearFormulacion({ servicio, repo, docs: actividadDocs, planesPdf, almacen, leerDocumento: leerArchivo, extraerPlanConIA: config.ia.claveApi ? (a) => agente.extraerDocumento({ ...a, modo: a.modo || 'plan' }) : null, dirOrigen: config.planesOrigen });
   const ctxF = (req) => ({ ...ctx(req), consultor_id: req.usuario.consultor_id, proyectos: req.usuario.rol === 'JEFE_PROYECTO' ? req.usuario.proyectos || [] : undefined });
   const ctx = (req) => ({ usuario: req.usuario.correo, nombre: req.usuario.nombre, rol: req.usuario.rol, origen: 'UI', motivo: (req.body && req.body.motivo) || null });
   // Cada manejador corre dentro del alcance del usuario (permisos.js): el repositorio rechaza escrituras fuera de su equipo
@@ -324,8 +326,15 @@ async function crearApp() {
   app.get('/api/consultores/:id', seg.requiere('LECTOR'), h(async (req) => {
     const det = await servicio.detalleConsultor(req.params.id, { verPersonales: req.usuario.rol === 'ADMIN', corte: req.query.corte });
     if (!(await verMonto(req, det.consultor.consultor_id))) { det.contrato = sinMonto(det.contrato && { ...det.contrato }); det.contrataciones = (det.contrataciones || []).map((k) => sinMonto({ ...k })); }
-    return { ...det, plan_pdf: det.plan ? planesPdf.info(det.plan.plan_id) : { existe: false } };
+    // alertas: cada una con su clave; las que este usuario ya quitó de su lista van aparte (se pueden restaurar)
+    const vistas = new Set((await repo.alertasVistas(req.usuario.correo, det.consultor.consultor_id)).map((x) => x.clave));
+    const conClave = det.alertas.map((a) => ({ ...a, clave_alerta: servicio.claveAlerta(a) }));
+    // acciones registradas por actividad (para el desplegable de cada actividad en la ficha)
+    const acciones = det.consultor.proyecto_id ? await supervision.accionesDeConsultor(det.consultor.proyecto_id, det.consultor.consultor_id) : {};
+    return { ...det, acciones, alertas: conClave.filter((a) => !vistas.has(a.clave_alerta)), alertas_quitadas: conClave.filter((a) => vistas.has(a.clave_alerta)).length, plan_pdf: det.plan ? planesPdf.info(det.plan.plan_id) : { existe: false } };
   }));
+  app.post('/api/consultores/:id/alertas/vistas', seg.requiere('PROFESIONAL'), h((req) => servicio.marcarAlertasVistas(req.params.id, (req.body || {}).claves, ctx(req))));
+  app.post('/api/consultores/:id/alertas/restaurar', seg.requiere('PROFESIONAL'), h((req) => servicio.restaurarAlertas(req.params.id, ctx(req))));
 
   // PDF del plan aprobado: se muestra en el visor de la ficha (iframe del mismo origen) y lo adjunta un EDITOR.
   const planDe = async (id) => {
@@ -364,6 +373,17 @@ async function crearApp() {
     return formulacion.previsualizarPlan(req.params.id, { buffer: req.body, nombre: nombre.slice(0, 200) }, ctxF(req));
   }));
   app.post('/api/formulacion/:id/plan-documento/aplicar', seg.requiere('LECTOR'), h((req) => formulacion.aplicarPlan(req.params.id, req.body || {}, ctxF(req))));
+  // Asistente de formulación: documentos de la sesión → análisis (COMPLETO / PARCIAL / INSUFICIENTE) → generar el plan
+  app.get('/api/formulacion/:id/asistente', seg.requiere('LECTOR'), h((req) => formulacion.asistenteContexto(req.params.id, ctxF(req))));
+  app.post('/api/formulacion/:id/asistente/documentos', seg.requiere('LECTOR'), express.raw({ type: 'application/octet-stream', limit: 50 * 1024 * 1024 }), h((req) => {
+    let nombre = '';
+    try { nombre = decodeURIComponent(req.get('X-Nombre') || '').trim(); } catch { /* cabecera mal codificada */ }
+    if (!nombre) throw Object.assign(new Error('Falta el nombre del archivo'), { estado: 400 });
+    return formulacion.asistenteSubir(req.params.id, { buffer: req.body, nombre: nombre.slice(0, 200), sesion_id: req.get('X-Sesion') || null }, ctxF(req));
+  }));
+  app.post('/api/formulacion/:id/asistente/documentos/quitar', seg.requiere('LECTOR'), h((req) => formulacion.asistenteQuitar(req.params.id, req.body || {}, ctxF(req))));
+  app.post('/api/formulacion/:id/asistente/analizar', seg.requiere('LECTOR'), h((req) => formulacion.asistenteAnalizar(req.params.id, req.body || {}, ctxF(req))));
+  app.post('/api/formulacion/:id/asistente/generar', seg.requiere('LECTOR'), h((req) => formulacion.asistenteGenerar(req.params.id, req.body || {}, ctxF(req))));
   app.get('/api/formulacion/:id/plan-documento', seg.requiere('LECTOR'), (req, res, next) => {
     formulacion.rutaOrigen(req.params.id, ctxF(req)).then(({ archivo, nombre }) => {
       const pdf = /\.pdf$/i.test(archivo);
@@ -386,7 +406,7 @@ async function crearApp() {
     }).catch(next);
   });
   app.post('/api/formulacion/actividades/:id/quitar', seg.requiere('LECTOR'), h((req) => formulacion.quitarActividad(req.params.id, ctxF(req))));
-  app.post('/api/formulacion/:id/transicion', seg.requiere('LECTOR'), h((req) => formulacion.transicion(req.params.id, (req.body || {}).accion, (req.body || {}).comentario, ctxF(req))));
+  app.post('/api/formulacion/:id/transicion', seg.requiere('LECTOR'), h((req) => formulacion.transicion(req.params.id, (req.body || {}).accion, (req.body || {}).comentario, ctxF(req), { fechas: (req.body || {}).fechas })));
   // PDF del plan aprobado: lo genera solo el Administrador y queda como el PDF del plan (versión anterior conservada)
   app.post('/api/formulacion/:id/pdf', seg.requiere('ADMIN'), h(async (req) => {
     const g = await formulacion.generarPdf(req.params.id, ctxF(req));
@@ -512,7 +532,7 @@ async function crearApp() {
     if (!req.query.entidad) throw Object.assign(new Error('Indique la entidad'), { estado: 400 });
     return almacen.deEntidad(String(req.query.entidad), req.query.entidad_id ? Number(req.query.entidad_id) : null).filter(f => !f.confidencial || permisos.puedeVerConfidencial(req.usuario, f.proyecto_id)).map(docPublico);
   }));
-  app.get('/api/documentos/:id(\\d+)/archivo', seg.requiere('EDITOR'), (req, res, next) => {
+  app.get('/api/documentos/:id(\\d+)/archivo', (req, res, next) => (req.usuario && req.usuario.rol === 'PROFESIONAL' ? next() : seg.requiere('EDITOR')(req, res, next)), (req, res, next) => { // el PROFESIONAL: solo las evidencias de sus acciones (lista blanca)
     try {
       const f = almacen.buscar(req.params.id);
       if (!f) throw Object.assign(new Error('Documento no encontrado'), { estado: 404 });
@@ -524,6 +544,17 @@ async function crearApp() {
       res.sendFile(archivo, (err) => { if (err && !res.headersSent) next(Object.assign(new Error('El archivo no está en disco'), { estado: 404 })); });
     } catch (e) { next(e); }
   });
+  // Texto de un documento Word del almacén, para verlo en la aplicación (el navegador no muestra .docx). Mismos permisos que /archivo.
+  app.get('/api/documentos/:id(\\d+)/contenido', (req, res, next) => (req.usuario && req.usuario.rol === 'PROFESIONAL' ? next() : seg.requiere('EDITOR')(req, res, next)), h(async (req) => {
+    const f = almacen.buscar(req.params.id);
+    if (!f) throw Object.assign(new Error('Documento no encontrado'), { estado: 404 });
+    if (f.confidencial && !permisos.puedeVerConfidencial(req.usuario, f.proyecto_id)) throw Object.assign(new Error('Documento confidencial: solo lo ven el Administrador y el equipo del proyecto'), { estado: 403 });
+    if (!/\.docx$/i.test(f.nombre_original) && !/wordprocessingml/.test(f.tipo_mime)) throw Object.assign(new Error('Solo se extrae el texto de documentos Word'), { estado: 400 });
+    const archivo = almacen.rutaAbsoluta(f);
+    if (!archivo || !fs.existsSync(archivo)) throw Object.assign(new Error('El archivo no está en disco'), { estado: 404 });
+    const leido = await leerArchivo(fs.readFileSync(archivo), f.nombre_original);
+    return { nombre: f.nombre_original, texto: String(leido.texto || '').slice(0, 60000) };
+  }));
   // Expediente del proyecto (§8 del plan): todos sus documentos por tipo, con lo que respalda cada uno y su versión
   app.get('/api/proyectos/:id/expediente', seg.requiere('EDITOR'), h(async (req) => {
     const d = await servicio.datos();
@@ -648,6 +679,10 @@ async function crearApp() {
 
   // ------------------------------------------------------------ supervisión diaria y entregables (Etapa 3, db/18)
   app.get('/api/proyectos/:id/partes', seg.requiere('EDITOR'), h((req) => supervision.listarPartes(req.params.id, { consultor_id: req.query.consultor_id, desde: req.query.desde, hasta: req.query.hasta, limite: req.query.limite })));
+  // Acciones ejecutadas por actividad (el profesional o el equipo): un parte diario de esa actividad con su avance y documentos
+  app.get('/api/actividades/:id/acciones', seg.requiere('PROFESIONAL'), h((req) => supervision.accionesDeActividad(req.params.id, ctxF(req))));
+  app.post('/api/actividades/:id/acciones', seg.requiere('PROFESIONAL'), (req, res, next) => (req.usuario.rol === 'PROFESIONAL' ? next() : seg.requiere('JEFE_PROYECTO')(req, res, next)), h((req) => supervision.registrarAccion(req.params.id, req.body || {}, ctxF(req))));
+  app.post('/api/acciones/temporales', seg.requiere('PROFESIONAL'), express.raw({ type: () => true, limit: 15 * 1024 * 1024 }), h((req) => contrataciones.subirTemporal(req.body, nombreDe(req), ctx(req), { evidencia: true })));
   app.post('/api/proyectos/:id/partes', seg.requiere('EDITOR'), h((req) => supervision.registrarParte(req.params.id, req.body || {}, ctx(req))));
   // Lee el documento del entregable (temporal) y propone la fecha de presentación y la observación; no escribe
   app.post('/api/entregables/:id/leer-documento', seg.requiere('EDITOR'), h((req) => lectorEntregables.leer(req.params.id, (req.body || {}).documento, ctx(req))));

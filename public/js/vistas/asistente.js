@@ -1,4 +1,4 @@
-import { api, estado, esc, ff, markdown, ICONOS, puede, aviso, fallo, badge } from '../util.js';
+import { api, estado, esc, ff, markdown, puede, aviso, fallo, badge, avatarIA, ASISTENTES } from '../util.js';
 
 const SUGERENCIAS = [
   '¿Qué contratos vencen en los próximos 15 días y qué falta para renovarlos?',
@@ -28,9 +28,9 @@ function crearPanel() {
   panel = document.createElement('aside');
   panel.className = 'asistente';
   panel.setAttribute('aria-label', 'Asistente de IA');
-  panel.innerHTML = `<div class="cab">${ICONOS.ia}<div><b>Asistente de seguimiento</b><br><span class="mut2">Claude Haiku · consulta, simula y propone; usted aprueba</span></div>
+  panel.innerHTML = `<div class="cab">${avatarIA('general', 40)}<div><b>${ASISTENTES.general.nombre}</b><br><span class="mut2">${ASISTENTES.general.lema}</span></div>
       <button class="btn peq" id="ia-nueva" title="Nueva conversación">Nueva</button><button class="btn peq" id="ia-cerrar">Cerrar</button></div>
-    <div class="chat" id="ia-chat">${estado.ia ? '<div class="msg assistant"><p>Hola. Puedo revisar vigencias, fechas probables, actividades críticas y la línea base; simular reprogramaciones y preparar propuestas de actualización que usted aplica. ¿Qué necesita?</p></div>' : '<div class="msg assistant"><p>El asistente no está configurado en este servidor. Un administrador debe definir <code>ANTHROPIC_API_KEY</code> en el archivo .env.</p></div>'}</div>
+    <div class="chat" id="ia-chat">${estado.ia ? '<div class="msg assistant"><p>Hola. Puedo revisar vigencias, fechas probables, actividades críticas y la línea base; simular reprogramaciones y preparar propuestas de actualización que usted aplica. Para formular un plan de trabajo desde sus documentos use el <b>Asistente de formulación</b>, en Formular Plan de Trabajo. ¿Qué necesita?</p></div>' : '<div class="msg assistant"><p>El asistente no está configurado en este servidor. Un administrador debe definir <code>ANTHROPIC_API_KEY</code> en el archivo .env.</p></div>'}</div>
     <div class="sugerencias">${SUGERENCIAS.map((s) => `<button>${esc(s)}</button>`).join('')}</div>
     <form class="entrada"><textarea placeholder="Escriba su consulta… (Enter envía, Mayús+Enter nueva línea)"></textarea><button class="btn prim" type="submit">Enviar</button></form>`;
   document.body.appendChild(panel);

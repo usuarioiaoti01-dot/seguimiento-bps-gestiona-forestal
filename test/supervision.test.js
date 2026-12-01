@@ -33,6 +33,7 @@ function cliente() {
     const t = await r.text(); let j; try { j = JSON.parse(t); } catch { j = t; }
     return { estado: r.status, cuerpo: j };
   };
+  llamar.cookie = () => cookie;
   llamar.entrar = async (correo, clave) => {
     const ing = await llamar('POST', '/api/auth/ingresar', { correo, clave });
     if (ing.cuerpo.usuario && ing.cuerpo.usuario.cambiarClave) await llamar('POST', '/api/auth/cambiar-clave', { actual: clave, nueva: `Nueva${Date.now()}x9` });
@@ -126,6 +127,42 @@ test('supervisión diaria y conformidad de entregables, hasta concluir el proyec
   assert.equal(original.items.find((i) => i.actividad_id === a2.actividad_id).numero, '2.1');
   const tardeOk = await parte(ana.c, { ...basico, fecha: haceDias(12), justificacion: 'El supervisor estuvo en comisión de servicio' });
   assert.equal(tardeOk.estado, 200, 'registro tardío con justificación');
+
+  // acciones ejecutadas: el profesional registra lo que hizo en cada actividad, su avance y sus documentos
+  const cuenta = await admin('POST', '/api/usuarios', { correo: 'luis.torres@serfor.gob.pe', nombre: 'Luis Torres Vega', rol: 'PROFESIONAL', consultor_id: cid });
+  assert.equal(cuenta.estado, 200, JSON.stringify(cuenta.cuerpo));
+  const luis = cliente(); await luis.entrar('luis.torres@serfor.gob.pe', cuenta.cuerpo.clave_temporal);
+  let acc = await luis('GET', `/api/actividades/${a1.actividad_id}/acciones`);
+  assert.equal(acc.estado, 200, JSON.stringify(acc.cuerpo));
+  assert.equal(acc.cuerpo.ritmo.dias, 5); assert.equal(acc.cuerpo.ritmo.por_dia, 20, '5 días hábiles: cada día vale 20 %');
+  assert.equal(acc.cuerpo.acciones.length, 2, 'los partes del equipo con esta actividad también son registros de la actividad');
+  assert.equal(acc.cuerpo.puede_registrar, true);
+  assert.equal((await luis('GET', `/api/proyectos/${pid}/partes`)).estado, 403, 'el profesional no ve los partes del proyecto');
+  const subida = await fetch(`${base}/api/acciones/temporales`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-SGF': '1', 'X-Nombre': encodeURIComponent('avance.png'), Cookie: luis.cookie() }, body: PNG });
+  assert.equal(subida.status, 200);
+  const token = (await subida.json()).token;
+  const accion = (cuerpo) => luis('POST', `/api/actividades/${a1.actividad_id}/acciones`, cuerpo);
+  assert.equal((await accion({ fecha: HOY, descripcion: 'corto', avance: 60 })).estado, 400);
+  assert.equal((await luis('POST', `/api/actividades/${a2.actividad_id}/acciones`, { fecha: HOY, descripcion: 'Avance del módulo de reportes', avance: 30 })).estado, 400, 'con subactividades se registra por subactividad');
+  const hecha = await accion({ fecha: HOY, descripcion: 'Redacté la sección de cronograma del plan de trabajo', avance: 60, evidencias: [token] });
+  assert.equal(hecha.estado, 200, JSON.stringify(hecha.cuerpo));
+  assert.equal(hecha.cuerpo.evidencias.length, 1);
+  acc = await luis('GET', `/api/actividades/${a1.actividad_id}/acciones`);
+  assert.equal(acc.cuerpo.acciones.length, 3);
+  assert.equal(acc.cuerpo.acciones[0].avance, 60); assert.equal(acc.cuerpo.acciones[0].registrado_por, 'luis.torres@serfor.gob.pe');
+  assert.equal(acc.cuerpo.actividad.avance, 60, 'el avance queda en la actividad');
+  const doc = acc.cuerpo.acciones[0].evidencias[0];
+  assert.equal((await fetch(`${base}/api/documentos/${doc.documento_id}/archivo`, { headers: { Cookie: luis.cookie() } })).status, 200, 've el documento de su acción');
+  const sub = await luis('POST', `/api/actividades/${a2.actividad_id}/acciones`, { fecha: HOY, descripcion: 'Avancé el módulo de reportes', avance: 25, subactividad_indice: 1 });
+  assert.equal(sub.estado, 200, JSON.stringify(sub.cuerpo));
+  assert.equal((await ana.c('POST', `/api/actividades/${a1.actividad_id}/acciones`, { fecha: HOY, descripcion: 'Revisión del cronograma con el profesional', avance: 60 })).estado, 200, 'el equipo también registra');
+  assert.equal((await beto.c('POST', `/api/actividades/${a1.actividad_id}/acciones`, { fecha: HOY, descripcion: 'Intento fuera del equipo', avance: 60 })).estado, 403);
+  // una acción registrada después pero ocurrida antes adelanta el inicio real
+  const previa = await ana.c('POST', `/api/actividades/${a1.actividad_id}/acciones`, { fecha: haceDias(1), descripcion: 'Trabajo del día anterior registrado hoy', avance: 65 });
+  assert.equal(previa.estado, 200, JSON.stringify(previa.cuerpo));
+  const conPrevia = (await ana.c('GET', `/api/consultores/${cid}`)).cuerpo;
+  assert.equal(String(conPrevia.actividades.find((a) => a.actividad_id === a1.actividad_id).inicio_real).slice(0, 10), haceDias(1));
+  assert.ok(conPrevia.acciones[a1.actividad_id].length >= 5, 'la ficha trae las acciones de cada actividad');
 
   // entregable 1: presentado tarde, observado, subsanado y conforme
   const ent = async (n) => (await rev()).entregables.find((x) => x.numero === n);

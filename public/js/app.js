@@ -14,6 +14,7 @@ import { vistaSupervision } from './vistas/supervision.js';
 import { vistaPortafolio } from './vistas/portafolio.js';
 import { vistaExpediente } from './vistas/expediente.js';
 import { abrirAsistente } from './vistas/asistente.js';
+import { vistaAcciones } from './vistas/acciones.js';
 
 const raiz = document.getElementById('app');
 export const NOMBRE_APP = 'Seguimiento de Proyectos OTI';
@@ -36,6 +37,7 @@ const RUTAS = [
   { patron: /^#\/bitacora$/, vista: vistaBitacora, menu: 'bitacora' },
   { patron: /^#\/bitacora\/(proyecto)$/, vista: vistaBitacora, menu: 'bitacora-proy' }, // la misma, filtrada por el proyecto elegido
   { patron: /^#\/configuracion$/, vista: vistaConfiguracion, menu: 'config' },
+  { patron: /^#\/acciones$/, vista: vistaAcciones, menu: 'acciones' }, // el profesional registra las acciones ejecutadas de sus actividades
 ];
 
 // Foto institucional de la pantalla de ingreso (banco del Sistema de Diseño SERFOR). El crédito es obligatorio
@@ -197,9 +199,11 @@ function estructura() {
     <aside class="lateral ${leerVariante() === 'claro' ? 'claro' : ''}" id="lateral" aria-label="Menú principal">
       <div class="lat-logo">${LOGO}</div>
       <div class="lat-app"><b>${NOMBRE_APP}</b><small>${AREA_APP}</small></div>
-      ${esProfesional() ? `<nav class="menu" aria-label="Mi información">
-        <a href="#/consultor/${u.consultor_id}" data-menu="seguimiento" title="Mi información">${ICONOS.cuadricula}<span class="txt-menu">Mi información</span></a>
-        <a href="#/formular" data-menu="formular" title="Formular plan de trabajo">${ICONOS.adendas}<span class="txt-menu">Formular plan de trabajo</span></a></nav>` : `
+      ${esProfesional() ? `<nav class="menu" aria-label="Proyecto en ejecución">
+        <a href="#/consultor/${u.consultor_id}" data-menu="seguimiento" title="Proyecto en ejecución: seguimiento de mis actividades">${ICONOS.cuadricula}<span class="txt-menu">PROYECTO EN EJECUCIÓN</span></a>
+        <div class="proy-sub">
+          <a href="#/formular" class="sub2" data-menu="formular" title="Formular plan de trabajo">Formular plan de trabajo</a>
+          <a href="#/acciones" class="sub2" data-menu="acciones" title="Registrar acciones ejecutadas">Registrar acciones ejecutadas</a></div></nav>` : `
       <nav class="menu" aria-label="Seguimiento">
         <a href="#/" data-menu="portafolio" title="Tablero general">${ICONOS.cuadricula}<span class="txt-menu">Tablero general</span></a>
         <a href="#/bitacora" data-menu="bitacora" title="Bitácora general">${ICONOS.libro}<span class="txt-menu">Bitácora general</span></a>
@@ -263,11 +267,12 @@ function estructura() {
 }
 function cerrarCajon() { document.body.classList.remove('menu-abierto'); const b = document.getElementById('b-menu'); if (b) b.setAttribute('aria-expanded', 'false'); }
 
+const RUTAS_PROFESIONAL = ['#/formular', '#/acciones']; // además de su ficha
 async function enrutar() {
   const hash = location.hash || '#/';
   if (esProfesional()) { // el Profesional solo ve su propia ficha (el servidor también lo exige)
     const propia = `#/consultor/${estado.usuario.consultor_id}`;
-    if (hash !== propia && hash !== '#/formular') { location.hash = propia; return; }
+    if (hash !== propia && !RUTAS_PROFESIONAL.includes(hash)) { location.hash = propia; return; }
   }
   const ruta0 = hash.split('?')[0]; // los filtros del tablero viajan en la URL (#/?situacion=…)
   const ruta = RUTAS.find((r) => r.patron.test(ruta0)) || RUTAS[0];
@@ -293,7 +298,7 @@ async function iniciar() {
   } catch { pantallaIngreso(); return; }
   if (estado.usuario.cambiarClave) { raiz.innerHTML = '<div class="ingreso"></div>'; await pantallaCambioClave(true); return; }
   estructura();
-  if (esProfesional() && location.hash !== `#/consultor/${estado.usuario.consultor_id}` && location.hash !== '#/formular') { location.hash = `#/consultor/${estado.usuario.consultor_id}`; return; }
+  if (esProfesional() && location.hash !== `#/consultor/${estado.usuario.consultor_id}` && !RUTAS_PROFESIONAL.includes(location.hash)) { location.hash = `#/consultor/${estado.usuario.consultor_id}`; return; }
   enrutar();
 }
 

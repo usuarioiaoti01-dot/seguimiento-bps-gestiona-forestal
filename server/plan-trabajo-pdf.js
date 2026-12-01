@@ -35,7 +35,7 @@ function generarPdfPlan(d) {
       ['Consultor / Programador', `${d.consultor.nombres}${d.consultor.perfil ? ` — ${d.consultor.perfil}` : ''}`],
       ['Contrato / Adenda', per ? `Adenda N.° ${String(per.numero).padStart(2, '0')} al Contrato N.° ${d.contrato ? d.contrato.numero : '—'}` : (d.contrato ? d.contrato.numero : '—')],
       ['Periodo de ejecución', per ? `Del ${ff(per.inicio)} al ${ff(per.fin)} · ${per.dias_habiles} días hábiles (${per.dias_calendario} días calendario)` : '—'],
-      ...(!d.aprobacion && p && p.estado === 'EN_REVISION_ADMIN' ? [['Estado del plan', `Pendiente de aprobación del Administrador · aprobado por el Jefe de Proyecto${p.aprobado_jefe_por ? ` ${p.aprobado_jefe_por}` : ''}${p.fecha_aprobacion_jefe ? ` el ${ff(p.fecha_aprobacion_jefe)}` : ''}. Las fechas son referenciales: variarán cuando el Administrador apruebe el plan.`]] : []),
+      ...(!d.aprobacion && p && p.estado === 'EN_REVISION_ADMIN' ? [['Estado del plan', `Pendiente de aprobación del Administrador · aprobado por el Jefe de Proyecto${p.aprobado_jefe_por ? ` ${p.aprobado_jefe_por}` : ''}${p.fecha_aprobacion_jefe ? ` el ${ff(p.fecha_aprobacion_jefe)}` : ''}.`]] : []),
       ...(d.aprobacion ? [['Aprobación del plan', `Aprobado el ${ff(d.aprobacion.fecha)}${d.aprobacion.dias !== null ? ` · ${d.aprobacion.dias} día(s) después de la suscripción de la adenda (${ff(d.aprobacion.suscripcion)})` : ''}`]] : []),
     ];
     const wEt = 170;
@@ -76,12 +76,31 @@ function generarPdfPlan(d) {
       celdas.forEach((c, i) => { doc.text(String(c), x + 4, y + 5, { width: cols[i][1] - 8 }); x += cols[i][1]; });
       doc.y = y + alto;
     };
-    for (const a of d.actividades) {
+    // fila de hito: ocupa todo el ancho (HITO n - … ENTREGABLE: nombre · fecha límite)
+    const filaHito = (h) => {
+      const txt = `${h.titulo}${h.nombre ? `: ${h.nombre}` : ''}`;
+      const det = [h.fecha_limite ? `Fecha límite${h.limite_referencial ? ' referencial' : ''}: ${ff(h.fecha_limite)}` : '', `${h.dias} días hábiles`].filter(Boolean).join(' · ');
+      doc.font('Helvetica-Bold').fontSize(9);
+      const alto = doc.heightOfString(txt, { width: ancho - 220 }) + 10;
+      if (doc.y + alto + 24 > fondo()) { doc.addPage(); encabezado(); }
+      const y = doc.y;
+      doc.rect(x0, y, ancho, alto).fill('#E3EAF5');
+      doc.rect(x0, y, ancho, alto).strokeColor(LINEA).stroke();
+      doc.fillColor('#1F2A55').font('Helvetica-Bold').fontSize(9).text(txt, x0 + 6, y + 5, { width: ancho - 220 });
+      doc.font('Helvetica').fontSize(8.5).text(det, x0 + ancho - 210, y + 5, { width: 204, align: 'right' });
+      doc.y = y + alto;
+    };
+    const filaActividad = (a) => {
       const subs = a.subactividades || [];
       const docsTxt = (a.documentos || []).length ? `Documentos: ${a.documentos.map((x) => x.nombre).join('; ')}` : '';
       fila([a.numero, a.descripcion + (a.agregada_por ? `\n(Agregada por ${a.agregada_por === 'ADMIN' ? 'el Administrador' : 'el Jefe de Proyecto'})` : ''), subs.length ? docsTxt : [a.producto || '', docsTxt].filter(Boolean).join('\n'), ff(a.inicio_plan), ff(a.fin_plan), String(a.dias_habiles)], { negrita: true, relleno: '#F2F4F2' });
       subs.forEach((s, k) => fila([`${a.numero}.${k + 1}`, `•  ${s.texto}`, s.producto || '', ff(s.inicio_plan), ff(s.fin_plan), String(s.dias)]));
-    }
+    };
+    const hitos = (d.hitos || []).filter((h) => h.actividades);
+    if (hitos.length) {
+      const clave = (a) => (a.hito_numero === null || a.hito_numero === undefined ? null : Number(a.hito_numero));
+      for (const h of hitos) { filaHito(h); d.actividades.filter((a) => clave(a) === h.numero).forEach(filaActividad); }
+    } else d.actividades.forEach(filaActividad);
     if (!d.actividades.length) doc.font('Helvetica').fontSize(9).fillColor('#666').text('Sin actividades registradas', x0, doc.y + 6);
     doc.moveDown(1);
 

@@ -1,9 +1,41 @@
 import { verPlanPdf } from './plan-pdf.js';
-import { api, estado, esc, ff, titulo, badge, puede, aviso, fallo, modal, esProfesional } from '../util.js';
+import { api, estado, esc, ff, titulo, badge, puede, aviso, fallo, modal, esProfesional, avatarIA, ASISTENTES } from '../util.js';
+import { abrirAsistentePlan } from './asistente-plan.js';
+import { nombreEntregable } from './orden-servicio.js';
 
 const ETAPAS = ['Formulación', 'Revisión del Jefe de Proyecto', 'Revisión del Administrador', 'Plan aprobado'];
 const ETAPA_DE = { POR_REGISTRAR: 0, EN_FORMULACION: 0, EN_REVISION_JEFE: 1, OBSERVADO: 1, EN_REVISION_ADMIN: 2, APROBADO: 3 };
-const subDe = (a) => a.subactividades || []; // [{ texto, dias, producto, inicio_plan, fin_plan }]
+const subDe = (a) => a.subactividades || [];
+const ORDINAL = ['', 'PRIMER', 'SEGUNDO', 'TERCER', 'CUARTO', 'QUINTO', 'SEXTO', 'SÉPTIMO', 'OCTAVO', 'NOVENO', 'DÉCIMO'];
+/** «HITO 0 - PLAN DE TRABAJO», «HITO 1 - PRIMER ENTREGABLE»… (igual que server/hitos.js). */
+export const tituloHito = (n) => (Number(n) === 0 ? 'HITO 0 - PLAN DE TRABAJO' : `HITO ${n} - ${ORDINAL[n] ? `${ORDINAL[n]} ENTREGABLE` : `ENTREGABLE N.° ${n}`}`);
+const claveHito = (a) => (a.hito_numero === null || a.hito_numero === undefined ? null : Number(a.hito_numero));
+/** Fila de cabecera de un hito: título, entregable, fecha límite, días y avisos (termina tarde, sin actividades). */
+const claveGrupo = (n) => (n === null || n === undefined ? 'sin' : String(n));
+const cabHito = (h, plegado = false) => `<tbody class="hito-cab${h.numero === null ? ' sin-hito' : ''}${plegado ? ' plegado' : ''}" data-hito="${claveGrupo(h.numero)}"><tr>
+  <td colspan="4" class="hito-principal">
+    <button type="button" class="hito-plegar" data-plegar-hito aria-expanded="${plegado ? 'false' : 'true'}" ${h.actividades ? '' : 'disabled'} title="${plegado ? 'Mostrar' : 'Ocultar'} las actividades del hito"><span class="hito-flecha" aria-hidden="true">${plegado ? '▸' : '▾'}</span><span class="hito-tit">${esc(h.titulo)}</span></button>
+    ${h.nombre ? `<div class="hito-nom">${esc(nombreEntregable(h.nombre))}</div>` : ''}
+    <div class="hito-dat">${h.fecha_limite ? `<span>Fecha límite${h.limite_referencial ? ' referencial' : ''}: <b>${ff(h.fecha_limite)}</b></span>` : ''}<span>${h.actividades ? `${h.actividades} actividad${h.actividades === 1 ? '' : 'es'}` : 'Sin actividades'}</span><span class="hito-fechas-en-act">${h.actividades ? `${ff(h.inicio)} – ${ff(h.fin)} · ${h.dias} d` : ''}</span>${h.excede ? '<span class="badge b-rojo">Termina después de la fecha límite</span>' : ''}${h.numero !== null && !h.actividades ? '<span class="badge b-ambar">Agregue sus actividades</span>' : ''}</div>
+  </td>
+  <td class="c-doc"></td>
+  <td class="num c-fecha"><b>${h.actividades ? ff(h.inicio) : '—'}</b></td><td class="num c-fecha"><b>${h.actividades ? ff(h.fin) : '—'}</b></td><td class="d num"><b>${h.dias || 0}</b></td><td class="c-acc"></td>
+</tr></tbody>`;
+/** Hitos plegados de un plan: se recuerdan en este navegador (si el almacenamiento no está disponible, todos desplegados). */
+const llavePlegados = (d) => `sgf.hitosPlegados.${(d.plan && d.plan.plan_id) || `c${d.consultor.consultor_id}`}`;
+const hitosPlegados = (d) => { try { return new Set(JSON.parse(localStorage.getItem(llavePlegados(d)) || '[]')); } catch { return new Set(); } };
+const guardarPlegados = (d, set) => { try { localStorage.setItem(llavePlegados(d), JSON.stringify([...set])); } catch { /* sin almacenamiento */ } };
+/** Actividades agrupadas por hito (con entregables); sin hitos, la lista tal cual. '' si no hay actividades. */
+const conHitos = (d, fila) => {
+  if (!d.actividades.length) return '';
+  const hitos = d.hitos || [];
+  if (!hitos.length) return d.actividades.map(fila).join('');
+  const plegados = hitosPlegados(d);
+  // cada actividad lleva el hito de su grupo (data-hito) para plegarlo o desplegarlo desde la cabecera
+  return hitos.map((h) => { const k = claveGrupo(h.numero); const oculto = plegados.has(k);
+    return cabHito(h, oculto) + d.actividades.filter((a) => claveHito(a) === h.numero).map((a) => fila(a).replace('<tbody class="grupo', `<tbody data-hito="${k}" class="${oculto ? 'oculto-hito ' : ''}grupo`)).join(''); }).join('');
+};
+const docsDe = (a) => (a.documentos || []).map((x) => `<a class="doc-pdf" href="/api/formulacion/actividades/${a.actividad_id}/documentos/${x.n}" target="_blank" rel="noopener" title="${esc(x.nombre)}">${esc(x.nombre)}</a>`).join(''); // [{ texto, dias, producto, inicio_plan, fin_plan }]
 const PENDIENTE_DE = { POR_REGISTRAR: 'Profesional', EN_FORMULACION: 'Profesional', EN_REVISION_JEFE: 'Jefe de Proyecto', OBSERVADO: 'Jefe de Proyecto', EN_REVISION_ADMIN: 'Administrador', APROBADO: '—' };
 
 /** Formular Plan de Trabajo: el profesional entra a su plan; el Jefe de Proyecto y el Administrador ven la lista. */
@@ -37,8 +69,10 @@ async function formulario(el, consultorId) {
     const aviso1 = (() => {
       if (!per) return '<div class="alerta"><div class="t">Sin adenda vigente</div><div class="d">El plazo del plan lo fija la adenda vigente del profesional; registre la adenda para poder formular el plan.</div></div>';
       if (perm.estado === 'OBSERVADO' && p.observacion_revision) return `<div class="alerta"><span class="badge b-rojo">Observado</span><div class="t">Observación del Administrador</div><div class="d">${esc(p.observacion_revision)}</div><div class="a">→ ${perm.puedeAprobarJefe ? 'Corrija el plan y vuelva a aprobarlo para el Administrador.' : 'Pendiente de la corrección del Jefe de Proyecto.'}</div></div>`;
+      if (['POR_REGISTRAR', 'EN_FORMULACION'].includes(perm.estado) && p && p.observacion_revision) return `<div class="alerta"><span class="badge b-ambar">Devuelto</span><div class="t">El Jefe de Proyecto devolvió el plan para su modificación o complemento</div><div class="d">${esc(p.observacion_revision)}</div><div class="a">→ ${ed ? 'Haga los ajustes y vuelva a enviarlo para revisión y aprobación.' : 'Pendiente de los ajustes del profesional.'}</div></div>`;
       if (perm.estado === 'APROBADO') return `<div class="alerta"><span class="badge b-verde">Aprobado</span><div class="t">Plan aprobado el ${ff(p.fecha_aprobacion)}</div><div class="d">El plan quedó fijo y el seguimiento de fechas y actividades está en marcha.</div><div class="a">→ <a href="#/consultor/${d.consultor.consultor_id}">Ver en Seguimiento Actividades</a></div></div>`;
-      if (!ed) return `<div class="alerta"><div class="t">Plan fijo</div><div class="d">${perm.estado === 'EN_REVISION_JEFE' ? 'Enviado para revisión del Jefe de Proyecto; ya no admite cambios del profesional.' : 'En revisión del Administrador.'}</div></div>`;
+      if (!ed) return `<div class="alerta"><div class="t">Plan fijo</div><div class="d">${perm.estado === 'EN_REVISION_JEFE' ? 'Enviado para revisión del Jefe de Proyecto: no admite cambios mientras está en revisión. Solo podrá modificarlo si el Jefe de Proyecto se lo devuelve para que lo modifique o complemente.' : 'En revisión del Administrador: no admite cambios.'}</div></div>`;
+      if (perm.estado === 'EN_REVISION_JEFE' && perm.puedeDevolver) return '<div class="alerta"><div class="t">Revisión del Jefe de Proyecto</div><div class="d">Puede modificar las actividades y aprobar el plan para pasarlo a revisión del Administrador, o devolverlo al profesional para que lo modifique o complemente.</div></div>';
       if (perm.estado === 'EN_REVISION_JEFE') return '<div class="alerta"><div class="t">Revisión del Jefe de Proyecto</div><div class="d">Puede modificar las actividades; al terminar, apruebe el plan para pasarlo a revisión del Administrador.</div></div>';
       return '';
     })();
@@ -59,20 +93,21 @@ async function formulario(el, consultorId) {
         ${d.aprobacion ? `<tr><th>Aprobación del plan</th><td><b>Aprobado el ${ff(d.aprobacion.fecha)}</b>${d.aprobacion.dias !== null ? ` · ${d.aprobacion.dias} día(s) después de la suscripción de la adenda (${ff(d.aprobacion.suscripcion)})` : ''}</td></tr>` : ''}
       </tbody></table></div></div>
 
-    <div class="tarjeta"><div class="cab"><h2>ACTIVIDADES</h2><span class="acciones">${p && p.tiene_pdf && !esProfesional() && ['EN_REVISION_ADMIN', 'APROBADO'].includes(perm.estado) ? '<button type="button" class="btn peq" id="b-ver-pdf">Ver PDF del plan</button>' : ''}${p && p.documento_origen ? '<button type="button" class="btn peq" id="b-origen" title="Documento con el que se registró el plan">Documento de origen</button>' : ''}${ed && per ? '<button type="button" class="btn peq" id="b-importar" title="Registrar un plan ya elaborado en un documento: Excel, CSV, PDF o Word">Registrar plan desde documento</button><input type="file" id="f-plan" accept=".xlsx,.csv,.pdf,.docx" hidden><button type="button" class="btn peq" id="b-agregar">Agregar actividad</button>' : ''}${perm.puedeAprobarJefe ? '<button type="button" class="btn peq prim" id="b-aprobar-jefe">Aprobar plan propuesto</button>' : ''}</span></div>
-      ${perm.estado !== 'APROBADO' ? '<div class="cuerpo" style="padding-bottom:0"><div class="alerta"><div class="t">Fechas referenciales</div><div class="d">Las fechas se calculan según los días hábiles de cada actividad, una tras otra, desde el inicio de la adenda vigente. Variarán cuando el Administrador apruebe el plan: los plazos se cuentan a partir de esa aprobación.</div></div></div>' : ''}
+    <div class="tarjeta"><div class="cab"><h2>ACTIVIDADES</h2><span class="acciones">${p && p.tiene_pdf && !esProfesional() && ['EN_REVISION_ADMIN', 'APROBADO'].includes(perm.estado) ? '<button type="button" class="btn peq" id="b-ver-pdf">Ver PDF del plan</button>' : ''}${p && p.documento_origen ? '<button type="button" class="btn peq" id="b-origen" title="Documento con el que se registró el plan">Documento de origen</button>' : ''}${ed && per ? `<button type="button" class="btn peq btn-asist" id="b-asistente" title="${ASISTENTES.formulacion.lema}">${avatarIA('formulacion', 20)}${ASISTENTES.formulacion.nombre}</button>` : ''}${ed && per ? '<button type="button" class="btn peq" id="b-importar" title="Registrar un plan ya elaborado en un documento: Excel, CSV, PDF o Word">Registrar plan desde documento</button><input type="file" id="f-plan" accept=".xlsx,.csv,.pdf,.docx" hidden><button type="button" class="btn peq" id="b-agregar">Agregar actividad</button>' : ''}${perm.puedeDevolver ? '<button type="button" class="btn peq" id="b-devolver" title="El plan vuelve al profesional para que lo modifique o complemente">Devolver al profesional</button>' : ''}${perm.puedeAprobarJefe ? '<button type="button" class="btn peq prim" id="b-aprobar-jefe">Aprobar plan propuesto</button>' : ''}</span></div>
       ${ed && per && !d.actividades.length ? `<div class="cuerpo"><div class="opciones-plan">
-        <div class="opcion-plan"><b>Cargar un documento con el plan</b><span>Si ya tiene el plan elaborado en Excel, CSV, PDF o Word, súbalo: se lee, se le muestra lo que se entendió y al confirmar se genera el plan en la aplicación.</span><button type="button" class="btn prim" id="o-importar">Cargar documento del plan</button></div>
+        <div class="opcion-plan opcion-asist">${avatarIA('formulacion', 40)}<b>${ASISTENTES.formulacion.nombre}</b><span>Suba el plan elaborado, el cronograma o los TDR: el asistente los analiza y arma el plan. Si la información alcanza, lo genera al confirmar; si alcanza en parte, le muestra lo que sirve y le pide lo que falta.</span><button type="button" class="btn prim" id="o-asistente">Formular con el asistente</button></div>
+        <div class="opcion-plan"><b>Cargar un documento con el plan</b><span>Si ya tiene el plan elaborado en Excel, CSV, PDF o Word, súbalo: se lee, se le muestra lo que se entendió y al confirmar se genera el plan en la aplicación.</span><button type="button" class="btn" id="o-importar">Cargar documento del plan</button></div>
         <div class="opcion-plan"><b>Registrar las actividades una a una</b><span>Complete cada actividad con sus subactividades, su producto o evidencia y sus días hábiles; las fechas las calcula la aplicación.</span><button type="button" class="btn" id="o-agregar">Agregar actividad</button></div></div></div>` : ''}
-      <div class="cuerpo sin tabla-env"><table>
-        <thead><tr><th></th><th>N.°</th><th style="min-width:300px">Actividad</th><th style="min-width:220px">Producto / evidencia verificable</th><th>Documentos</th><th>Inicio</th><th>Fin</th><th class="d">Días háb.</th><th></th></tr></thead>
-        ${d.actividades.map((a) => `<tbody class="grupo${a.agregada_por ? ' de-jefe' : ''}" data-id="${a.actividad_id}"><tr class="act-cab"><td>${subDe(a).length ? '<button type="button" class="btn peq desplegar" data-desplegar aria-expanded="true" title="Mostrar u ocultar las subactividades">▾</button>' : ''}</td><td class="num"><b>${esc(a.numero)}</b></td>
-          <td class="desc"><b style="white-space:pre-wrap">${esc(a.descripcion)}</b>${a.agregada_por ? `<div><span class="marca-jefe">Agregada por ${a.agregada_por === 'ADMIN' ? 'el Administrador' : 'el Jefe de Proyecto'}</span></div>` : ''}${(() => { const en = (d.entregables || []).find((x) => x.entregable_servicio_id === a.entregable_servicio_id); return en ? `<div><span class="badge b-azul" title="Entregable del TDR al que aporta">Entregable ${en.numero}: ${esc(en.nombre)}</span></div>` : ''; })()}</td>
+      ${(d.hitos || []).length && d.actividades.length ? `<div class="hitos-acciones"><span class="mut2">${d.hitos.filter((h) => h.numero !== null).length} hitos · pulse un hito para mostrar u ocultar sus actividades</span><button type="button" class="btn peq" id="b-desplegar-hitos">Desplegar todos</button><button type="button" class="btn peq" id="b-plegar-hitos">Plegar todos</button></div>` : ''}
+      <div class="cuerpo sin"><table class="tabla-plan">
+        <thead><tr><th class="c-tog"></th><th class="c-num">N.°</th><th class="c-act">Actividad</th><th class="c-prod">Producto / evidencia verificable</th><th class="c-doc">Documentos</th><th class="c-fecha">Inicio</th><th class="c-fecha">Fin</th><th class="c-dias d">Días háb.</th><th class="c-acc"><span class="solo-lector">Acciones</span></th></tr></thead>
+        ${conHitos(d, (a) => `<tbody class="grupo${a.agregada_por ? ' de-jefe' : ''}" data-id="${a.actividad_id}"><tr class="act-cab"><td>${subDe(a).length ? '<button type="button" class="btn peq desplegar" data-desplegar aria-expanded="true" title="Mostrar u ocultar las subactividades">▾</button>' : ''}</td><td class="num"><b>${esc(a.numero)}</b></td>
+          <td class="desc"><b style="white-space:pre-wrap">${esc(a.descripcion)}</b>${a.agregada_por ? `<div><span class="marca-jefe">Agregada por ${a.agregada_por === 'ADMIN' ? 'el Administrador' : 'el Jefe de Proyecto'}</span></div>` : ''}<div class="en-act fechas-en-act mut2">${ff(a.inicio_plan)} – ${ff(a.fin_plan)}</div>${(a.documentos || []).length ? `<div class="en-act doc-en-act">${docsDe(a)}</div>` : ''}</td>
           <td class="desc" style="white-space:pre-wrap">${subDe(a).length ? '' : esc(a.producto || '')}</td>
-          <td>${(a.documentos || []).map((x) => `<a class="doc-pdf" href="/api/formulacion/actividades/${a.actividad_id}/documentos/${x.n}" target="_blank" rel="noopener" title="${esc(x.nombre)}">${esc(x.nombre)}</a>`).join('') || '<span class="mut2">—</span>'}</td>
-          <td class="num"><b>${ff(a.inicio_plan)}</b></td><td class="num"><b>${ff(a.fin_plan)}</b></td><td class="d num"><b>${a.dias_habiles}</b></td>
-          <td>${ed ? '<button type="button" class="btn peq" data-editar>Editar</button> <button type="button" class="btn peq" data-quitar>Quitar</button>' : ''}</td></tr>
-          ${subDe(a).map((x, k) => `<tr class="act-sub"><td></td><td class="num mut2">${esc(a.numero)}.${k + 1}</td><td class="desc" style="white-space:pre-wrap">${esc(x.texto)}</td><td class="desc" style="white-space:pre-wrap">${esc(x.producto || '')}</td><td></td><td class="num">${ff(x.inicio_plan)}</td><td class="num">${ff(x.fin_plan)}</td><td class="d num">${x.dias}</td><td></td></tr>`).join('')}</tbody>`).join('') || `<tbody><tr><td colspan="9" class="vacio">${ed ? 'Aún no hay actividades: pulse «Agregar actividad» y registre una por una.' : 'Sin actividades'}</td></tr></tbody>`}</table></div>
+          <td class="c-doc">${docsDe(a) || '<span class="mut2">—</span>'}</td>
+          <td class="num c-fecha"><b>${ff(a.inicio_plan)}</b></td><td class="num c-fecha"><b>${ff(a.fin_plan)}</b></td><td class="d num"><b>${a.dias_habiles}</b></td>
+          <td class="c-acc">${ed ? '<button type="button" class="btn peq" data-editar>Editar</button><button type="button" class="btn peq" data-quitar>Quitar</button>' : ''}</td></tr>
+          ${subDe(a).map((x, k) => `<tr class="act-sub"><td></td><td class="num mut2">${esc(a.numero)}.${k + 1}</td><td class="desc" style="white-space:pre-wrap">${esc(x.texto)}<div class="en-act fechas-en-act mut2">${ff(x.inicio_plan)} – ${ff(x.fin_plan)}</div></td><td class="desc" style="white-space:pre-wrap">${esc(x.producto || '')}</td><td class="c-doc"></td><td class="num c-fecha">${ff(x.inicio_plan)}</td><td class="num c-fecha">${ff(x.fin_plan)}</td><td class="d num">${x.dias}</td><td class="c-acc"></td></tr>`).join('')}</tbody>`) || `<tbody><tr><td colspan="9" class="vacio">${ed ? 'Aún no hay actividades: pulse «Agregar actividad» y registre una por una.' : 'Sin actividades'}</td></tr></tbody>`}</table></div>
       <div class="cuerpo mut2">Total de las actividades: <b>${d.resumen.total_dias}</b>${d.resumen.dias_periodo ? ` de ${d.resumen.dias_periodo}` : ''} días hábiles de la adenda vigente.</div></div>
 
     <div class="tarjeta"><div class="cab"><h2>COMENTARIOS</h2><span class="mut2" id="guardado" aria-live="polite">${ed ? 'Se graba al escribir' : ''}</span></div><div class="cuerpo">
@@ -125,7 +160,7 @@ async function formulario(el, consultorId) {
         contenido: `<div class="form">
           <div class="campo ancho"><label>Actividad</label><textarea name="descripcion" maxlength="1000">${esc(v.descripcion)}</textarea></div>
           <div class="campo"><label>Días Totales</label><input class="dias2" type="number" name="dias_plan" min="1" max="99" step="1" value="${esc(v.dias_plan ?? '')}"></div>
-          ${(d.entregables || []).length ? `<div class="campo ancho"><label>Entregable del TDR al que aporta</label><select name="entregable_servicio_id"><option value="">— Ninguno —</option>${d.entregables.map((x) => `<option value="${x.entregable_servicio_id}" ${Number(v.entregable_servicio_id) === x.entregable_servicio_id ? 'selected' : ''}>Entregable ${x.numero}: ${esc(x.nombre)} (${x.plazo_dias} días)</option>`).join('')}</select></div>` : ''}
+          ${(d.entregables || []).length ? `<div class="campo ancho"><label>Hito (entregable del TDR)</label><select name="hito" required><option value="">— Seleccione el hito —</option><option value="H0" ${Number(v.hito_numero) === 0 && v.hito_numero !== null && v.hito_numero !== undefined ? 'selected' : ''}>${tituloHito(0)} (solo si el TDR exige presentar el plan)</option>${d.entregables.map((x) => `<option value="${x.entregable_servicio_id}" ${Number(v.entregable_servicio_id) === x.entregable_servicio_id && v.hito_numero !== 0 ? 'selected' : ''}>${tituloHito(x.numero)}: ${esc(nombreEntregable(x.nombre))} (${x.plazo_dias} días)</option>`).join('')}</select></div>` : ''}
           <div class="campo"><label>Total del plan</label><div class="mut" style="padding-top:8px">${d.resumen.total_dias - (a ? Number(a.dias_habiles) || 0 : 0)} de ${per.dias_habiles} días hábiles ya asignados a otras actividades</div></div>
           <div class="campo ancho"><label>Subactividades <span class="mut2" id="sub-total"></span></label><div id="subs">${subs.map((s) => fila(s.texto, s.dias, s.producto)).join('')}</div><div><button type="button" class="btn peq" id="b-sub">Agregar subactividad</button></div></div>
           <div class="campo ancho" id="c-producto"><label>Producto / evidencia verificable</label><textarea name="producto" maxlength="1000" placeholder="Ej.: Informe de pruebas con casos y resultados; código fuente en GitLab">${esc(v.producto || '')}</textarea></div>
@@ -158,7 +193,7 @@ async function formulario(el, consultorId) {
       if (r.valor !== 'ok') { if (a) await recargar(); return; }
       subs = [...r.form.querySelectorAll('.fila-sub')].map((f) => ({ texto: f.querySelector('[name=sub]').value.trim(), dias: f.querySelector('[name=sub_dias]').value === '' ? null : Number(f.querySelector('[name=sub_dias]').value), producto: f.querySelector('[name=sub_prod]').value.trim() })).filter((x) => x.texto || x.dias || x.producto);
       const archivos = [...(r.form.querySelector('[name=archivos]').files || [])];
-      v = { descripcion: r.datos.descripcion, producto: r.datos.producto, dias_plan: r.datos.dias_plan === '' ? null : Number(r.datos.dias_plan), ...('entregable_servicio_id' in r.datos ? { entregable_servicio_id: r.datos.entregable_servicio_id ? Number(r.datos.entregable_servicio_id) : null } : {}) };
+      v = { descripcion: r.datos.descripcion, producto: r.datos.producto, dias_plan: r.datos.dias_plan === '' ? null : Number(r.datos.dias_plan), ...('hito' in r.datos ? { entregable_servicio_id: r.datos.hito && r.datos.hito !== 'H0' ? Number(r.datos.hito) : null, hito_numero: r.datos.hito === 'H0' ? 0 : null } : {}) };
       try {
         let id;
         if (a) { await api('PATCH', `/formulacion/actividades/${a.actividad_id}`, { ...v, subactividades: subs, revision: a.revision }); id = a.actividad_id; }
@@ -169,6 +204,36 @@ async function formulario(el, consultorId) {
     }
   };
 
+  /**
+   * Aprobación del Administrador: antes de aprobar pregunta qué fechas tendrá el plan. Por defecto se conservan las del
+   * plan formulado (desde el inicio del periodo de los documentos: regularización); contarlas desde la aprobación solo
+   * si el Administrador lo elige expresamente y el plan sigue cabiendo en el periodo.
+   */
+  const aprobarPlan = async () => {
+    const o = d.aprobacion_fechas;
+    const rango = (x) => `del <b>${ff(x.inicio)}</b> al <b>${ff(x.fin)}</b>`;
+    const r = await modal({
+      titulo: 'Aprobar el plan', ancho: 640,
+      contenido: `<p class="mut" style="margin:0">El plan quedará fijo y comenzará el seguimiento de sus actividades. Antes, indique qué fechas tendrá el plan:</p>
+        ${o && o.regularizacion ? `<div class="alerta"><span class="badge b-ambar">Regularización</span><div class="d">El periodo del plan empezó el ${ff(o.periodo.inicio)}, antes de esta aprobación. Lo usual es conservar las fechas del plan, que son las de los documentos.</div></div>` : ''}
+        <div class="opciones-fechas" role="radiogroup" aria-label="Fechas del plan">
+          <label class="opcion-fecha"><input type="radio" name="fechas" value="PLAN"><span><b>Conservar las fechas del plan</b><br>${o ? `Las actividades van ${rango(o.plan)}, desde el inicio del periodo (${ff(o.periodo.inicio)}).` : 'Las de la formulación.'}</span></label>
+          <label class="opcion-fecha${o && o.aprobacion.excede ? ' no-cabe' : ''}"><input type="radio" name="fechas" value="APROBACION" ${o && o.aprobacion.excede ? 'disabled' : ''}><span><b>Actualizar las fechas a partir de la aprobación</b><br>${o ? `Las actividades irían ${rango(o.aprobacion)}, contadas desde hoy (${ff(o.aprobacion.fecha)}).${o.aprobacion.excede ? ` <span class="bad">No es posible: terminarían después del fin del periodo (${ff(o.periodo.fin)}).</span>` : ''}` : 'Se cuentan desde hoy.'}</span></label>
+        </div>
+        <div class="campo"><label>Comentarios (opcional)</label><textarea name="comentario" maxlength="1000"></textarea></div>`,
+      botones: [{ texto: 'Cancelar', valor: null }, { texto: 'Aprobar el plan', clase: 'prim', valor: 'ok' }],
+    });
+    if (r.valor !== 'ok') return;
+    const elegida = r.form.querySelector('[name=fechas]:checked');
+    if (!elegida) { aviso('Indique si se conservan las fechas del plan o se actualizan a partir de la aprobación', 'error'); return aprobarPlan(); }
+    try {
+      d = await api('POST', `/formulacion/${consultorId}/transicion`, { accion: 'APROBAR', comentario: r.datos.comentario, fechas: elegida.value });
+      aviso(elegida.value === 'PLAN' ? 'Plan aprobado con sus fechas: inicia el seguimiento' : 'Plan aprobado con las fechas desde hoy: inicia el seguimiento', 'exito');
+      pintar();
+      if (window.sgfRefrescar) window.sgfRefrescar();
+    } catch (err) { fallo(err); await recargar(); }
+  };
+
   /** Pregunta antes de pasar de etapa; con `comentario` pide el texto (obligatorio si `requerido`). */
   const decidir = async (accion, { titulo: t, texto, boton, comentario = false, requerido = false, clase = 'prim' }) => {
     const r = await modal({
@@ -177,10 +242,10 @@ async function formulario(el, consultorId) {
       botones: [{ texto: 'Cancelar', valor: null }, { texto: boton, clase, valor: 'ok' }],
     });
     if (r.valor !== 'ok') return;
-    if (requerido && !(r.datos.comentario || '').trim()) { aviso('Escriba el comentario de la observación', 'error'); return decidir(accion, { titulo: t, texto, boton, comentario, requerido, clase }); }
+    if (requerido && !(r.datos.comentario || '').trim()) { aviso(accion === 'DEVOLVER' ? 'Indique qué debe modificar o complementar el profesional' : 'Escriba el comentario de la observación', 'error'); return decidir(accion, { titulo: t, texto, boton, comentario, requerido, clase }); }
     try {
       d = await api('POST', `/formulacion/${consultorId}/transicion`, { accion, comentario: r.datos.comentario });
-      aviso({ ENVIAR: 'Plan enviado para revisión y aprobación', APROBAR_JEFE: 'Plan aprobado; el PDF fue generado y remitido al Administrador', OBSERVAR: 'Observación registrada; el plan vuelve al Jefe de Proyecto', APROBAR: 'Plan aprobado: inicia el seguimiento' }[accion], 'exito');
+      aviso({ DEVOLVER: 'Plan devuelto al profesional para que lo modifique o complemente', ENVIAR: 'Plan enviado para revisión y aprobación', APROBAR_JEFE: 'Plan aprobado; el PDF fue generado y remitido al Administrador', OBSERVAR: 'Observación registrada; el plan vuelve al Jefe de Proyecto', APROBAR: 'Plan aprobado: inicia el seguimiento' }[accion], 'exito');
       pintar();
       if (accion === 'APROBAR') window.sgfRefrescar && window.sgfRefrescar();
     } catch (err) { fallo(err); await recargar(); }
@@ -225,11 +290,28 @@ async function formulario(el, consultorId) {
 
   function conectar() {
     const on = (sel, fn) => { const b = el.querySelector(sel); if (b) b.onclick = fn; };
+    // plegar o desplegar las actividades de un hito desde su cabecera
+    const plegarHito = (cab, plegar) => {
+      const k = cab.dataset.hito;
+      cab.classList.toggle('plegado', plegar);
+      const b = cab.querySelector('[data-plegar-hito]');
+      b.setAttribute('aria-expanded', String(!plegar)); b.title = `${plegar ? 'Mostrar' : 'Ocultar'} las actividades del hito`;
+      b.querySelector('.hito-flecha').textContent = plegar ? '▸' : '▾';
+      el.querySelectorAll(`tbody.grupo[data-hito="${k}"]`).forEach((t) => t.classList.toggle('oculto-hito', plegar));
+    };
+    const recordar = () => guardarPlegados(d, new Set([...el.querySelectorAll('.hito-cab.plegado')].map((c) => c.dataset.hito)));
+    el.querySelectorAll('.hito-cab [data-plegar-hito]').forEach((b) => { b.onclick = () => { const cab = b.closest('.hito-cab'); plegarHito(cab, !cab.classList.contains('plegado')); recordar(); }; });
+    const todos = (plegar) => { el.querySelectorAll('.hito-cab').forEach((c) => { if (!c.querySelector('[data-plegar-hito]').disabled) plegarHito(c, plegar); }); recordar(); };
+    on('#b-plegar-hitos', () => todos(true));
+    on('#b-desplegar-hitos', () => todos(false));
     el.querySelectorAll('[name=supuestos]').forEach((c) => { if (!c.disabled) autoguardar(c); });
     on('#b-agregar', () => pedirActividad(null));
     on('#b-importar', () => el.querySelector('#f-plan').click());
     on('#o-importar', () => el.querySelector('#f-plan').click());
     on('#o-agregar', () => pedirActividad(null));
+    const asistente = () => abrirAsistentePlan({ consultorId, d, manual: () => pedirActividad(null), cargar: () => el.querySelector('#f-plan').click(), terminado: recargar });
+    on('#b-asistente', asistente);
+    on('#o-asistente', asistente);
     const fp = el.querySelector('#f-plan');
     if (fp) fp.onchange = () => { const arch = fp.files[0]; fp.value = ''; if (arch) importarPlan(arch); };
     on('#b-origen', () => { window.open(`/api/formulacion/${consultorId}/plan-documento`, '_blank', 'noopener'); });
@@ -253,10 +335,11 @@ async function formulario(el, consultorId) {
       };
     });
     on('#b-enviar', () => decidir('ENVIAR', { titulo: 'Enviar para revisión y aprobación', texto: 'Una vez enviado, el plan quedará fijo y no podrá modificarlo. Pasará al Jefe de Proyecto. ¿Desea enviarlo?', boton: 'Enviar plan' }));
+    on('#b-devolver', () => decidir('DEVOLVER', { titulo: 'Devolver el plan al profesional', texto: 'El plan volverá al profesional para que lo modifique o complemente; podrá editarlo y deberá enviarlo otra vez. Indique qué debe ajustar.', boton: 'Devolver al profesional', comentario: true, requerido: true }));
     on('#b-aprobar-jefe', () => decidir('APROBAR_JEFE', { titulo: 'Aprobar el plan propuesto', texto: 'Se generará el Plan de Trabajo en PDF y se remitirá al Administrador para su aprobación. Puede dejar un comentario.', boton: 'Aprobar y remitir al Administrador', comentario: true }));
-    on('#b-ver-pdf', () => verPlanPdf({ plan_id: p.plan_id, titulo: `Plan de trabajo · ${d.consultor.nombres.toUpperCase()}`, aprobado: perm.estado === 'APROBADO' }));
+    on('#b-ver-pdf', () => verPlanPdf({ plan_id: d.plan.plan_id, titulo: `Plan de trabajo · ${d.consultor.nombres.toUpperCase()}`, aprobado: d.permisos.estado === 'APROBADO' })); // p y perm solo existen dentro de pintar()
     on('#b-observar', () => decidir('OBSERVAR', { titulo: 'Observar el plan', texto: 'El plan volverá al Jefe de Proyecto con sus comentarios.', boton: 'Registrar observación', comentario: true, requerido: true, clase: 'peligro' }));
-    on('#b-aprobar', () => decidir('APROBAR', { titulo: 'Aprobar el plan', texto: 'El plan quedará fijo y comenzará el seguimiento de sus fechas y actividades.', boton: 'Aprobar el plan', comentario: true }));
+    on('#b-aprobar', () => aprobarPlan());
   }
   pintar();
 }

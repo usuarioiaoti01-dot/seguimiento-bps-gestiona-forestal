@@ -130,12 +130,12 @@ export function aviso(texto, tipo = '') {
 export const fallo = (err) => { if (!err.cancelado) aviso(err.message, 'error'); };
 
 /** Modal genérico. contenido: HTML; botones: [{texto, clase, valor}] ; devuelve promesa con {valor, form}. */
-export function modal({ titulo, contenido, botones = [{ texto: 'Cerrar', valor: null }], ancho, cerrarTexto = true }) {
+export function modal({ titulo, contenido, botones = [{ texto: 'Cerrar', valor: null }], ancho, cerrarTexto = true, textoCerrar = 'Cerrar' }) {
   return new Promise((resolver) => {
     const velo = document.createElement('div');
     velo.className = 'velo';
     velo.innerHTML = `<div class="modal" role="dialog" aria-modal="true" ${ancho ? `style="width:min(${ancho}px,100%)"` : ''}>
-      <div class="cab"><h2>${esc(titulo)}</h2><button class="cerrar${cerrarTexto ? ' texto' : ''}" aria-label="Cerrar">${cerrarTexto ? 'Cerrar' : '×'}</button></div>
+      <div class="cab"><h2>${esc(titulo)}</h2><button class="cerrar${cerrarTexto ? ' texto' : ''}" aria-label="${esc(textoCerrar)}">${cerrarTexto ? esc(textoCerrar) : '×'}</button></div>
       <form class="cuerpo" novalidate>${contenido}</form>
       ${botones.length ? `<div class="pie">${botones.map((b, i) => `<button type="button" class="btn ${b.clase || ''}" data-i="${i}">${esc(b.texto)}</button>`).join('')}</div>` : ''}</div>`;
     const cerrar = (valor) => { velo.remove(); document.removeEventListener('keydown', tecla); resolver({ valor, form: velo.querySelector('form'), datos: datosForm(velo.querySelector('form')) }); };
@@ -197,6 +197,36 @@ export function markdown(texto) {
   }
   cerrarTabla(); cerrarLista();
   return out.join('');
+}
+
+/**
+ * Avatares de los asistentes de IA (misma familia: losa redondeada y el destello del ícono «ia»).
+ *   general     · Asistente de seguimiento: consulta, simula y propone sobre todo el sistema (verde SERFOR).
+ *   formulacion · Asistente de formulación: lee los documentos y arma el plan de trabajo (azul andino; hoja con
+ *                 barras de cronograma y el destello en la esquina).
+ * Solo tokens: se ven bien en claro y oscuro.
+ */
+export const ASISTENTES = {
+  general: { nombre: 'Asistente de seguimiento', lema: 'Consulta, simula y propone sobre todo el sistema; usted aprueba' },
+  formulacion: { nombre: 'Asistente de formulación', lema: 'Lee sus documentos y arma el plan de trabajo' },
+};
+const SVG_AVATAR = {
+  general: `<rect width="48" height="48" rx="12" style="fill:var(--brand)"/>
+    <circle cx="24" cy="24" r="16" fill="none" style="stroke:var(--on-brand)" stroke-opacity=".38" stroke-width="1.5" stroke-dasharray="2.5 3.5"/>
+    <path d="M22 12.5L24.9 19.6L31.5 22L24.9 24.4L22 31.5L19.1 24.4L12.5 22L19.1 19.6Z" style="fill:var(--on-brand)"/>
+    <path d="M33 28.8L34.3 31.7L37.2 33L34.3 34.3L33 37.2L31.7 34.3L28.8 33L31.7 31.7Z" style="fill:var(--on-brand)"/>`,
+  formulacion: `<rect width="48" height="48" rx="12" style="fill:var(--today)"/>
+    <rect x="10" y="13" width="23" height="25" rx="3.5" style="fill:var(--on-brand)"/>
+    <rect x="16" y="10.5" width="11" height="5" rx="2" style="fill:var(--on-brand);stroke:var(--today)" stroke-width="1.5"/>
+    <rect x="13.5" y="20" width="9" height="3" rx="1.5" style="fill:var(--today)"/>
+    <rect x="18" y="25.5" width="10.5" height="3" rx="1.5" style="fill:var(--today)"/>
+    <rect x="13.5" y="31" width="7" height="3" rx="1.5" style="fill:var(--progress)"/>
+    <path d="M35.5 8.8L37.3 13.2L41.7 15L37.3 16.8L35.5 21.2L33.7 16.8L29.3 15L33.7 13.2Z" style="fill:var(--on-brand);stroke:var(--today)" stroke-width="1.6" stroke-linejoin="round"/>`,
+};
+/** Avatar del asistente (`general` o `formulacion`) en `tam` px; decorativo salvo que se pida `etiqueta`. */
+export function avatarIA(tipo = 'general', tam = 40, etiqueta = false) {
+  const a = ASISTENTES[tipo] || ASISTENTES.general;
+  return `<svg class="avatar-ia avatar-ia-${tipo}" viewBox="0 0 48 48" width="${tam}" height="${tam}" ${etiqueta ? `role="img" aria-label="${esc(a.nombre)}"` : 'aria-hidden="true"'}>${SVG_AVATAR[tipo] || SVG_AVATAR.general}</svg>`;
 }
 
 export const ICONOS = {

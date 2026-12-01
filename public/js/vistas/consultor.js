@@ -1,12 +1,79 @@
-import { api, enviarConMotivo, estado, esc, ff, ffc, fh, pct, titulo, badge, semaforo, diasBadge, holguraBadge, barraAvance, dia, puede, puedeProyecto, aviso, fallo, modal, opciones, pedirTexto, esProfesional, ETIQ } from '../util.js';
+import { api, enviarConMotivo, estado, esc, ff, ffc, fh, pct, titulo, badge, semaforo, diasBadge, holguraBadge, barraAvance, dia, puede, puedeProyecto, aviso, fallo, modal, opciones, pedirTexto, esProfesional, ETIQ, accionesCabecera } from '../util.js';
 import { abrirAsistente } from './asistente.js';
 import { soles } from './orden-servicio.js';
+import { abrirAcciones, verDocumento } from './acciones.js';
 
 const ESTADOS = ['PENDIENTE', 'EN_CURSO', 'CONCLUIDA', 'SUSPENDIDA'];
 const CLASIF = ['ALINEADA', 'REASIGNADA', 'NUEVA', 'TRANSVERSAL'];
 const POR_PAGINA = 5; // actividades por página en el plan de trabajo
 const subsCerradas = new Set(); // actividades cuyas subactividades se ocultaron (por defecto se ven)
+const accAbiertas = new Set(); // actividades con el desplegable de acciones registradas abierto
 const paginaActual = { consultor: null, n: 1 }; // sobrevive a "refrescar" tras editar una actividad
+const mesGantt = { consultor: null, ym: null }; // mes que muestra el cronograma (por defecto, el del corte)
+// planes en seguimiento (el motor los usa): todos menos los que aún se formulan o revisan
+const SIN_SEGUIMIENTO = ['POR_REGISTRAR', 'EN_FORMULACION', 'EN_REVISION_JEFE', 'EN_REVISION_ADMIN', 'OBSERVADO'];
+export const enSeguimiento = (plan) => !!plan && !SIN_SEGUIMIENTO.includes(plan.estado);
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+
+/**
+ * Escala del cronograma: un mes con un día por columna. Las barras que empiezan antes o terminan después del mes se
+ * recortan al borde; `relleno` da el avance dentro de la parte visible (el avance se mide sobre toda la barra).
+ */
+export function escalaMes(ym) {
+  const [y, m] = ym.split('-').map(Number);
+  const d0 = Date.UTC(y, m - 1, 1) / 86400000; const d1 = Date.UTC(y, m, 1) / 86400000; // [d0, d1)
+  const n = d1 - d0;
+  const x = (f) => Math.min(100, Math.max(0, ((dia(f) - d0) / n) * 100));
+  const dentro = (f) => dia(f) >= d0 && dia(f) < d1;
+  const tramo = (a, b) => { const i = Math.max(dia(a), d0); const f = Math.min(dia(b) + 1, d1); return f > i ? [i, f] : null; };
+  const barra = (a, b) => { const t = tramo(a, b); return t ? `left:${((t[0] - d0) / n) * 100}%;width:${Math.max(0.6, ((t[1] - t[0]) / n) * 100)}%` : 'display:none'; };
+  const relleno = (a, b, avance) => {
+    const t = tramo(a, b); if (!t) return 0;
+    const hasta = dia(a) + (dia(b) - dia(a) + 1) * (Math.min(100, Math.max(0, Number(avance) || 0)) / 100);
+    return Math.min(100, Math.max(0, ((hasta - t[0]) / (t[1] - t[0])) * 100));
+  };
+  const dias = Array.from({ length: n }, (_, k) => { const f = new Date((d0 + k) * 86400000); return { fecha: f.toISOString().slice(0, 10), n: k + 1, finde: [0, 6].includes(f.getUTCDay()) }; });
+  return { y, m, d0, d1, n, x, dentro, barra, relleno, dias, titulo: `${MESES[m - 1]} ${y}` };
+}
+const mover = (ym, k) => { const [y, m] = ym.split('-').map(Number); const t = new Date(Date.UTC(y, m - 1 + k, 1)); return t.toISOString().slice(0, 7); };
+
+/** 0 = por trabajar (pendiente, en curso, suspendida), 1 = concluida, 2 = anulada. */
+const rangoEstado = (a) => (a.estado === 'ANULADA' ? 2 : a.estado === 'CONCLUIDA' ? 1 : 0);
+
+/**
+ * Orden de la ficha: primero lo que falta trabajar y después lo concluido (al final, lo anulado); dentro de cada
+ * grupo se conserva el orden del plan. Una fila resumen («2») viaja con sus actividades («2.1», «2.2»…) y el bloque
+ * cuenta como concluido solo si todas lo están.
+ */
+export function bloquesPorPendientes(acts) {
+  const bloques = [];
+  let abierto = null; // bloque de una fila resumen y sus hijas
+  for (const a of acts) {
+    const num = String(a.numero ?? '');
+    if (abierto && num.startsWith(abierto.prefijo)) { abierto.filas.push(a); continue; }
+    abierto = null;
+    const b = { filas: [a] };
+    if (a.es_resumen) { b.prefijo = `${num}.`; abierto = b; }
+    bloques.push(b);
+  }
+  for (const b of bloques) {
+    const reales = b.filas.filter((a) => !a.es_resumen);
+    b.rango = reales.length ? Math.min(...reales.map(rangoEstado)) : 0;
+    // dentro del bloque también van primero las pendientes, si no hay resúmenes anidados que separar
+    if (b.filas[0].es_resumen && !b.filas.slice(1).some((a) => a.es_resumen)) {
+      b.filas = [b.filas[0], ...b.filas.slice(1).map((a, i) => [a, i]).sort((x, y) => rangoEstado(x[0]) - rangoEstado(y[0]) || x[1] - y[1]).map(([a]) => a)];
+    }
+  }
+  return bloques.map((b, i) => [b, i]).sort((x, y) => x[0].rango - y[0].rango || x[1] - y[1]).map(([b]) => b);
+}
+
+/** Lista ordenada y la fila donde empieza cada grupo (concluidas, anuladas) cuando no es el primero. */
+export function ordenarPorPendientes(acts) {
+  const bloques = bloquesPorPendientes(acts);
+  const inicios = new Map();
+  bloques.forEach((b, i) => { if (i > 0 && b.rango !== bloques[i - 1].rango) inicios.set(b.filas[0], b.rango); });
+  return { lista: bloques.flatMap((b) => b.filas), inicios };
+}
 
 /** Divide las actividades en páginas de POR_PAGINA; cada fila resumen viaja con las actividades que encabeza. */
 export function paginarActividades(acts) {
@@ -29,18 +96,23 @@ export async function vistaConsultor(el, [id], modo = '') {
   const d = await api('GET', `/consultores/${id}${q}`);
   const c = d.consultor; const v = d.vigencia; const p = d.pronostico; const k = d.contrato || {};
   const editor = puedeProyecto(c.proyecto_id);
+  // la línea base (y la clasificación de actividades y las actas de control de cambios) solo aplica si el proyecto
+  // continúa uno anterior; en los demás no se muestra
+  const conLB = !d.proyecto || d.proyecto.con_linea_base !== 0;
+  d.con_linea_base = conLB;
   titulo(c.nombres, `${esc(c.clave)} · ${esc(c.perfil || '')} · corte ${ff(d.corte)}`);
   const iniciales = c.nombres.split(' ').filter(Boolean).slice(0, 2).map((x) => x[0]).join('');
-  // Vigencia contractual: solo las adendas suscritas (concluidas y firmadas). Alertas: las dos primeras altas; el resto, en ventana emergente.
+  // Vigencia contractual (dentro de la ficha): solo las adendas suscritas (concluidas y firmadas). Alertas: botón en la cabecera.
   const suscritas = d.adendas.filter((a) => a.estado === 'CONCLUIDA' || a.estado === 'FIRMADA');
-  const htmlAlerta = (a) => `<div class="alerta">${badge(a.prioridad)}<div class="t">${esc(a.titulo)}</div><div class="d">${esc(a.detalle)}</div><div class="a">→ ${esc(a.accion)}</div></div>`;
-  // El plazo para subsanar un plan observado va siempre primero; luego las altas (en total, dos en la tarjeta)
-  const altasVisibles = [...d.alertas.filter((a) => a.codigo === 'PLAN_OBSERVADO'), ...d.alertas.filter((a) => a.prioridad === 'ALTA' && a.codigo !== 'PLAN_OBSERVADO')].slice(0, 2);
   const desvioPlan = p && p.fin_probable && p.fin_plan ? dia(p.fin_probable) - dia(p.fin_plan) : null;
   const porOS = k.tipo_documento === 'ORDEN_SERVICIO';
 
+  // Alertas del profesional: botón en la cabecera (junto a «Corte al día») que abre la ventana con todas
+  const altas = d.alertas.filter((a) => a.prioridad === 'ALTA').length;
+  accionesCabecera(`<button type="button" class="btn alertas-btn${altas ? ' con-altas' : ''}" id="b-alertas" title="Ver las alertas del profesional" aria-haspopup="dialog">${CAMPANA}<span>Alertas</span><span class="alertas-n${altas ? ' alta' : ''}" aria-label="${d.alertas.length} alerta${d.alertas.length === 1 ? '' : 's'}${altas ? `, ${altas} alta${altas === 1 ? '' : 's'}` : ''}">${d.alertas.length}</span></button>`);
+
   el.innerHTML = `
-  <div class="tarjeta"><div class="cuerpo ficha-cab">
+  <div class="tarjeta ficha-prof" id="ficha-prof"><div class="cuerpo ficha-cab">
     <div class="id"><div class="avatar">${esc(iniciales)}</div><div>
       <h2>${esc(c.nombres)} <span class="mut2">${esc(c.clave)}</span></h2>
       <div class="mut">${esc(k.numero || 'Sin contrato')} · ${esc(k.expediente || '')}</div>
@@ -48,31 +120,28 @@ export async function vistaConsultor(el, [id], modo = '') {
     <div class="acciones">${badge(v.semaforo)}
       ${estado.ia ? '<button class="btn" id="b-ia">Preguntar al asistente</button>' : ''}
       ${editor ? '<button class="btn" id="b-datos">Editar datos</button>' : ''}${esProfesional() ? '' : `<a class="btn" href="${conPlan ? '#/seguimiento' : '#/adendas'}">← Volver a lo Anterior</a>`}</div>
-  </div></div>
-
-  <div class="rejilla-2">
-    <div class="tarjeta"><div class="cab"><h2>VIGENCIA CONTRACTUAL</h2>${editor ? '<button class="btn peq prim" id="b-adenda">Registrar adenda</button>' : ''}</div>
-      <div class="cuerpo" style="display:grid;gap:14px">
-        <div class="datos">
-          <div class="dato"><small>${porOS ? 'Periodo vigente' : 'Adenda vigente'}</small><b>${v.adenda_vigente ? (v.adenda_vigente.tipo_periodo === 'ORIGINAL' ? 'Original' : `N.° ${String(v.adenda_vigente.numero).padStart(2, '0')}`) : '—'}</b></div>
-          <div class="dato"><small>Fin de vigencia</small><b class="num">${ff(v.fin_vigencia)}</b></div>
-          <div class="dato"><small>Días restantes</small><b>${diasBadge(v.dias_restantes)}</b></div>
-        </div>
-        <div class="adendas">${suscritas.map((a) => `<div class="adenda ${a.estado}" data-adenda="${a.adenda_id}" title="Clic para ver o editar">
-          <div><b>${a.tipo_periodo === 'ORIGINAL' ? 'Periodo original' : a.tipo_periodo === 'AMPLIACION' ? `Ampliación N.° ${String(a.numero).padStart(2, '0')}` : `Adenda N.° ${String(a.numero).padStart(2, '0')}`}</b> ${badge(a.estado)}</div>
-          <div class="num mut">${ff(a.fecha_inicio)} – ${ff(a.fecha_fin)}</div>
-          ${a.plazo_dias ? `<div class="mut2">${a.plazo_dias} días${a.plazo_solicitado_dias && a.plazo_solicitado_dias !== a.plazo_dias ? ` (solicitados ${a.plazo_solicitado_dias})` : ''}</div>` : ''}
-          <div class="mut2">${esc(a.documento_ref || (a.estado === 'CONCLUIDA' ? 'Adenda concluida' : 'Sin documento'))}</div></div>`).join('') || '<span class="mut">Sin adendas suscritas</span>'}</div>
-        ${coberturaAdendas(d.cobertura)}
-      </div></div>
-    <div class="tarjeta"><div class="cab"><h2>ALERTAS DEL PROFESIONAL</h2>${d.alertas.length > altasVisibles.length ? `<button class="btn peq" id="b-alertas">Ver todas (${d.alertas.length})</button>` : ''}</div><div class="cuerpo sin">
-      ${altasVisibles.map(htmlAlerta).join('') || `<div class="vacio">${d.alertas.length ? 'Sin alertas altas' : 'Sin alertas'}</div>`}</div></div>
   </div>
+  <div class="cuerpo ficha-vig">
+    <div class="ficha-vig-cab"><h3>VIGENCIA CONTRACTUAL</h3>${editor ? '<button class="btn peq prim" id="b-adenda">Registrar adenda</button>' : ''}</div>
+    <div class="ficha-vig-cuerpo">
+      <div class="datos">
+        <div class="dato"><small>${porOS ? 'Periodo vigente' : 'Adenda vigente'}</small><b>${v.adenda_vigente ? (v.adenda_vigente.tipo_periodo === 'ORIGINAL' ? 'Original' : `N.° ${String(v.adenda_vigente.numero).padStart(2, '0')}`) : '—'}</b></div>
+        <div class="dato"><small>Fin de vigencia</small><b class="num">${ff(v.fin_vigencia)}</b></div>
+        <div class="dato"><small>Días restantes</small><b>${diasBadge(v.dias_restantes)}</b></div>
+      </div>
+      <div class="adendas">${suscritas.map((a) => `<div class="adenda ${a.estado}" data-adenda="${a.adenda_id}" title="Clic para ver o editar">
+        <div><b>${a.tipo_periodo === 'ORIGINAL' ? 'Periodo original' : a.tipo_periodo === 'AMPLIACION' ? `Ampliación N.° ${String(a.numero).padStart(2, '0')}` : `Adenda N.° ${String(a.numero).padStart(2, '0')}`}</b> ${badge(a.estado)}</div>
+        <div class="num mut">${ff(a.fecha_inicio)} – ${ff(a.fecha_fin)}</div>
+        ${a.plazo_dias ? `<div class="mut2">${a.plazo_dias} días${a.plazo_solicitado_dias && a.plazo_solicitado_dias !== a.plazo_dias ? ` (solicitados ${a.plazo_solicitado_dias})` : ''}</div>` : ''}
+        <div class="mut2">${esc(a.documento_ref || (a.estado === 'CONCLUIDA' ? 'Adenda concluida' : 'Sin documento'))}</div></div>`).join('') || '<span class="mut">Sin adendas suscritas</span>'}</div>
+    </div>
+    ${coberturaAdendas(d.cobertura)}
+  </div></div>
 
   ${conPlan ? `<div class="tarjeta">
     <div class="cab"><div><h2>${esc(d.plan ? d.plan.nombre : 'Sin plan de trabajo')}</h2>
-      ${d.plan ? `<span class="mut2">${badge(d.plan.estado)} · ${esc(d.plan.fuente || '')} ${d.plan.fecha_recepcion ? ` · recibido ${ff(d.plan.fecha_recepcion)}` : ''} · días ${d.plan.tipo_dias === 'HABILES' ? 'hábiles' : 'calendario'}</span>` : ''}</div>
-      <div class="acciones">${d.plan && d.plan_pdf?.existe ? '<button class="btn peq prim" id="b-pdf">Ver plan aprobado (PDF)</button>' : ''}${d.plan && editor ? `<button class="btn peq" id="b-pdf-adjuntar">${d.plan_pdf?.existe ? 'Reemplazar PDF' : 'Adjuntar plan (PDF)'}</button><input type="file" id="f-pdf" accept="application/pdf" hidden>` : ''}${d.plan ? '<button class="btn peq" id="b-lb">Línea base 2026</button>' : ''}${d.plan && editor ? `
+      ${d.plan ? `<span class="mut2">${[badge(d.plan.estado), d.plan.fuente ? esc(d.plan.fuente) : '', d.plan.fecha_recepcion ? `recibido ${ff(d.plan.fecha_recepcion)}` : '', d.plan.fecha_aprobacion ? `aprobado el ${ff(d.plan.fecha_aprobacion)}` : '', `días ${d.plan.tipo_dias === 'HABILES' ? 'hábiles' : 'calendario'}`].filter(Boolean).join(' · ')}</span>` : ''}</div>
+      <div class="acciones">${d.plan && d.plan_pdf?.existe ? '<button class="btn peq prim" id="b-pdf">Ver plan aprobado (PDF)</button>' : ''}${d.plan && editor ? `<button class="btn peq" id="b-pdf-adjuntar">${d.plan_pdf?.existe ? 'Reemplazar PDF' : 'Adjuntar plan (PDF)'}</button><input type="file" id="f-pdf" accept="application/pdf" hidden>` : ''}${d.plan && conLB ? '<button class="btn peq" id="b-lb">Línea base</button>' : ''}${d.plan && editor ? `
         <button class="btn peq" id="b-plan">Editar plan</button>
         <button class="btn peq" id="b-simular">Simular</button>
         <button class="btn peq" id="b-adoptar" title="Convierte las fechas probables en las nuevas fechas del plan (reprogramación formal con motivo)">Adoptar fechas probables</button>
@@ -92,15 +161,15 @@ export async function vistaConsultor(el, [id], modo = '') {
     <div class="cuerpo sin tabla-env" id="tabla-act"></div>
   </div>` : ''}
 
-  <div class="rejilla-2">
-    <div class="tarjeta"><div class="cab"><h2>Actas de control de cambios</h2>${editor ? '<button class="btn peq" id="b-cc">Registrar acta</button>' : ''}</div><div class="cuerpo sin">
+  <div class="${conLB ? 'rejilla-2' : 'rejilla-1'}">
+    ${conLB ? `<div class="tarjeta"><div class="cab"><h2>Actas de control de cambios</h2>${editor ? '<button class="btn peq" id="b-cc">Registrar acta</button>' : ''}</div><div class="cuerpo sin">
         ${d.controles_cambio.map((x) => `<div class="alerta" data-cc="${x.control_cambio_id}" style="cursor:pointer">${badge(x.estado)}<div class="t">${esc(x.titulo)}</div><div class="d">${ff(x.fecha)} · ${esc(x.documento_ref || '')}</div></div>`).join('') || '<div class="vacio">Sin actas</div>'}</div></div>
-    <div class="tarjeta"><div class="cab"><h2>Evolución del término probable</h2></div><div class="cuerpo">${evolucion(d.historial_pronostico)}</div></div>
+    ` : ''}<div class="tarjeta"><div class="cab"><h2>Evolución del término probable</h2></div><div class="cuerpo">${evolucion(d.historial_pronostico)}</div></div>
   </div>
 `;
 
   const os = ordenServicio(d);
-  if (os) el.querySelector('.rejilla-2').insertAdjacentHTML('afterend', os);
+  if (os) el.querySelector('#ficha-prof').insertAdjacentHTML('afterend', os);
   if (conPlan) pintarActividades(el.querySelector('#tabla-act'), d, editor);
   conectar(el, d, editor);
 }
@@ -166,20 +235,36 @@ function pintarActividades(cont, d, editor) {
     return;
   }
   const v = d.vigencia;
-  const fechas = [d.corte];
-  for (const a of acts) { fechas.push(a.inicio_plan, a.fin_plan); if (a.pronostico) fechas.push(a.pronostico.inicio_probable, a.pronostico.fin_probable); }
-  if (v.fin_vigencia) fechas.push(v.fin_vigencia);
-  const d0 = Math.min(...fechas.filter(Boolean).map(dia)) - 1;
-  const d1 = Math.max(...fechas.filter(Boolean).map(dia)) + 2;
-  const x = (f) => ((dia(f) - d0) / (d1 - d0)) * 100;
-  const w = (a, b) => Math.max(0.8, ((dia(b) - dia(a) + 1) / (d1 - d0)) * 100);
-  const marcas = [];
-  const rango = d1 - d0;
-  const patron = rango <= 45 ? /-(01|08|15|22)$/ : rango <= 120 ? /-(01|15)$/ : /-01$/;
-  for (let n = d0; n <= d1; n += 1) { const f = new Date(n * 86400000).toISOString().slice(0, 10); if (patron.test(f)) marcas.push(f); }
-  const lineas = `<div class="linea corte" style="left:${x(d.corte)}%"></div>${v.fin_vigencia ? `<div class="linea vig" style="left:${x(v.fin_vigencia)}%"></div>` : ''}`;
+  // cronograma del mes (por defecto, el del corte) con escala en días: se ve el avance frente a lo programado
+  if (mesGantt.consultor !== d.consultor.consultor_id) { mesGantt.consultor = d.consultor.consultor_id; mesGantt.ym = String(d.corte).slice(0, 7); }
+  const esc_ = escalaMes(mesGantt.ym);
+  const { x, barra, relleno } = esc_;
+  const centro = (f) => `left:${((dia(f) - esc_.d0 + 0.5) / esc_.n) * 100}%`; // las líneas van al centro del día
+  const denso = (cont.clientWidth || 1200) * 0.34 / esc_.n < 18; // poco ancho: se rotulan los días impares
+  const fondo = esc_.dias.filter((x2) => x2.finde).map((x2) => `<div class="finde" style="left:${((x2.n - 1) / esc_.n) * 100}%;width:${100 / esc_.n}%"></div>`).join('');
+  const lineas = `${fondo}${esc_.dentro(d.corte) ? `<div class="linea corte" style="${centro(d.corte)}"></div>` : ''}${v.fin_vigencia && esc_.dentro(v.fin_vigencia) ? `<div class="linea vig" style="${centro(v.fin_vigencia)}"></div>` : ''}`;
+  const cabGantt = `<div class="gantt-mes"><button type="button" class="btn-icono peq" data-mes="-1" aria-label="Mes anterior">‹</button><b>${esc(esc_.titulo)}</b><button type="button" class="btn-icono peq" data-mes="1" aria-label="Mes siguiente">›</button>${mesGantt.ym !== String(d.corte).slice(0, 7) ? '<button type="button" class="btn peq" data-mes="0">Mes del corte</button>' : ''}</div>
+    <div class="gantt-cab dias">${fondo}${esc_.dias.map((x2) => (!denso || x2.n % 2 === 1 || x2.n === esc_.n) ? `<span class="${x2.fecha === String(d.corte).slice(0, 10) ? 'hoy' : ''}${x2.finde ? ' fin-semana' : ''}" style="left:${((x2.n - 0.5) / esc_.n) * 100}%">${x2.n}</span>` : '').join('')}</div>`;
+  // fuera del mes: una marca al borde indica hacia dónde está la barra
+  const fuera = (a, pr) => {
+    const ini = pr.inicio_probable && pr.inicio_probable < a.inicio_plan ? pr.inicio_probable : a.inicio_plan;
+    const fin = pr.fin_probable && pr.fin_probable > a.fin_plan ? pr.fin_probable : a.fin_plan;
+    if (dia(fin) < esc_.d0) return `<span class="fuera izq" title="Terminó el ${ff(fin)}">‹ ${ffc(fin)}</span>`;
+    if (dia(ini) >= esc_.d1) return `<span class="fuera der" title="Inicia el ${ff(ini)}">${ffc(ini)} ›</span>`;
+    return '';
+  };
 
-  const paginas = paginarActividades(acts);
+  // primero lo que falta trabajar; después lo concluido (y lo anulado), con una fila que marca dónde empieza
+  const { lista: ordenadas, inicios } = ordenarPorPendientes(acts);
+  const separador = (a) => {
+    if (!inicios.has(a)) return '';
+    const r = inicios.get(a);
+    const i = ordenadas.indexOf(a);
+    const fin = ordenadas.findIndex((x, k) => k > i && inicios.has(x));
+    const n = ordenadas.slice(i, fin < 0 ? undefined : fin).filter((x) => !x.es_resumen).length;
+    return `<tr class="sep-grupo"><td colspan="8">${r === 1 ? 'Concluidas' : 'Anuladas'} <span class="mut2">· ${n} actividad${n === 1 ? '' : 'es'}</span></td></tr>`;
+  };
+  const paginas = paginarActividades(ordenadas);
   if (paginaActual.consultor !== d.consultor.consultor_id) { paginaActual.consultor = d.consultor.consultor_id; paginaActual.n = 1; }
   paginaActual.n = Math.min(Math.max(paginaActual.n, 1), paginas.length);
   const total = acts.filter((a) => !a.es_resumen).length;
@@ -191,16 +276,27 @@ function pintarActividades(cont, d, editor) {
     ${paginas.map((_, i) => `<button type="button" class="btn peq ${i + 1 === paginaActual.n ? 'prim' : ''}" data-pag="${i + 1}" aria-label="Página ${i + 1}" ${i + 1 === paginaActual.n ? 'aria-current="page"' : ''}>${i + 1}</button>`).join('')}
     <button type="button" class="btn peq" data-pag="${paginaActual.n + 1}" ${paginaActual.n === paginas.length ? 'disabled' : ''}>Siguiente</button></div></div>` : '';
 
-  cont.innerHTML = `<table><thead><tr><th>N.°</th><th>Actividad</th><th>Fechas</th><th>Avance</th><th>Estado</th><th>Término probable</th><th style="min-width:380px;width:34%"><div class="gantt-cab">${marcas.map((m) => `<span style="left:${x(m)}%">${ffc(m)}</span>`).join('')}</div></th><th></th></tr></thead>
+  cont.innerHTML = `<table><thead><tr><th>N.°</th><th>Actividad</th><th>Fechas</th><th>Avance</th><th>Estado</th><th>Término probable</th><th class="th-gantt" style="min-width:380px;width:34%">${cabGantt}</th><th></th></tr></thead>
   <tbody>${enPagina.map((a) => {
     const pr = a.pronostico || {};
     const res = a.es_resumen;
     const anul = a.estado === 'ANULADA';
     const subs = a.subactividades || [];
     const conSubs = subs.length > 0;
+    const bloqueada = a.cierre_entregable === 'REGULARIZACION' && esProfesional(); // su entregable ya estaba presentado al aprobarse el plan
     const editable = editor && !res && !anul && !conSubs; // con subactividades, el avance y el estado de la principal salen de ellas
-    const editaEstado = (editor || esProfesional()) && !res && !anul && !conSubs; // el Profesional solo cambia el estado (y el avance en «Editar»)
-    const editaSub = (editor || esProfesional()) && !anul;
+    // el Profesional no edita el plan en seguimiento: registra lo que hizo y su avance con «Acciones»
+    const editaEstado = editor && !res && !anul && !conSubs && !bloqueada;
+    const editaSub = editor && !anul && !bloqueada;
+    const notaCierre = a.cierre_entregable ? `<small class="mut2 estado-nota" title="${a.cierre_entregable === 'REGULARIZACION' ? 'El entregable ya estaba presentado cuando se aprobó el plan (regularización)' : 'Seguía pendiente cuando se presentó el entregable'}">por el Entregable ${a.hito_numero ?? ''}${a.cierre_entregable === 'REGULARIZACION' ? ' (regularización)' : ''}</small>` : '';
+    const acciones = (d.acciones || {})[a.actividad_id] || [];
+    const accAbierta = accAbiertas.has(a.actividad_id);
+    const filaAcc = acciones.length && accAbierta ? `<tr class="acc-desplegable" data-accde="${a.actividad_id}"><td></td><td colspan="7"><ol class="acc-mini">${acciones.map((x) => `<li>
+      <span class="num acc-mini-f">${ff(x.fecha)}</span>
+      <span class="acc-mini-t">${x.subactividad_indice !== null ? `<span class="mut2">${esc(x.numero)} · </span>` : ''}${esc(x.descripcion)}${x.comentario ? `<small class="mut2">Motivo de la baja: ${esc(x.comentario)}</small>` : ''}${x.evidencias.length ? `<span class="acc-mini-docs">${x.evidencias.map((e) => `<button type="button" class="enlace" data-doc="${e.documento_id}" data-acc="${a.actividad_id}">${esc(e.nombre)}</button>`).join('')}</span>` : ''}</span>
+      <span class="num acc-mini-av">${x.avance_anterior !== null ? `${String(x.avance_anterior).replace('.', ',')} % → ` : ''}<b>${String(x.avance).replace('.', ',')} %</b></span>
+      <span class="mut2 acc-mini-quien">${esc(x.registrado_por || '')}</span></li>`).join('')}</ol></td></tr>` : '';
+    const togAcc = acciones.length ? `<button type="button" class="btn peq acc-toggle" data-acctoggle="${a.actividad_id}" aria-expanded="${accAbierta}" title="Mostrar u ocultar las acciones registradas">${accAbierta ? '▾' : '▸'} ${acciones.length} accion${acciones.length === 1 ? '' : 'es'} registrada${acciones.length === 1 ? '' : 's'}</button>` : '';
     const filasSub = subs.map((s) => `<tr class="act-sub-seg" data-subde="${a.actividad_id}" data-sub="${s.indice}">
       <td class="num mut2">${esc(a.numero)}.${s.indice + 1}</td>
       <td class="desc"><span class="sub-t">${esc(s.texto)}</span>${s.producto ? `<small>Evidencia: ${esc(s.producto)}</small>` : ''}</td>
@@ -209,19 +305,23 @@ function pintarActividades(cont, d, editor) {
       <td>${badge(s.estado)}</td>
       <td class="mut2">—</td>
       <td><div class="gantt">${lineas}
-        <div class="plan sub" style="left:${x(s.inicio_plan)}%;width:${w(s.inicio_plan, s.fin_plan)}%" title="Plan: ${ff(s.inicio_plan)} – ${ff(s.fin_plan)}"><div class="lleno" style="width:${s.avance}%"></div></div></div></td>
+        <div class="plan sub" style="${barra(s.inicio_plan, s.fin_plan)}" title="Plan: ${ff(s.inicio_plan)} – ${ff(s.fin_plan)} · avance ${pct(s.avance)}"><div class="lleno" style="width:${relleno(s.inicio_plan, s.fin_plan, s.avance)}%"></div></div></div></td>
       <td></td></tr>`).join('');
-    return `<tr class="${res ? 'resumen' : ''} ${anul ? 'anulada' : ''} ${conSubs ? 'con-subs' : ''}" data-act="${a.actividad_id}">
-      <td class="num">${conSubs ? `<button type="button" class="btn peq desplegar" data-subtoggle aria-expanded="${!subsCerradas.has(a.actividad_id) ? 'true' : 'false'}" title="Mostrar u ocultar las subactividades">${!subsCerradas.has(a.actividad_id) ? '▾' : '▸'}</button> ` : ''}${pr.critica ? '<span class="critica" title="Ruta crítica">◆</span> ' : ''}${esc(a.numero)}</td>
-      <td class="desc">${esc(a.descripcion)}<small>${badge(a.clasificacion)} ${a.edt_ref ? esc(a.edt_ref) : ''}${a.es_hito ? ' · hito' : ''}${conSubs ? ` · ${subs.length} subactividad${subs.length === 1 ? '' : 'es'}` : ''}${a.predecesoras.length ? ` · depende de ${a.predecesoras.map((p) => esc((acts.find((y) => y.actividad_id === p.predecesora_id) || {}).numero || p.predecesora_id)).join(', ')}` : ''}</small></td>
+    return `${separador(a)}<tr class="${res ? 'resumen' : ''} ${anul ? 'anulada' : ''} ${conSubs ? 'con-subs' : ''}" data-act="${a.actividad_id}">
+      <td class="num">${pr.critica ? '<span class="critica" title="Ruta crítica">◆</span> ' : ''}${esc(a.numero)}</td>
+      <td class="desc">${conSubs ? `<button type="button" class="btn peq desplegar sub-toggle" data-subtoggle aria-expanded="${!subsCerradas.has(a.actividad_id) ? 'true' : 'false'}" title="Mostrar u ocultar las subactividades">${!subsCerradas.has(a.actividad_id) ? '▾' : '▸'}</button>` : ''}${esc(a.descripcion)}<small>${d.con_linea_base ? `${badge(a.clasificacion)} ` : ''}${a.edt_ref ? esc(a.edt_ref) : ''}${a.es_hito ? ' · hito' : ''}${conSubs ? ` · ${subs.length} subactividad${subs.length === 1 ? '' : 'es'}` : ''}${a.predecesoras.length ? ` · depende de ${a.predecesoras.map((p) => esc((acts.find((y) => y.actividad_id === p.predecesora_id) || {}).numero || p.predecesora_id)).join(', ')}` : ''}</small>${togAcc}</td>
       <td class="num" style="white-space:nowrap"><span class="mut2">Plan</span> ${ffc(a.inicio_plan)}–${ffc(a.fin_plan)}<br><span class="mut2">Real</span> ${a.inicio_real || a.fin_real ? `${a.inicio_real ? ffc(a.inicio_real) : '…'}–${a.fin_real ? ffc(a.fin_real) : '…'}` : '<span class="mut2">sin registro</span>'}</td>
-      <td>${editable ? `<input class="en-linea num" type="number" min="0" max="100" step="5" value="${Number(a.avance)}" data-campo="avance" aria-label="Avance %">` : `<span class="num">${pct(a.avance)}</span>`}</td>
-      <td>${editaEstado ? `<select class="en-linea" data-campo="estado" aria-label="Estado">${opciones(ESTADOS.map((s) => [s, ETIQ[s][0]]), a.estado)}</select>` : badge(a.estado)}</td>
+      <td>${editable ? `<input class="en-linea num" type="number" min="0" max="100" step="5" value="${Number(a.avance)}" data-campo="avance" aria-label="Avance %">`
+        : conSubs && editor && !res && !anul ? `<input class="en-linea num estado-calculado" type="number" value="${Number(a.avance)}" disabled aria-label="Avance % (según sus subactividades)" title="El avance sale de sus subactividades">`
+        : `<span class="num">${pct(a.avance)}</span>`}</td>
+      <td>${editaEstado ? `<select class="en-linea" data-campo="estado" aria-label="Estado">${opciones(ESTADOS.map((s) => [s, ETIQ[s][0]]), a.estado)}</select>${notaCierre}`
+        : (conSubs || bloqueada) && editor && !res && !anul ? `<select class="en-linea estado-calculado" disabled aria-label="Estado" title="${bloqueada ? 'Concluida por la presentación de su entregable: no se puede modificar' : 'El estado y el avance salen de sus subactividades'}">${opciones(ESTADOS.map((s) => [s, ETIQ[s][0]]), a.estado)}</select>${notaCierre || '<small class="mut2 estado-nota">según subactividades</small>'}`
+        : `${badge(a.estado)}${notaCierre}`}</td>
       <td class="num">${pr.fin_probable ? `<b>${ff(pr.fin_probable)}</b><br>${pr.desvio_dias ? `<span class="badge ${pr.desvio_dias > 0 ? 'b-rojo' : 'b-verde'}">${pr.desvio_dias > 0 ? '+' : ''}${pr.desvio_dias} d</span>` : ''} ${pr.situacion && pr.situacion !== 'EN_PLAZO' && pr.situacion !== 'PROGRAMADA' ? badge(pr.situacion) : ''}` : '—'}</td>
       <td><div class="gantt">${lineas}
-        <div class="plan" style="left:${x(a.inicio_plan)}%;width:${w(a.inicio_plan, a.fin_plan)}%" title="Plan: ${ff(a.inicio_plan)} – ${ff(a.fin_plan)}"></div>
-        ${pr.inicio_probable ? `<div class="prob ${esc(pr.situacion)}" style="left:${x(pr.inicio_probable)}%;width:${w(pr.inicio_probable, pr.fin_probable)}%" title="Probable: ${ff(pr.inicio_probable)} – ${ff(pr.fin_probable)}"><div class="lleno" style="width:${Number(a.avance)}%"></div></div>` : ''}</div></td>
-      <td>${!res && !anul ? `<button class="btn peq" data-editar="${a.actividad_id}">${editor || esProfesional() ? 'Editar' : 'Ver'}</button>` : ''}</td></tr>${filasSub}`;
+        <div class="plan" style="${barra(a.inicio_plan, a.fin_plan)}" title="Plan: ${ff(a.inicio_plan)} – ${ff(a.fin_plan)}"></div>
+        ${pr.inicio_probable ? `<div class="prob ${esc(pr.situacion)}" style="${barra(pr.inicio_probable, pr.fin_probable)}" title="Probable: ${ff(pr.inicio_probable)} – ${ff(pr.fin_probable)} · avance ${pct(a.avance)}"><div class="lleno" style="width:${relleno(pr.inicio_probable, pr.fin_probable, a.avance)}%"></div></div>` : ''}${fuera(a, pr)}</div></td>
+      <td>${!res && !anul ? `<div class="acc-botones">${esProfesional() ? '' : `<button class="btn peq" data-editar="${a.actividad_id}">${editor ? 'Editar' : 'Ver'}</button>`}${enSeguimiento(d.plan) ? `<button class="btn peq${esProfesional() && a.estado !== 'CONCLUIDA' && !bloqueada ? ' prim' : ''}" data-acciones="${a.actividad_id}" title="Acciones ejecutadas: registrar lo realizado, su avance y sus documentos">Acciones</button>` : ''}</div>` : ''}</td></tr>${filaAcc}${filasSub}`;
   }).join('')}</tbody></table>${paginador}`;
   cont.querySelectorAll('tr.act-sub-seg').forEach((tr) => { tr.hidden = subsCerradas.has(Number(tr.dataset.subde)); });
   cont.querySelectorAll('[data-subtoggle]').forEach((b) => {
@@ -231,6 +331,14 @@ function pintarActividades(cont, d, editor) {
       pintarActividades(cont, d, editor);
     };
   });
+  cont.querySelectorAll('[data-acctoggle]').forEach((b) => {
+    b.onclick = () => { const id = Number(b.dataset.acctoggle); if (accAbiertas.has(id)) accAbiertas.delete(id); else accAbiertas.add(id); pintarActividades(cont, d, editor); };
+  });
+  cont.querySelectorAll('tr.acc-desplegable [data-doc]').forEach((b) => {
+    b.onclick = () => { const e = ((d.acciones || {})[b.dataset.acc] || []).flatMap((x) => x.evidencias).find((y) => y.documento_id === Number(b.dataset.doc)); if (e) verDocumento(e); };
+  });
+  cont.querySelectorAll('[data-mes]').forEach((b) => { b.onclick = () => { const k = Number(b.dataset.mes); mesGantt.ym = k ? mover(mesGantt.ym, k) : String(d.corte).slice(0, 7); pintarActividades(cont, d, editor); }; });
+  cont.querySelectorAll('[data-acciones]').forEach((b) => { b.onclick = () => abrirAcciones(Number(b.dataset.acciones), { alCerrar: () => window.sgfRefrescar && window.sgfRefrescar() }); });
   cont.querySelectorAll('[data-pag]').forEach((b) => { b.onclick = () => { paginaActual.n = Number(b.dataset.pag); pintarActividades(cont, d, editor); }; });
   conectarActividades(cont, d, editor);
 }
@@ -275,7 +383,7 @@ function conectar(el, d, editor) {
   const on = (sel, fn) => { const b = el.querySelector(sel); if (b) b.onclick = fn; };
   on('#b-ia', () => abrirAsistente({ consultor_id: d.consultor.consultor_id, texto: `Analiza la situación de ${d.consultor.nombres}: vigencia, término probable, actividades críticas y qué debo hacer esta semana.` }));
   on('#b-adenda', () => editarAdenda(null, d, editor));
-  on('#b-alertas', () => verAlertas(d));
+  const ba = document.getElementById('b-alertas'); if (ba) ba.onclick = () => verAlertas(d); // está en la cabecera, fuera de la vista
   on('#b-lb', () => verLineaBase(d));
   on('#b-pdf', () => verPlanPdf(d));
   on('#b-pdf-adjuntar', () => el.querySelector('#f-pdf').click());
@@ -295,11 +403,73 @@ function conectar(el, d, editor) {
 }
 
 /** Todas las alertas del profesional (las dos altas de la tarjeta y el resto) en una ventana emergente. */
-function verAlertas(d) {
-  modal({
-    titulo: `ALERTAS DEL PROFESIONAL (${d.alertas.length})`, ancho: 820, botones: [],
-    contenido: `<div style="max-height:65vh;overflow:auto">${d.alertas.map((a) => `<div class="alerta">${badge(a.prioridad)}<div class="t">${esc(a.titulo)}</div><div class="d">${esc(a.detalle)}</div><div class="a">→ ${esc(a.accion)}</div></div>`).join('')}</div>`,
+const CAMPANA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>';
+const ORDEN_PRIORIDAD = { ALTA: 0, MEDIA: 1, BAJA: 2 };
+
+/**
+ * Alertas del profesional en ventana emergente: el plazo para subsanar un plan observado primero, luego por prioridad.
+ * Cada una se puede marcar como vista y «Eliminar las marcadas» la quita de la lista de este usuario (se guarda; se
+ * puede volver a mostrar). «Salir» (o Esc) cierra la ventana y deja la pantalla como estaba.
+ */
+async function verAlertas(d) {
+  const y = window.scrollY;
+  const orden = (lista) => [...lista].sort((a, b) => (a.codigo === 'PLAN_OBSERVADO' ? -1 : 0) - (b.codigo === 'PLAN_OBSERVADO' ? -1 : 0) || (ORDEN_PRIORIDAD[a.prioridad] ?? 3) - (ORDEN_PRIORIDAD[b.prioridad] ?? 3));
+  const resumen = (lista) => ['ALTA', 'MEDIA', 'BAJA'].map((p) => [p, lista.filter((a) => a.prioridad === p).length]).filter(([, n]) => n)
+    .map(([p, n]) => `${n} ${p === 'ALTA' ? 'alta' : p === 'MEDIA' ? 'media' : 'baja'}${n === 1 ? '' : 's'}`).join(' · ');
+  const item = (a, i) => `<li class="alerta-item"><label><input type="checkbox" data-i="${i}" aria-label="Marcar como vista: ${esc(a.titulo)}"><span class="alerta-cuerpo">
+    <span class="alerta-cab">${badge(a.prioridad)}<b>${esc(a.titulo)}</b></span>${a.detalle ? `<span class="mut2">${esc(a.detalle)}</span>` : ''}<span class="alerta-accion">→ ${esc(a.accion)}</span></span></label></li>`;
+  let lista = orden(d.alertas);
+  const cerrada = modal({
+    titulo: 'ALERTAS DEL PROFESIONAL', ancho: 560, botones: [], textoCerrar: 'Salir',
+    contenido: `<div class="alertas-ventana"><div class="alertas-sub"><span id="al-resumen" class="mut2"></span><button type="button" class="btn peq" id="al-todas">Marcar todas</button></div>
+      <ul class="alertas-lista" id="al-lista"></ul>
+      <div class="alertas-pie"><button type="button" class="btn peq fantasma" id="al-restaurar"></button><button type="button" class="btn peq prim" id="al-eliminar" disabled>Eliminar las marcadas</button></div></div>`,
   });
+  const v = [...document.querySelectorAll('.velo')].pop(); // la ventana recién abierta
+  const ul = v.querySelector('#al-lista'); const eliminar = v.querySelector('#al-eliminar'); const restaurar = v.querySelector('#al-restaurar');
+  const pintar = () => {
+    ul.innerHTML = lista.map(item).join('') || '<li class="vacio">No tiene alertas pendientes de revisar.</li>';
+    v.querySelector('#al-resumen').textContent = lista.length ? `${lista.length} alerta${lista.length === 1 ? '' : 's'} · ${resumen(lista)}` : 'Sin alertas';
+    v.querySelector('#al-todas').hidden = !lista.length;
+    restaurar.hidden = !d.alertas_quitadas; restaurar.textContent = `Volver a mostrar las eliminadas (${d.alertas_quitadas || 0})`;
+    eliminar.disabled = true; eliminar.textContent = 'Eliminar las marcadas';
+    actualizarBotonAlertas(d);
+  };
+  const marcadas = () => [...ul.querySelectorAll('input[type=checkbox]:checked')].map((x) => lista[Number(x.dataset.i)]);
+  ul.addEventListener('change', () => { const n = marcadas().length; eliminar.disabled = !n; eliminar.textContent = n ? `Eliminar las marcadas (${n})` : 'Eliminar las marcadas'; });
+  v.querySelector('#al-todas').onclick = () => { ul.querySelectorAll('input[type=checkbox]').forEach((x) => { x.checked = true; }); ul.dispatchEvent(new Event('change')); };
+  eliminar.onclick = async () => {
+    const sel = marcadas(); if (!sel.length) return;
+    eliminar.disabled = true;
+    try {
+      await api('POST', `/consultores/${d.consultor.consultor_id}/alertas/vistas`, { claves: sel.map((a) => a.clave_alerta) });
+      const fuera = new Set(sel.map((a) => a.clave_alerta));
+      d.alertas = d.alertas.filter((a) => !fuera.has(a.clave_alerta)); d.alertas_quitadas = (d.alertas_quitadas || 0) + sel.length;
+      lista = orden(d.alertas); pintar();
+      aviso(`${sel.length} alerta${sel.length === 1 ? '' : 's'} eliminada${sel.length === 1 ? '' : 's'} de su lista`, 'exito');
+    } catch (err) { fallo(err); eliminar.disabled = false; }
+  };
+  restaurar.onclick = async () => {
+    try {
+      await api('POST', `/consultores/${d.consultor.consultor_id}/alertas/restaurar`, {});
+      const fresco = await api('GET', `/consultores/${d.consultor.consultor_id}${estado.corte ? `?corte=${estado.corte}` : ''}`);
+      d.alertas = fresco.alertas; d.alertas_quitadas = fresco.alertas_quitadas; lista = orden(d.alertas); pintar();
+    } catch (err) { fallo(err); }
+  };
+  pintar();
+  await cerrada;
+  window.scrollTo({ top: y });
+  document.getElementById('b-alertas')?.focus();
+}
+
+/** Botón de la cabecera: número de alertas pendientes de revisar (en rojo si hay altas). */
+function actualizarBotonAlertas(d) {
+  const b = document.getElementById('b-alertas'); if (!b) return;
+  const altas = d.alertas.filter((a) => a.prioridad === 'ALTA').length;
+  b.classList.toggle('con-altas', !!altas);
+  const n = b.querySelector('.alertas-n');
+  n.textContent = d.alertas.length; n.classList.toggle('alta', !!altas);
+  n.setAttribute('aria-label', `${d.alertas.length} alerta${d.alertas.length === 1 ? '' : 's'}${altas ? `, ${altas} alta${altas === 1 ? '' : 's'}` : ''}`);
 }
 
 /** Visor del PDF del plan aprobado (iframe del mismo origen; si el navegador no lo muestra, se ofrece abrirlo aparte). */
@@ -307,7 +477,7 @@ function verPlanPdf(d) {
   const url = `/api/planes/${d.plan.plan_id}/pdf`;
   modal({
     titulo: `Plan aprobado · ${d.plan.nombre}`, ancho: 1100, botones: [],
-    contenido: `<iframe src="${url}#navpanes=0&zoom=100" title="Plan de trabajo aprobado (PDF)" style="width:100%;height:72vh;border:1px solid var(--borde);border-radius:8px;background:var(--superficie-2)"></iframe>
+    contenido: `<iframe src="${url}#navpanes=0&view=Fit" title="Plan de trabajo aprobado (PDF)" style="width:100%;height:72vh;border:1px solid var(--borde);border-radius:8px;background:var(--superficie-2)"></iframe>
       <div class="mut2">Si el visor no se muestra, <a href="${url}" target="_blank" rel="noopener">abra el PDF en una pestaña nueva</a>.</div>`,
   });
 }
@@ -326,10 +496,10 @@ async function adjuntarPlanPdf(d, archivo) {
   } catch (err) { fallo(err); }
 }
 
-/** Línea base 2026 (entregables asignados) en ventana emergente. */
+/** Línea base (entregables del proyecto anterior asignados) en ventana emergente. */
 function verLineaBase(d) {
   modal({
-    titulo: 'Línea base 2026 (entregables asignados)', ancho: 1100, botones: [],
+    titulo: 'Línea base (entregables asignados)', ancho: 1100, botones: [],
     contenido: `<div class="tabla-env" style="max-height:70vh;overflow:auto"><table>
       <thead><tr><th>EDT</th><th>Entregable</th><th>Fin LB</th><th class="d">Avance al corte LB</th><th>Cobertura</th><th>Situación</th></tr></thead>
       <tbody>${d.linea_base.map((e) => `<tr><td class="num">${esc(e.edt)}</td><td class="desc">${esc(e.nombre)}${e.actividades.length ? `<small>Actividades: ${e.actividades.map(esc).join(', ')}</small>` : ''}</td><td class="num">${ff(e.fin_lb)}</td><td class="d num">${pct(e.avance_corte)}</td><td>${badge(e.cobertura)}</td><td class="mut2">${esc(e.situacion || '')}${e.situacion_oti ? `<br><b>OTI:</b> ${esc(e.situacion_oti)}` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="vacio">Sin entregables</td></tr>'}</tbody></table></div>`,
@@ -341,20 +511,24 @@ async function editarActividad(a, d, editor) {
   a = a || { numero: '', descripcion: '', producto: '', edt_ref: '', clasificacion: 'ALINEADA', inicio_plan: d.corte, fin_plan: d.corte, avance: 0, estado: 'PENDIENTE', es_hito: 0, predecesoras: [] };
   const otras = d.actividades.filter((x) => x.actividad_id !== a.actividad_id && !x.es_resumen && x.estado !== 'ANULADA');
   const preds = new Map((a.predecesoras || []).map((p) => [p.predecesora_id, p.desfase_dias]));
+  // en los planes formulados por hitos las actividades ya van una tras otra: no se muestran ni se cambian las predecesoras
+  const sinPredecesoras = d.actividades.some((x) => x.hito_numero !== null && x.hito_numero !== undefined);
   const dis = editor ? '' : 'disabled';
   const prof = esProfesional(); // solo puede cambiar el avance
-  const disAvance = (editor || prof) && !(a.subactividades || []).length ? '' : 'disabled'; // con subactividades el avance sale de ellas
+  const bloqueada = prof && a.cierre_entregable === 'REGULARIZACION'; // su entregable ya estaba presentado al aprobarse el plan
+  const disAvance = (editor || prof) && !bloqueada && !(a.subactividades || []).length ? '' : 'disabled'; // con subactividades el avance sale de ellas
   const r = await modal({
     titulo: nueva ? 'Agregar actividad al plan' : `Actividad ${a.numero}`,
     ancho: 820,
     contenido: `<div class="form">
+      ${a.cierre_entregable ? `<div class="alerta ancho"><span class="badge b-verde">Concluida</span><div class="d">${a.cierre_entregable === 'REGULARIZACION' ? `Quedó concluida porque el Entregable ${a.hito_numero ?? ''} ya estaba presentado cuando se aprobó el plan (regularización)${prof ? ': no se puede modificar' : ''}.` : `Quedó concluida al presentarse el Entregable ${a.hito_numero ?? ''}.`}</div></div>` : ''}
       <div class="campo"><label>N.°</label><input name="numero" value="${esc(a.numero)}" ${dis}></div>
-      <div class="campo"><label>Clasificación</label><select name="clasificacion" ${dis}>${opciones(CLASIF.map((s) => [s, ETIQ[s][0]]), a.clasificacion)}</select></div>
-      <div class="campo"><label>Entregable de línea base</label><select name="entregable_id" ${dis}><option value="">— Ninguno —</option>${opciones(d.linea_base.map((e) => [e.entregable_id, `${e.edt} ${e.nombre.slice(0, 60)}`]), a.entregable_id)}</select></div>
+      ${d.con_linea_base ? `<div class="campo"><label>Clasificación</label><select name="clasificacion" ${dis}>${opciones(CLASIF.map((s) => [s, ETIQ[s][0]]), a.clasificacion)}</select></div>` : ''}
+      ${d.con_linea_base ? `<div class="campo"><label>Entregable de línea base</label><select name="entregable_id" ${dis}><option value="">— Ninguno —</option>${opciones(d.linea_base.map((e) => [e.entregable_id, `${e.edt} ${e.nombre.slice(0, 60)}`]), a.entregable_id)}</select></div>` : ''}
       <div class="campo ancho"><label>Descripción</label><textarea name="descripcion" ${dis}>${esc(a.descripcion)}</textarea></div>
       <div class="campo"><label>Producto / evidencia esperada</label><input name="producto" value="${esc(a.producto || '')}" ${dis}></div>
       <div class="campo"><label>Referencia EDT</label><input name="edt_ref" value="${esc(a.edt_ref || '')}" ${dis}></div>
-      <div class="campo"><label>Acta de control de cambios</label><select name="control_cambio_id" ${dis}><option value="">— Ninguna —</option>${opciones(d.controles_cambio.map((x) => [x.control_cambio_id, `${x.titulo.slice(0, 50)} (${x.estado})`]), a.control_cambio_id)}</select></div>
+      ${d.con_linea_base ? `<div class="campo"><label>Acta de control de cambios</label><select name="control_cambio_id" ${dis}><option value="">— Ninguna —</option>${opciones(d.controles_cambio.map((x) => [x.control_cambio_id, `${x.titulo.slice(0, 50)} (${x.estado})`]), a.control_cambio_id)}</select></div>` : ''}
       <div class="campo"><label>Inicio planificado</label><input type="date" name="inicio_plan" value="${esc(a.inicio_plan)}" ${dis}></div>
       <div class="campo"><label>Fin planificado</label><input type="date" name="fin_plan" value="${esc(a.fin_plan)}" ${dis}></div>
       <div class="campo"><label>Hito / entregable</label><select name="es_hito" ${dis}>${opciones([[0, 'No'], [1, 'Sí']], a.es_hito ? 1 : 0)}</select></div>
@@ -366,14 +540,15 @@ async function editarActividad(a, d, editor) {
       <div class="campo"><label>Fecha de revisión OTI</label><input type="date" name="fecha_revision" value="${esc(a.fecha_revision || '')}" ${dis}></div>
       <div class="campo ancho"><label>Evidencia verificada</label><input name="evidencia" value="${esc(a.evidencia || '')}" placeholder="Ej.: Acta de presentación del 12/11; merge request !245" ${dis}></div>
       <div class="campo ancho"><label>Observación OTI</label><textarea name="observacion" ${dis}>${esc(a.observacion || '')}</textarea></div>`}
+      ${sinPredecesoras ? '' : `
       <div class="campo ancho"><label>Predecesoras (fin → inicio) y desfase en días (negativo = solapamiento)</label>
         <div style="max-height:180px;overflow:auto;border:1px solid var(--borde);border-radius:8px;padding:6px 10px">${otras.map((o) => `<div style="display:flex;gap:8px;align-items:center;padding:2px 0">
           <input type="checkbox" data-pred="${o.actividad_id}" ${preds.has(o.actividad_id) ? 'checked' : ''} ${dis}>
           <span style="flex:1" class="mut">${esc(o.numero)} · ${esc(o.descripcion.slice(0, 80))} <span class="mut2">(fin ${ff(o.fin_plan)})</span></span>
-          <input type="number" class="en-linea" data-desfase="${o.actividad_id}" value="${preds.get(o.actividad_id) ?? 0}" ${dis}></div>`).join('') || '<span class="mut2">No hay otras actividades</span>'}</div></div>
+          <input type="number" class="en-linea" data-desfase="${o.actividad_id}" value="${preds.get(o.actividad_id) ?? 0}" ${dis}></div>`).join('') || '<span class="mut2">No hay otras actividades</span>'}</div></div>`}
       ${editor ? '<div class="campo ancho"><label>Motivo del cambio (obligatorio si cambia las fechas del plan)</label><input name="motivo" placeholder="Ej.: Reprogramación aprobada en reunión de seguimiento del 05/11"></div>' : ''}
     </div>`,
-    botones: prof ? [{ texto: 'Cancelar', valor: null }, { texto: 'Guardar avance', clase: 'prim', valor: 'avance' }] : editor ? [
+    botones: bloqueada ? [{ texto: 'Cerrar', valor: null }] : prof ? [{ texto: 'Cancelar', valor: null }, { texto: 'Guardar avance', clase: 'prim', valor: 'avance' }] : editor ? [
       ...(nueva ? [] : [{ texto: 'Historial', valor: 'historial' }, { texto: 'Anular', clase: 'peligro', valor: 'anular' }]),
       { texto: 'Cancelar', valor: null }, { texto: 'Guardar', clase: 'prim', valor: 'guardar' },
     ] : [{ texto: 'Historial', valor: 'historial' }, { texto: 'Cerrar', valor: null }],
@@ -402,7 +577,7 @@ async function editarActividad(a, d, editor) {
       await enviarConMotivo('PATCH', `/actividades/${a.actividad_id}`, { ...datos, revision: a.revision, motivo });
       const antes = JSON.stringify([...preds.entries()].sort());
       const despues = JSON.stringify(predecesoras.map((p) => [p.predecesora_id, p.desfase_dias]).sort());
-      if (antes !== despues) await api('PUT', `/actividades/${a.actividad_id}/predecesoras`, { predecesoras, motivo });
+      if (!sinPredecesoras && antes !== despues) await api('PUT', `/actividades/${a.actividad_id}/predecesoras`, { predecesoras, motivo });
     }
     aviso('Guardado · pronóstico recalculado', 'exito');
     window.sgfRefrescar();

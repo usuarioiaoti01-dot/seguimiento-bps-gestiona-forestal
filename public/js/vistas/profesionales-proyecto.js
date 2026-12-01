@@ -17,7 +17,7 @@ export async function subirPdf(contratoId, ruta, archivo) {
 export function verPdf(url, titulo) {
   return modal({
     titulo, ancho: 1100, botones: [],
-    contenido: `<iframe src="${url}#navpanes=0&zoom=100" title="${esc(titulo)}" style="width:100%;height:72vh;border:1px solid var(--borde);border-radius:8px;background:var(--superficie-2)"></iframe>
+    contenido: `<iframe src="${url}#navpanes=0&view=Fit" title="${esc(titulo)}" style="width:100%;height:72vh;border:1px solid var(--borde);border-radius:8px;background:var(--superficie-2)"></iframe>
       <div class="mut2">Si el visor no se muestra, <a href="${url}" target="_blank" rel="noopener">abra el PDF en una pestaña nueva</a>.</div>`,
   });
 }

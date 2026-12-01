@@ -1,0 +1,263 @@
+// Asistente de formulación del plan de trabajo: se centra solo en formular el plan con los documentos que se le suben
+// (y el TDR que ya está en el sistema). Distinto del asistente general de seguimiento (panel «Asistente IA»).
+//   COMPLETO     → muestra el plan y lo genera con una confirmación («Generar el plan»).
+//   PARCIAL      → muestra lo que sirve, marca lo que falta y lo pide; se completa aquí o se agregan documentos.
+//   INSUFICIENTE → pide formular el plan a mano con las opciones de la vista (una a una o con la plantilla).
+import { api, esc, ff, aviso, fallo, avatarIA, ASISTENTES } from '../util.js';
+import { nombreEntregable } from './orden-servicio.js';
+import { tituloHito } from './formulacion.js';
+
+const TIPO_DOC = { PLAN_ELABORADO: 'Plan de trabajo', TDR: 'TDR', ORDEN_SERVICIO: 'Orden de Servicio', CRONOGRAMA: 'Cronograma', INFORME: 'Informe', OTRO: 'Otro documento' };
+const FORMATOS = /\.(pdf|docx|xlsx|csv|xml)$/i;
+
+/**
+ * @param {{ consultorId: number, d: object, manual: () => void, cargar: () => void, terminado: () => Promise<void> }} op
+ *   d: detalle de la formulación (consultor, periodo); manual: abrir «Agregar actividad»; cargar: «Cargar documento del plan».
+ */
+export async function abrirAsistentePlan({ consultorId, d, manual, cargar, terminado }) {
+  let ctx;
+  try { ctx = await api('GET', `/formulacion/${consultorId}/asistente`); } catch (err) { fallo(err); return; }
+  const per = ctx.periodo;
+  let sesion = null; let archivos = []; let analisis = null; let ocupado = false;
+
+  const velo = document.createElement('div');
+  velo.className = 'velo';
+  velo.innerHTML = `<div class="modal asist-plan" role="dialog" aria-modal="true" aria-labelledby="ap-tit">
+    <div class="cab ap-cab">${avatarIA('formulacion', 44)}<div class="ap-quien"><h2 id="ap-tit">${ASISTENTES.formulacion.nombre}</h2>
+      <span class="mut2">Plan de trabajo de ${esc(d.consultor.nombres)}${per ? ` · del ${ff(per.inicio)} al ${ff(per.fin)} (${per.dias_habiles} días hábiles)` : ''}</span></div>
+      <button type="button" class="cerrar texto" data-cerrar>Cerrar</button></div>
+    <div class="cuerpo ap-cuerpo" aria-live="polite"></div>
+    <div class="pie ap-pie"></div></div>`;
+  document.body.appendChild(velo);
+  const cuerpo = velo.querySelector('.ap-cuerpo');
+  const pie = velo.querySelector('.ap-pie');
+  const cerrar = () => { velo.remove(); document.removeEventListener('keydown', tecla); };
+  const tecla = (e) => { if (e.key === 'Escape' && !ocupado) cerrar(); };
+  document.addEventListener('keydown', tecla);
+  velo.querySelector('[data-cerrar]').onclick = () => { if (!ocupado) cerrar(); };
+  velo.addEventListener('mousedown', (e) => { if (e.target === velo && !ocupado) cerrar(); });
+
+  const burbuja = (html) => `<div class="ap-dice">${avatarIA('formulacion', 28)}<div class="msg assistant">${html}</div></div>`;
+  const botones = (lista) => {
+    pie.innerHTML = lista.map((b, i) => `<button type="button" class="btn ${b.clase || ''}" data-i="${i}" ${b.off ? 'disabled' : ''}>${esc(b.texto)}</button>`).join('');
+    pie.querySelectorAll('button').forEach((x) => { x.onclick = () => lista[x.dataset.i].accion(); });
+  };
+
+  // ---- Paso 1: documentos
+  function pasoDocumentos() {
+    const saludo = analisis ? '<p>Agregue los documentos que falten y vuelva a analizar.</p>'
+      : `<p>Hola. Me centro solo en <b>formular su plan de trabajo</b>. Suba los documentos con los que cuenta —el plan elaborado, el cronograma o los TDR— y los analizo.</p>
+         <ul><li>Si la información alcanza, le muestro el plan y lo genero al confirmar.</li><li>Si alcanza en parte, le muestro lo que sirve y le pido lo que falta.</li><li>Si no alcanza, le indico cómo formularlo a mano.</li></ul>
+         ${ctx.ia ? '' : '<p class="mut2">El asistente de IA no está configurado en este servidor: solo puedo leer Excel, CSV o XML de MS Project con la tabla de actividades.</p>'}`;
+    cuerpo.innerHTML = `${burbuja(saludo)}
+      <label class="ap-zona" tabindex="0"><input type="file" multiple accept=".pdf,.docx,.xlsx,.csv,.xml" hidden>
+        <b>Arrastre aquí los documentos o pulse para elegirlos</b><span class="mut2">PDF, Word, Excel, CSV o XML de MS Project · hasta 8 documentos de 50 MB</span></label>
+      <ul class="ap-archivos">${archivos.map((x) => `<li><span class="doc-pdf">${esc(x.nombre)}</span><span class="mut2">${(x.tamano / 1024).toLocaleString('es-PE', { maximumFractionDigits: 0 })} KB</span><button type="button" class="btn peq" data-quitar="${x.indice}">Quitar</button></li>`).join('')}</ul>
+      ${ctx.tdr ? `<label class="ap-tdr"><input type="checkbox" name="usar_tdr" checked> Usar también el TDR registrado en el sistema: <b>${esc(ctx.tdr.nombre)}</b></label>` : ''}
+      ${ctx.entregables ? `<p class="mut2" style="margin:0">Tengo a mano los ${ctx.entregables} entregables de su Orden de Servicio: vincularé cada actividad con el suyo y, si faltan días, los estimaré con su plazo.</p>` : ''}`;
+    const zona = cuerpo.querySelector('.ap-zona');
+    const input = zona.querySelector('input');
+    input.onchange = () => { subir([...input.files]); input.value = ''; };
+    zona.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
+    zona.addEventListener('dragover', (e) => { e.preventDefault(); zona.classList.add('sobre'); });
+    zona.addEventListener('dragleave', () => zona.classList.remove('sobre'));
+    zona.addEventListener('drop', (e) => { e.preventDefault(); zona.classList.remove('sobre'); subir([...e.dataTransfer.files]); });
+    cuerpo.querySelectorAll('[data-quitar]').forEach((b) => { b.onclick = async () => {
+      try { const r = await api('POST', `/formulacion/${consultorId}/asistente/documentos/quitar`, { sesion_id: sesion, indice: Number(b.dataset.quitar) }); archivos = r.archivos; pasoDocumentos(); } catch (err) { fallo(err); }
+    }; });
+    const hay = archivos.length || (ctx.tdr && cuerpo.querySelector('[name=usar_tdr]').checked);
+    botones([{ texto: 'Cancelar', accion: cerrar }, { texto: 'Analizar documentos', clase: 'prim', off: !hay, accion: analizar }]);
+    const chk = cuerpo.querySelector('[name=usar_tdr]');
+    if (chk) chk.onchange = () => { pie.querySelector('.prim').disabled = !(archivos.length || chk.checked); };
+  }
+
+  async function subir(lista) {
+    for (const f of lista) {
+      if (!FORMATOS.test(f.name)) { aviso(`«${f.name}»: use PDF, Word, Excel, CSV o XML`, 'error'); continue; }
+      if (f.size > 50 * 1024 * 1024) { aviso(`«${f.name}» supera los 50 MB`, 'error'); continue; }
+      try {
+        const r = await fetch(`/api/formulacion/${consultorId}/asistente/documentos`, { method: 'POST', credentials: 'same-origin', body: f, headers: { 'Content-Type': 'application/octet-stream', 'X-SGF': '1', 'X-Nombre': encodeURIComponent(f.name), ...(sesion ? { 'X-Sesion': sesion } : {}) } });
+        const dat = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(dat.error || `Error ${r.status}`);
+        sesion = dat.sesion_id; archivos = dat.archivos;
+      } catch (err) { aviso(`No se subió «${f.name}»: ${err.message}`, 'error'); }
+    }
+    pasoDocumentos();
+  }
+
+  // ---- Paso 2: análisis
+  async function analizar() {
+    const chk = cuerpo.querySelector('[name=usar_tdr]');
+    const usarTdr = chk ? chk.checked : false;
+    const n = archivos.length + (usarTdr ? 1 : 0);
+    ocupado = true;
+    cuerpo.innerHTML = burbuja(`<span class="escribiendo">Leyendo ${n} documento${n === 1 ? '' : 's'} y armando el plan…</span>`);
+    botones([]);
+    try {
+      analisis = await api('POST', `/formulacion/${consultorId}/asistente/analizar`, { sesion_id: sesion, usar_tdr: usarTdr });
+      sesion = analisis.sesion_id;
+      pasoResultado();
+    } catch (err) { fallo(err); pasoDocumentos(); } finally { ocupado = false; }
+  }
+
+  // ---- Paso 3: resultado según el dictamen
+  const lista = () => analisis.plan.actividades;
+  const subsDe = (a) => (a.subactividades || []);
+  /** Validación de la interfaz (la definitiva la hace el servidor al generar). */
+  const conHitos = () => !!(analisis && (analisis.hitos || []).length);
+  const sinHito = (a) => a.hito_numero === null || a.hito_numero === undefined || a.hito_numero === '';
+  const estaLista = (a) => {
+    if (!String(a.descripcion || '').trim()) return false;
+    if (conHitos() && sinHito(a)) return false; // toda actividad pertenece a un hito (entregable)
+    const subs = subsDe(a);
+    const dias = Number(a.dias);
+    if (!Number.isInteger(dias) || dias < 1 || dias > 99) return false;
+    if (!subs.length) return !!String(a.producto || '').trim();
+    if (subs.some((s) => !Number.isInteger(Number(s.dias)) || Number(s.dias) < 1 || !String(s.producto || '').trim())) return false;
+    return subs.reduce((t, s) => t + Number(s.dias), 0) <= dias;
+  };
+
+  function pasoResultado() {
+    const r = analisis;
+    const docs = `<ul class="ap-docs">${r.documentos.map((x) => `<li><span class="badge ${x.tipo ? 'b-azul' : 'b-gris'}">${esc(TIPO_DOC[x.tipo] || 'Sin identificar')}</span> <b>${esc(x.archivo)}</b>${x.origen === 'SISTEMA' ? ' <span class="mut2">(registrado en el sistema)</span>' : ''}${x.nota ? `<small>${esc(x.nota)}</small>` : ''}</li>`).join('')}</ul>`;
+    const pide = r.faltantes.length ? `<p><b>Para completar el plan necesito:</b></p><ul>${r.faltantes.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>` : '';
+    const obs = r.observaciones ? `<p class="mut2">${esc(r.observaciones)}</p>` : '';
+    if (r.dictamen === 'INSUFICIENTE') {
+      cuerpo.innerHTML = `${docs}<div class="ap-dictamen"><span class="badge b-rojo">Información insuficiente</span></div>
+        ${burbuja(`<p>Con estos documentos no puedo formular el plan de trabajo: no identifiqué actividades.</p>${obs}${pide}<p>Puede agregar otros documentos o <b>formular el plan a mano</b> con las opciones de la pantalla:</p>
+          <ul><li><b>Agregar actividad</b>: registre cada actividad con sus subactividades, producto y días hábiles.</li><li><b>Cargar documento del plan</b>: suba el plan en Excel con la plantilla del cronograma.</li></ul>`)}`;
+      botones([{ texto: 'Agregar otros documentos', accion: pasoDocumentos }, { texto: 'Cargar documento del plan', accion: () => { cerrar(); cargar(); } }, { texto: 'Agregar actividad', clase: 'prim', accion: () => { cerrar(); manual(); } }]);
+      return;
+    }
+    const completo = r.dictamen === 'COMPLETO';
+    const texto = completo
+      ? `<p>Con la información de los documentos puedo elaborar su plan: <b>${r.resumen.actividades} actividad${r.resumen.actividades === 1 ? '' : 'es'}</b> que suman <b>${r.resumen.dias_total}</b> de ${r.resumen.dias_periodo ?? '—'} días hábiles${r.base === 'DERIVADO' ? ', armadas con las actividades y los entregables del TDR' : ', copiadas del plan elaborado'}.${r.resumen.estimadas ? ` Estimé los días de ${r.resumen.estimadas} con el plazo de su entregable: revíselos.` : ''} Revise y pulse <b>Generar el plan</b>.</p>${obs}`
+      : r.hito0 && !r.hito0.presentado
+        ? `<p>El TDR exige presentar un <b>plan de trabajo</b>${r.hito0.plazo_dias ? ` en ${r.hito0.plazo_dias} días calendario` : ''}: lo dejé como <b>${tituloHito(0)}</b>, cuya actividad es elaborarlo. Las actividades de los demás hitos que derivé del TDR son <b>provisionales</b> (sin marcar): los hitos siguientes se formulan con el plan que presente el profesional.</p>${obs}${pide}`
+        : `<p>Con la información de los documentos armé una parte del plan: <b>${r.resumen.validas} de ${r.resumen.actividades}</b> actividades están listas. Las demás están marcadas: complete aquí lo que falta o agregue documentos.</p>${obs}${pide}`;
+    cuerpo.innerHTML = `${docs}<div class="ap-dictamen"><span class="badge ${completo ? 'b-verde' : 'b-ambar'}">${completo ? 'Plan listo para generar' : 'Plan parcial'}</span><span class="mut2" id="ap-cuenta"></span></div>
+      ${burbuja(texto)}
+      ${r.existentes ? `<p class="mut2" style="margin:0">El plan ya tiene ${r.existentes} actividad(es): las nuevas se agregan a continuación.</p>` : ''}
+      <ol class="ap-acts">${listaAgrupada()}</ol>
+      <p class="mut2" style="margin:0">Las fechas las calcula la aplicación con los días hábiles, una actividad tras otra desde el inicio del periodo. El plan queda en formulación: luego lo envía para revisión como siempre.</p>`;
+    cuerpo.querySelector('.ap-acts').addEventListener('input', (e) => {
+      const li = e.target.closest('li[data-i]'); if (!li) return;
+      const a = lista()[Number(li.dataset.i)];
+      const k = e.target.dataset.campo; const s = e.target.dataset.sub;
+      if (!k) return;
+      const v = k === 'dias' ? (e.target.value === '' ? null : Number(e.target.value)) : e.target.value;
+      if (s !== undefined) subsDe(a)[Number(s)][k] = v; else a[k] = v;
+      if (k === 'dias' && s === undefined) a.estimada = false;
+      repintarFila(li, a);
+    });
+    cuerpo.querySelector('.ap-acts').addEventListener('change', (e) => {
+      if (e.target.name === 'sel') { e.target.dataset.tocado = '1'; contar(); return; }
+      if (e.target.dataset.hito !== undefined) { // otro hito: la actividad pasa a ese grupo
+        const a = lista()[Number(e.target.closest('li[data-i]').dataset.i)];
+        const v = e.target.value;
+        a.hito_numero = v === '' ? null : Number(v);
+        const h = (analisis.hitos || []).find((x) => x.numero === a.hito_numero);
+        a.entregable_servicio_id = h ? h.entregable_servicio_id || null : null;
+        a.advertencias = (a.advertencias || []).filter((w) => !/^Hito asignado/.test(w));
+        const orden = (x) => (sinHito(x) ? 999 : Number(x.hito_numero));
+        analisis.plan.actividades = lista().map((x, i) => ({ x, i })).sort((m, n) => orden(m.x) - orden(n.x) || m.i - n.i).map((m) => m.x);
+        cuerpo.querySelector('.ap-acts').innerHTML = listaAgrupada();
+        contar();
+      }
+    });
+    contar();
+  }
+
+  /** Actividades bajo la cabecera de su hito (HITO 0, 1, 2…; las que aún no tienen hito, al final). */
+  function listaAgrupada() {
+    let previo; let html = '';
+    lista().forEach((a, i) => {
+      const n = sinHito(a) ? null : Number(a.hito_numero);
+      if (conHitos() && n !== previo) {
+        const h = (analisis.hitos || []).find((x) => x.numero === n);
+        html += `<li class="ap-hito${n === null ? ' sin-hito' : ''}"><b>${n === null ? 'SIN HITO ASIGNADO' : esc(tituloHito(n))}</b><span>${n === null ? 'Elija el hito de cada actividad' : esc(nombreEntregable((h && h.nombre) || ''))}</span></li>`;
+        previo = n;
+      }
+      html += filaActividad(a, i);
+    });
+    return html;
+  }
+
+  function filaActividad(a, i) {
+    const ok = estaLista(a);
+    const falta = (k) => (a.faltantes || []).includes(k);
+    const marcada = ok && !a.provisional; // las provisionales (el TDR exige un plan aún no presentado) se eligen a mano
+    return `<li data-i="${i}" class="ap-act ${ok ? 'lista' : 'falta'}${a.provisional ? ' provisional' : ''}">
+      <label class="ap-sel"><input type="checkbox" name="sel" ${marcada ? 'checked' : ''} aria-label="Incluir la actividad ${i + 1}"></label>
+      <div class="ap-act-cuerpo">
+        <div class="ap-act-cab"><span class="ent-num">${i + 1}</span><b>${esc(a.descripcion)}</b><span class="badge ap-estado ${ok ? 'b-verde' : 'b-ambar'}">${ok ? 'Lista' : 'Falta completar'}</span></div>
+        <div class="ap-campos">
+          ${conHitos() ? `<label class="ap-hito-sel ${sinHito(a) ? 'pide' : ''}">Hito<select data-hito>${sinHito(a) ? '<option value="">— Elija el hito —</option>' : ''}${analisis.hitos.map((h) => `<option value="${h.numero}" ${!sinHito(a) && Number(a.hito_numero) === h.numero ? 'selected' : ''}>${esc(tituloHito(h.numero))}</option>`).join('')}</select></label>` : ''}
+          <label class="ap-dias ${falta('dias') && !a.dias ? 'pide' : ''} ${a.estimada ? 'estimada' : ''}">Días hábiles<input type="number" min="1" max="99" step="1" data-campo="dias" value="${a.dias ?? ''}"></label>
+          ${subsDe(a).length ? '' : `<label class="ap-prod ${!String(a.producto || '').trim() ? 'pide' : ''}">Producto / evidencia verificable<textarea data-campo="producto" maxlength="1000" rows="1">${esc(a.producto || '')}</textarea></label>`}
+        </div>
+        ${subsDe(a).length ? `<ul class="ap-subs">${subsDe(a).map((s, k) => `<li><span class="mut2">${i + 1}.${k + 1}</span><span>${esc(s.texto)}</span>
+          <input type="number" min="1" max="99" data-campo="dias" data-sub="${k}" value="${s.dias ?? ''}" aria-label="Días de la subactividad ${i + 1}.${k + 1}" class="${s.dias ? '' : 'pide'}">
+          <input data-campo="producto" data-sub="${k}" value="${esc(s.producto || '')}" maxlength="500" placeholder="Producto / evidencia" aria-label="Producto de la subactividad ${i + 1}.${k + 1}" class="${String(s.producto || '').trim() ? '' : 'pide'}"></li>`).join('')}</ul>` : ''}
+        ${(a.advertencias || []).map((w) => `<small class="ap-adv">▲ ${esc(w)}</small>`).join('')}
+        ${!ok && a.error && !/Indique/.test(a.error) ? `<small class="ap-err">✖ ${esc(a.error)}</small>` : ''}
+      </div></li>`;
+  }
+
+  function repintarFila(li, a) {
+    const ok = estaLista(a);
+    li.classList.toggle('lista', ok); li.classList.toggle('falta', !ok);
+    const est = li.querySelector('.ap-estado'); est.className = `badge ap-estado ${ok ? 'b-verde' : 'b-ambar'}`; est.textContent = ok ? 'Lista' : 'Falta completar';
+    const dl = li.querySelector('.ap-dias'); dl.classList.toggle('pide', !a.dias); dl.classList.toggle('estimada', !!a.estimada);
+    const pl = li.querySelector('.ap-prod'); if (pl) pl.classList.toggle('pide', !String(a.producto || '').trim());
+    li.querySelectorAll('.ap-subs input').forEach((x) => { const s = subsDe(a)[Number(x.dataset.sub)]; x.classList.toggle('pide', x.dataset.campo === 'dias' ? !s.dias : !String(s.producto || '').trim()); });
+    const sel = li.querySelector('[name=sel]');
+    if (ok && !sel.dataset.tocado && !a.provisional) sel.checked = true;
+    if (!ok) sel.checked = false;
+    contar();
+  }
+
+  function contar() {
+    const items = [...cuerpo.querySelectorAll('.ap-acts > li[data-i]')];
+    const elegidas = items.filter((li) => li.querySelector('[name=sel]').checked && estaLista(lista()[Number(li.dataset.i)]));
+    const total = elegidas.reduce((t, li) => t + Number(lista()[Number(li.dataset.i)].dias || 0), 0);
+    const listas = items.filter((li) => estaLista(lista()[Number(li.dataset.i)])).length;
+    const libre = analisis.resumen.dias_periodo === null ? null : analisis.resumen.dias_periodo - (analisis.resumen.dias_existentes || 0); // lo que queda libre del periodo
+    const pasa = libre && total > libre;
+    const c = cuerpo.querySelector('#ap-cuenta');
+    if (c) { c.textContent = `${listas} de ${items.length} listas · ${elegidas.length} elegidas · ${total} de ${libre ?? '—'} días hábiles${pasa ? ` · excede el periodo en ${total - libre}: ajuste los días` : ''}`; c.style.color = pasa ? 'var(--rojo)' : ''; }
+    const todas = listas === items.length;
+    botones([
+      { texto: 'Agregar otros documentos', accion: pasoDocumentos },
+      ...(todas ? [] : [{ texto: 'Formular a mano', accion: () => { cerrar(); manual(); } }]),
+      { texto: todas && elegidas.length === items.length ? 'Generar el plan' : `Incorporar ${elegidas.length} actividad${elegidas.length === 1 ? '' : 'es'}`, clase: 'prim', off: !elegidas.length || pasa, accion: () => generar(elegidas.map((li) => lista()[Number(li.dataset.i)])) },
+    ]);
+  }
+
+  // ---- Paso 4: generar
+  async function generar(elegidas) {
+    ocupado = true;
+    botones([]);
+    const previo = cuerpo.innerHTML;
+    cuerpo.insertAdjacentHTML('beforeend', burbuja(`<span class="escribiendo">Generando ${elegidas.length} actividad${elegidas.length === 1 ? '' : 'es'} en su plan…</span>`));
+    cuerpo.scrollTop = cuerpo.scrollHeight;
+    try {
+      const x = await api('POST', `/formulacion/${consultorId}/asistente/generar`, {
+        sesion_id: sesion,
+        actividades: elegidas.map((a) => ({ descripcion: a.descripcion, producto: a.producto, dias: a.dias, entregable_servicio_id: a.entregable_servicio_id, hito_numero: a.hito_numero, subactividades: subsDe(a).map((s) => ({ texto: s.texto, dias: s.dias, producto: s.producto })) })),
+      });
+      ocupado = false;
+      await terminado();
+      const pendientes = lista().length - x.creadas.length;
+      cuerpo.innerHTML = burbuja(`<p>Listo: agregué <b>${x.creadas.length} actividad${x.creadas.length === 1 ? '' : 'es'}</b> a su plan de trabajo; las fechas ya están calculadas.</p>
+        ${x.fallidas.length ? `<p>No pude agregar estas:</p><ul>${x.fallidas.map((f) => `<li><b>${esc(f.descripcion)}</b>: ${esc(f.motivo)}</li>`).join('')}</ul>` : ''}
+        ${pendientes > 0 ? `<p>Quedan ${pendientes} actividad${pendientes === 1 ? '' : 'es'} por registrar: hágalo con <b>Agregar actividad</b>.</p>` : ''}
+        <p>Revise el plan en pantalla y, cuando esté conforme, envíelo para revisión y aprobación.</p>`);
+      botones([...(pendientes > 0 ? [{ texto: 'Agregar actividad', accion: () => { cerrar(); manual(); } }] : []), { texto: 'Ver el plan', clase: 'prim', accion: cerrar }]);
+    } catch (err) {
+      ocupado = false; fallo(err); cuerpo.innerHTML = previo; pasoResultado();
+    }
+  }
+
+  pasoDocumentos();
+}

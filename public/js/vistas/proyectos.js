@@ -43,7 +43,7 @@ export function pintarSelectorProyecto() {
 export function caracteristicas(p) {
   return [
     `Modalidad: ${NOMBRE_MODALIDAD[p.modalidad] || p.modalidad || '—'}`, p.es_atipico ? 'Caso atípico' : null,
-    p.con_adendas ? 'Adendas' : null, p.con_linea_base ? 'Línea base' : null,
+    p.con_adendas ? 'Adendas' : null, p.con_linea_base ? (p.modalidad === 'ORDEN_SERVICIO' ? 'Continuidad (línea base)' : 'Línea base') : null,
     p.con_orden_servicio ? 'TDR, OS y notificación' : null, p.con_profesionales ? null : 'Sin profesionales contratados',
   ].filter(Boolean);
 }
@@ -83,6 +83,7 @@ function formProyecto(p, areas, mods, previo) {
       ${bloqueada ? `<input class="en-bloque" value="${esc(mod.nombre)}" readonly disabled title="Con profesionales registrados la modalidad ya no cambia"><input type="hidden" name="modalidad" value="${esc(v.modalidad)}">`
         : `<div class="campo"><select name="modalidad" aria-label="Modalidad">${opciones(mods.map((m) => [m.codigo, m.nombre]), v.modalidad)}</select></div>`}
       <p class="desc-mod" id="desc-mod">${esc(mod.descripcion)}</p>
+      <label class="opcion-continuidad" id="campo-continuidad" ${v.modalidad === 'ORDEN_SERVICIO' ? '' : 'hidden'}><input type="checkbox" name="es_continuidad" ${p && p.con_linea_base ? 'checked' : ''}><span><b>Es continuidad de un proyecto anterior</b><br><span class="mut2">Solo entonces se usa la <b>línea base</b>: los entregables del proyecto anterior sirven de referencia para clasificar las actividades (alineada, reasignada, nueva) y controlar los cambios.</span></span></label>
       <div class="campo" id="campo-atipico" ${mod.atipico ? '' : 'hidden'}><label>Motivo del caso atípico (obligatorio)</label><textarea name="motivo_atipico" maxlength="500" placeholder="Por qué este proyecto no sigue el proceso estándar de Orden de Servicio">${esc(v.motivo_atipico || '')}</textarea></div></div></section>
     <section class="reg-paso"><span class="reg-num">3</span><div class="reg-cont"><h3>Datos del proyecto</h3><div class="form">
       <div class="campo ancho"><label for="f-nombre">Nombre del proyecto</label><input id="f-nombre" name="nombre" value="${esc(v.nombre || '')}" maxlength="300" required placeholder="Denominación del servicio, como figura en el TDR"></div>
@@ -119,6 +120,7 @@ function enlazarFormulario(velo, { p, mods, archivos, subidos }) {
     const m = mods.find((x) => x.codigo === sel.value);
     velo.querySelector('#desc-mod').textContent = m ? m.descripcion : '';
     velo.querySelector('#campo-atipico').hidden = !(m && m.atipico);
+    velo.querySelector('#campo-continuidad').hidden = !(m && m.codigo === 'ORDEN_SERVICIO');
     pintarOblig();
   });
   pintarOblig();

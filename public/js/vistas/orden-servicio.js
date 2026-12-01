@@ -458,8 +458,9 @@ async function presentarEntregable(e) {
   if (r.valor !== 'ok') return false;
   try {
     const documento = st.token || await subirDocumento(st.archivo, 'El documento', true);
-    await api('POST', `/entregables/${e.entregable_servicio_id}/presentar`, { fecha: r.datos.fecha, observacion: r.datos.observacion, documento, revision: e.revision });
-    aviso(`Entregable ${e.numero} ${subsana ? 'subsanado' : 'presentado'}`, 'exito');
+    const pr = await api('POST', `/entregables/${e.entregable_servicio_id}/presentar`, { fecha: r.datos.fecha, observacion: r.datos.observacion, documento, revision: e.revision });
+    const nAct = ((pr && pr.actividades_concluidas) || []).length;
+    aviso(`Entregable ${e.numero} ${subsana ? 'subsanado' : 'presentado'}${nAct ? ` · ${nAct} actividad${nAct === 1 ? '' : 'es'} de su hito quedaron concluidas` : ''}`, 'exito');
     return true;
   } catch (ex) { fallo(ex); return false; }
 }

@@ -120,6 +120,7 @@ function envolverRepositorio(repo, { proyectoDeConsultor, datos = null }) {
       && Object.keys(cambios).every((k) => ['estado', 'fecha_cierre', 'lecciones_aprendidas'].includes(k));
     if (cierre) { if (!a.proyectos.includes(Number(id))) throw denegar(); return; }
     if (entidad === 'proyecto_miembro' || entidad === 'proyecto') throw denegar('Solo el Administrador modifica proyectos y define sus equipos');
+    if (entidad === 'alerta_vista') return; // preferencia personal (alertas quitadas de la propia lista): no modifica el proyecto
     if (!ENTIDADES[entidad]) throw denegar('Entidad sin alcance definido');
     const proyectos = new Set();
     if (id !== null) {

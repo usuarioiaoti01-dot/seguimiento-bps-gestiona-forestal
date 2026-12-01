@@ -41,7 +41,7 @@ async function verDocumento(doc) {
   const url = `/api/actualizar-archivo/${doc.id}/archivo`;
   let cuerpo;
   if (doc.formato === 'pdf') {
-    cuerpo = `<iframe src="${url}#navpanes=0&zoom=100" title="${esc(doc.archivo)}" style="width:100%;height:72vh;border:1px solid var(--borde);border-radius:8px;background:var(--superficie-2)"></iframe>`;
+    cuerpo = `<iframe src="${url}#navpanes=0&view=Fit" title="${esc(doc.archivo)}" style="width:100%;height:72vh;border:1px solid var(--borde);border-radius:8px;background:var(--superficie-2)"></iframe>`;
   } else {
     try {
       const c = await api('GET', `/actualizar-archivo/${doc.id}/contenido`);

@@ -1,0 +1,204 @@
+'use strict';
+/**
+ * Asistente de formulación del plan de trabajo (funciones puras).
+ *
+ * Reúne lo que se leyó de los documentos (un plan ya elaborado en Excel/CSV, o lo que el asistente de IA encontró en
+ * PDF/Word: un plan, o las actividades y los entregables del TDR) y arma la propuesta del plan:
+ *   - `componerPlan({ fuentes, entregables, periodo })` elige la mejor base (un plan elaborado antes que actividades
+ *     derivadas del TDR), vincula cada actividad con su entregable y, si faltan los días de una actividad que aporta a
+ *     un entregable, los estima con la ventana del entregable (días hábiles entre el plazo del anterior y el suyo).
+ *   - `dictaminar(actividades)`: COMPLETO (todo listo para generar el plan), PARCIAL (sirve una parte: se muestra y se
+ *     pide lo faltante) o INSUFICIENTE (no hay con qué: se formula a mano con las opciones de la vista).
+ * Los días son hábiles (1 a 99); las fechas las calcula la formulación, no el documento.
+ */
+const { aDia, crearCalendario } = require('../motor/calendario');
+const { claveHito, tituloHito } = require('../hitos');
+
+const DIA = 86400000;
+const sumarDias = (iso, n) => new Date(Date.parse(`${String(iso).slice(0, 10)}T00:00:00Z`) + n * DIA).toISOString().slice(0, 10);
+
+/**
+ * Días hábiles de cada entregable: desde el día siguiente al plazo del entregable anterior hasta el suyo (plazos en días
+ * calendario contados desde el inicio del periodo), sin contar feriados. Map numero → { dias, desde, hasta }.
+ */
+function ventanasEntregables(entregables, inicio, feriados = []) {
+  const m = new Map();
+  if (!inicio) return m;
+  const cal = crearCalendario({ tipo: 'HABILES', feriados });
+  let previo = 0;
+  for (const e of [...(entregables || [])].filter((x) => Number(x.plazo_dias) > 0).sort((a, b) => a.plazo_dias - b.plazo_dias)) {
+    const desde = sumarDias(inicio, previo);
+    const hasta = sumarDias(inicio, Number(e.plazo_dias) - 1);
+    const dias = cal.duracion(aDia(desde), aDia(hasta));
+    if (dias) m.set(Number(e.numero), { dias, desde, hasta });
+    previo = Number(e.plazo_dias);
+  }
+  return m;
+}
+
+const valida = (a) => !!a && a.valida;
+const puntaje = (f) => (f.plan.actividades || []).reduce((t, a) => t + 1 + (a.dias ? 1 : 0) + (a.producto || (a.subactividades || []).length ? 1 : 0), 0);
+
+/**
+ * Asigna el hito a las actividades que no lo tienen según sus días: cada una va al primer entregable cuya ventana
+ * acumulada (días hábiles desde el inicio) alcanza el día en que termina. Las marca para revisión.
+ */
+function asignarHitosPorDias(actividades, entregables = [], periodo = null, feriados = []) {
+  const ventanas = periodo ? ventanasEntregables(entregables, periodo.inicio, feriados) : new Map();
+  if (!ventanas.size) return actividades;
+  const cortes = []; let acum = 0;
+  for (const [numero, v] of [...ventanas].sort((a, b) => a[0] - b[0])) { acum += v.dias; cortes.push({ numero, hasta: acum }); }
+  const porNumero = new Map((entregables || []).map((e) => [Number(e.numero), e]));
+  let usados = 0;
+  for (const a of actividades) {
+    usados += Number(a.dias) || 0;
+    const termina = usados;
+    if (a.hito_numero !== null && a.hito_numero !== undefined) continue;
+    if (!a.dias) continue;
+    // va al primer entregable cuyo plazo acumulado alcanza el día en que termina (el que debe cumplir)
+    const c = cortes.find((x) => x.hasta >= termina) || cortes[cortes.length - 1];
+    const ent = porNumero.get(c.numero);
+    a.hito_numero = c.numero; a.entregable_numero = c.numero; a.entregable_servicio_id = ent ? ent.entregable_servicio_id : null;
+    (a.advertencias = a.advertencias || []).push(`Hito asignado por sus días (${tituloHito(c.numero)}): revíselo`);
+  }
+  return actividades;
+}
+
+const ES_PLAN = /\b(plan de trabajo|cronograma de (trabajo|actividades))\b/i;
+
+/**
+ * @param {Array<{ archivo: string, tipo: 'PLAN'|'DERIVADO', plan: { actividades, area_usuaria?, supuestos? } }>} fuentes
+ *   una por documento (o por grupo de documentos leídos juntos por la IA); `tipo` PLAN = plan ya elaborado.
+ * @param {Array<{ entregable_servicio_id, numero, nombre, plazo_dias }>} entregables de la Orden de Servicio vigente
+ * @param {{ inicio: string, dias_habiles: number }} periodo
+ * @param {{ exigido: boolean, plazo_dias: number|null }|null} planTrabajo  si el TDR exige presentar un plan de trabajo:
+ *   HITO 0 con la elaboración del plan (los días que el TDR da para presentarlo). Sin el plan presentado, lo derivado
+ *   del TDR queda como provisional: el plan presentado es el que se usa para formular los hitos siguientes.
+ * @returns {{ base: string|null, archivos: string[], actividades: Array, area_usuaria, supuestos, hito0 }}
+ */
+function componerPlan({ fuentes, entregables = [], periodo = null, feriados = [], planTrabajo = null }) {
+  const conActs = (fuentes || []).filter((f) => f && f.plan && (f.plan.actividades || []).length);
+  // un plan ya elaborado manda; si no lo hay, las actividades que la IA derivó del TDR
+  const planes = conActs.filter((f) => f.tipo === 'PLAN').sort((a, b) => puntaje(b) - puntaje(a));
+  const elegida = planes[0] || conActs.filter((f) => f.tipo !== 'PLAN').sort((a, b) => puntaje(b) - puntaje(a))[0] || null;
+  const exigido = !!(planTrabajo && planTrabajo.exigido);
+  if (!elegida && !exigido) return { base: null, archivos: [], actividades: [], area_usuaria: null, supuestos: null, hito0: null };
+  const porNumero = new Map((entregables || []).map((e) => [Number(e.numero), e]));
+  const actividades = (elegida ? elegida.plan.actividades : []).map((a) => {
+    const n = a.entregable_numero === null || a.entregable_numero === undefined || a.entregable_numero === '' ? NaN : Number(a.entregable_numero);
+    const ent = Number.isInteger(n) && porNumero.get(n);
+    const hito = n === 0 ? 0 : ent ? ent.numero : null;
+    return {
+      descripcion: a.descripcion, producto: a.producto || '', dias: a.dias ?? null,
+      subactividades: (a.subactividades || []).map((s) => ({ texto: s.texto, dias: s.dias ?? null, producto: s.producto || '' })),
+      hito_numero: hito, entregable_numero: ent ? ent.numero : null, entregable_servicio_id: ent ? ent.entregable_servicio_id : null,
+      origen: elegida.tipo === 'PLAN' ? 'DOCUMENTO' : 'DERIVADA', estimada: false, provisional: false,
+      advertencias: [...(a.advertencias || [])].filter((w) => !/no indica los días/.test(w)),
+    };
+  });
+  // HITO 0 - PLAN DE TRABAJO: lo exige el TDR → la elaboración del plan, con los días que da para presentarlo
+  let hito0 = null;
+  if (exigido) {
+    const plazo = Number(planTrabajo.plazo_dias) > 0 ? Number(planTrabajo.plazo_dias) : null;
+    const cal = crearCalendario({ tipo: 'HABILES', feriados });
+    const diasPlan = plazo && periodo && periodo.inicio ? Math.max(1, Math.min(99, cal.duracion(aDia(periodo.inicio), aDia(sumarDias(periodo.inicio, plazo - 1))))) : null;
+    let act = actividades.find((a) => a.hito_numero === 0)
+      || (elegida && elegida.tipo === 'PLAN' ? actividades.slice(0, 2).find((a) => ES_PLAN.test(a.descripcion) && /elabora|formula|presenta/i.test(a.descripcion)) : null);
+    if (!act) {
+      act = { descripcion: 'Elaboración y presentación del plan de trabajo', producto: 'Plan de trabajo presentado', dias: diasPlan, subactividades: [], entregable_numero: null, entregable_servicio_id: null, origen: 'TDR', estimada: false, provisional: false, advertencias: [] };
+      actividades.unshift(act);
+    }
+    act.hito_numero = 0; act.entregable_numero = null; act.entregable_servicio_id = null;
+    if (!act.dias && diasPlan) act.dias = diasPlan;
+    act.advertencias.push(plazo ? `El TDR exige presentar el plan de trabajo en ${plazo} días calendario` : 'El TDR exige presentar el plan de trabajo; indique los días que da para hacerlo');
+    hito0 = { plazo_dias: plazo, dias: act.dias || null, presentado: !!(elegida && elegida.tipo === 'PLAN') };
+    // sin el plan presentado, lo derivado del TDR es provisional: los hitos siguientes se formulan con ese plan
+    if (!hito0.presentado) for (const a of actividades) if (a !== act) { a.provisional = true; a.advertencias.push('Provisional: los hitos siguientes se formulan con el plan de trabajo que presente el profesional'); }
+  }
+  // días que faltan: se reparten los de la ventana del entregable entre sus actividades sin días
+  // (en la primera ventana se descuentan los del HITO 0, que también corren desde el inicio)
+  const ventanas = periodo ? ventanasEntregables(entregables, periodo.inicio, feriados) : new Map();
+  const primera = [...ventanas.keys()].sort((a, b) => a - b)[0];
+  const diasCero = actividades.filter((a) => a.hito_numero === 0).reduce((t, a) => t + (Number(a.dias) || 0), 0);
+  for (const [numero, v] of ventanas) {
+    const del = actividades.filter((a) => a.hito_numero === numero);
+    const sin = del.filter((a) => !a.dias && !(a.subactividades || []).length);
+    if (!sin.length) continue;
+    const libres = v.dias - del.reduce((t, a) => t + (a.dias || 0), 0) - (numero === primera ? diasCero : 0);
+    if (libres < sin.length) continue;
+    const cuota = Math.floor(libres / sin.length);
+    sin.forEach((a, i) => {
+      a.dias = Math.min(99, cuota + (i < libres - cuota * sin.length ? 1 : 0));
+      a.estimada = true;
+      a.advertencias.push(`Días estimados con el plazo del ${tituloHito(numero)} (${v.dias} días hábiles del ${fechaCorta(v.desde)} al ${fechaCorta(v.hasta)}): revíselos`);
+    });
+  }
+  for (const a of actividades) {
+    const suma = (a.subactividades || []).reduce((t, s) => t + (s.dias || 0), 0);
+    if ((a.subactividades || []).length && (!a.dias || a.dias < suma)) a.dias = suma || null;
+  }
+  // actividades sin hito (p. ej. un plan elaborado que no dice a qué entregable aporta cada una): por sus días
+  if ((entregables || []).length) asignarHitosPorDias(actividades, entregables, periodo, feriados);
+  // orden del plan: por hito, conservando el orden del documento dentro de cada uno
+  const ordenadas = actividades.map((a, i) => ({ a, i })).sort((x, y) => claveHito(x.a) - claveHito(y.a) || x.i - y.i).map((x) => x.a);
+  for (const a of ordenadas) {
+    a.faltantes = faltantesDe(a);
+    if ((entregables || []).length && (a.hito_numero === null || a.hito_numero === undefined)) a.faltantes.push('hito');
+  }
+  return {
+    base: elegida ? elegida.tipo : 'TDR', archivos: elegida ? [].concat(elegida.archivo || []) : [],
+    actividades: ordenadas, area_usuaria: elegida ? elegida.plan.area_usuaria || null : null, supuestos: elegida ? elegida.plan.supuestos || null : null, hito0,
+  };
+}
+
+const fechaCorta = (iso) => { const [a, m, d] = String(iso).split('-'); return `${d}/${m}/${a}`; };
+
+/** Datos que le faltan a una actividad para poder registrarla. */
+function faltantesDe(a) {
+  const f = [];
+  if (!String(a.descripcion || '').trim()) f.push('descripcion');
+  if (!a.dias) f.push('dias');
+  if (!(a.subactividades || []).length && !String(a.producto || '').trim()) f.push('producto');
+  for (const s of a.subactividades || []) {
+    if (!s.dias && !f.includes('dias_sub')) f.push('dias_sub');
+    if (!String(s.producto || '').trim() && !f.includes('producto_sub')) f.push('producto_sub');
+  }
+  return f;
+}
+
+/**
+ * COMPLETO: todas las actividades se pueden registrar tal como están. PARCIAL: hay actividades, pero a alguna le faltan
+ * datos o no cabe. INSUFICIENTE: no se identificó ninguna actividad.
+ */
+function dictaminar(actividades) {
+  const lista = actividades || [];
+  if (!lista.length) return 'INSUFICIENTE';
+  // con actividades provisionales (el TDR exige un plan de trabajo que aún no se presentó) el plan no está completo
+  return lista.every(valida) && !lista.some((a) => a.provisional) ? 'COMPLETO' : 'PARCIAL';
+}
+
+const ROTULO_FALTANTE = {
+  descripcion: 'la descripción', dias: 'los días hábiles', producto: 'el producto o evidencia verificable',
+  dias_sub: 'los días de alguna subactividad', producto_sub: 'el producto de alguna subactividad',
+  hito: 'el hito (entregable)',
+};
+
+/** Lo que el asistente pide para completar el plan (sin repetir y en lenguaje llano). */
+function pedidos({ actividades, faltantesIA = [], diasPeriodo = null }) {
+  const out = [];
+  const cuenta = {};
+  for (const a of actividades || []) for (const k of a.faltantes || []) cuenta[k] = (cuenta[k] || 0) + 1;
+  for (const [k, n] of Object.entries(cuenta)) out.push(`Indique ${ROTULO_FALTANTE[k] || k} de ${n} actividad${n === 1 ? '' : 'es'}`);
+  const total = (actividades || []).reduce((t, a) => t + (Number(a.dias) || 0), 0);
+  if (diasPeriodo && total > diasPeriodo) out.push(`Las actividades suman ${total} días hábiles y el periodo tiene ${diasPeriodo}: ajuste los días`);
+  // de lo que pide la IA se omite lo que la aplicación resuelve: las fechas (se calculan con los días) y los días si ya están
+  const sinDias = (actividades || []).some((a) => !a.dias);
+  for (const x of faltantesIA) {
+    const t = String(x || '').trim();
+    if (!t || out.includes(t) || /\bfechas?\b/i.test(t) || (!sinDias && /\bd[ií]as\b/i.test(t))) continue;
+    out.push(t);
+  }
+  return out.slice(0, 12);
+}
+
+module.exports = { componerPlan, dictaminar, pedidos, ventanasEntregables, faltantesDe, asignarHitosPorDias };
