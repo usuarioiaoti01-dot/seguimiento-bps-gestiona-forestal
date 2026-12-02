@@ -99,6 +99,7 @@ async function crearApp() {
       }
       // acciones ejecutadas de sus actividades (el servicio verifica que la actividad sea suya) y sus documentos
       if ((m === 'GET' || m === 'POST') && /^\/actividades\/\d+\/acciones$/.test(p)) return next();
+      if (m === 'PUT' && /^\/actividades\/\d+\/acciones\/\d+$/.test(p)) return next(); // editar una acción que él registró
       if (m === 'POST' && p === '/acciones/temporales') return next();
       if (m === 'GET' && (g = p.match(/^\/documentos\/(\d+)\/(?:archivo|contenido)$/))) {
         const f = almacen.buscar(g[1]);
@@ -330,7 +331,7 @@ async function crearApp() {
     const vistas = new Set((await repo.alertasVistas(req.usuario.correo, det.consultor.consultor_id)).map((x) => x.clave));
     const conClave = det.alertas.map((a) => ({ ...a, clave_alerta: servicio.claveAlerta(a) }));
     // acciones registradas por actividad (para el desplegable de cada actividad en la ficha)
-    const acciones = det.consultor.proyecto_id ? await supervision.accionesDeConsultor(det.consultor.proyecto_id, det.consultor.consultor_id) : {};
+    const acciones = det.consultor.proyecto_id ? await supervision.accionesDeConsultor(det.consultor.proyecto_id, det.consultor.consultor_id, ctxF(req)) : {};
     return { ...det, acciones, alertas: conClave.filter((a) => !vistas.has(a.clave_alerta)), alertas_quitadas: conClave.filter((a) => vistas.has(a.clave_alerta)).length, plan_pdf: det.plan ? planesPdf.info(det.plan.plan_id) : { existe: false } };
   }));
   app.post('/api/consultores/:id/alertas/vistas', seg.requiere('PROFESIONAL'), h((req) => servicio.marcarAlertasVistas(req.params.id, (req.body || {}).claves, ctx(req))));
@@ -621,7 +622,7 @@ async function crearApp() {
     const it = e.consultores.find((x) => x.consultor.consultor_id === k.consultor_id);
     const contrato = { ...k };
     if (!(await verMonto(req, k.consultor_id))) delete contrato.monto;
-    const docs = (x) => almacen.deEntidad('entregable_servicio', x.entregable_servicio_id).map((f) => ({ documento_id: f.documento_id, tipo: f.tipo, nombre: f.nombre_original, subido_en: f.subido_en }));
+    const docs = (x) => almacen.deEntidad('entregable_servicio', x.entregable_servicio_id).map((f) => ({ documento_id: f.documento_id, tipo: f.tipo, nombre: f.nombre_original, tipo_mime: f.tipo_mime || null, subido_en: f.subido_en }));
     return { contrato, entregables: it ? it.entregables.filter((x) => x.contrato_id === k.contrato_id).map((x) => ({ ...x, documentos: docs(x) })) : [], corte: e.corte };
   }));
   app.post('/api/contratos/:id/entregables', seg.requiere('EDITOR'), h((req) => contrataciones.reemplazarEntregables(req.params.id, (req.body || {}).entregables, (req.body || {}).revision, ctx(req))));
@@ -678,10 +679,17 @@ async function crearApp() {
   });
 
   // ------------------------------------------------------------ supervisión diaria y entregables (Etapa 3, db/18)
-  app.get('/api/proyectos/:id/partes', seg.requiere('EDITOR'), h((req) => supervision.listarPartes(req.params.id, { consultor_id: req.query.consultor_id, desde: req.query.desde, hasta: req.query.hasta, limite: req.query.limite })));
+  // Cada parte indica quién lo registró: el profesional con su cuenta («Acciones ejecutadas») o el equipo del proyecto
+  // (supervisión). Solo lectura; con ello la vista distingue la supervisión diaria del registro del profesional.
+  app.get('/api/proyectos/:id/partes', seg.requiere('EDITOR'), h(async (req) => {
+    const partes = await supervision.listarPartes(req.params.id, { consultor_id: req.query.consultor_id, desde: req.query.desde, hasta: req.query.hasta, limite: req.query.limite });
+    const cuentas = new Map((await repo.listarUsuarios()).filter((u) => u.rol === 'PROFESIONAL' && u.consultor_id).map((u) => [String(u.correo).toLowerCase(), Number(u.consultor_id)]));
+    return partes.map((p) => ({ ...p, autor: cuentas.get(String(p.modificado_por || '').toLowerCase()) === Number(p.consultor_id) ? 'PROFESIONAL' : 'EQUIPO' }));
+  }));
   // Acciones ejecutadas por actividad (el profesional o el equipo): un parte diario de esa actividad con su avance y documentos
   app.get('/api/actividades/:id/acciones', seg.requiere('PROFESIONAL'), h((req) => supervision.accionesDeActividad(req.params.id, ctxF(req))));
   app.post('/api/actividades/:id/acciones', seg.requiere('PROFESIONAL'), (req, res, next) => (req.usuario.rol === 'PROFESIONAL' ? next() : seg.requiere('JEFE_PROYECTO')(req, res, next)), h((req) => supervision.registrarAccion(req.params.id, req.body || {}, ctxF(req))));
+  app.put('/api/actividades/:id/acciones/:parte(\\d+)', seg.requiere('PROFESIONAL'), (req, res, next) => (req.usuario.rol === 'PROFESIONAL' ? next() : seg.requiere('JEFE_PROYECTO')(req, res, next)), h((req) => supervision.corregirAccion(req.params.id, req.params.parte, req.body || {}, ctxF(req))));
   app.post('/api/acciones/temporales', seg.requiere('PROFESIONAL'), express.raw({ type: () => true, limit: 15 * 1024 * 1024 }), h((req) => contrataciones.subirTemporal(req.body, nombreDe(req), ctx(req), { evidencia: true })));
   app.post('/api/proyectos/:id/partes', seg.requiere('EDITOR'), h((req) => supervision.registrarParte(req.params.id, req.body || {}, ctx(req))));
   // Lee el documento del entregable (temporal) y propone la fecha de presentación y la observación; no escribe

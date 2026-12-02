@@ -371,6 +371,28 @@ test('tablero general: avance por % de pago, semáforo, próximo entregable y mo
   assert.equal(r.resumen.os_en_ejecucion, 1);
 });
 
+test('tablero general: lo presentado a tiempo no figura como vencido; la conformidad tardía es del equipo', () => {
+  const d = datosOS({ ultimo_parte: '2026-12-01', entregables: [
+    { estado: 'PRESENTADO', fecha_limite: '2026-09-24', fecha_presentacion: '2026-09-23', porcentaje_pago: 25 },
+    { estado: 'PRESENTADO', fecha_limite: '2026-10-24', fecha_presentacion: '2026-10-23', porcentaje_pago: 25 },
+    { estado: 'OBSERVADO', fecha_limite: '2026-11-23', fecha_presentacion: '2026-11-20', fecha_limite_subsanacion: '2026-12-05', porcentaje_pago: 25 },
+    { fecha_limite: '2026-12-23', porcentaje_pago: 25 },
+  ] });
+  const p = construirPortafolio(d, construirEstado(d, { corte: '2026-12-02' })).proyectos[0];
+  assert.equal(p.entregables.vencidos, 0);
+  assert.deepEqual([p.proximo_entregable.numero, p.proximo_entregable.subsanacion, p.proximo_entregable.fecha_limite, p.proximo_entregable.dias], [3, true, '2026-12-05', 3], 'lo que le toca: subsanar el observado');
+  const cp = p.conformidad_pendiente;
+  assert.deepEqual([cp.cantidad, cp.vencidas, cp.numero, cp.fecha_presentacion, cp.vencida], [2, 2, 1, '2026-09-23', true], 'conformidades fuera de plazo: tarea del equipo');
+  assert.ok(cp.dias_en_revision > 60);
+  // sin observados, el próximo es el pendiente por presentar
+  const d2 = datosOS({ ultimo_parte: '2026-12-01', entregables: [
+    { estado: 'PRESENTADO', fecha_limite: '2026-09-24', fecha_presentacion: '2026-09-23', porcentaje_pago: 50 },
+    { fecha_limite: '2026-12-23', porcentaje_pago: 50 },
+  ] });
+  const p2 = construirPortafolio(d2, construirEstado(d2, { corte: '2026-12-02' })).proyectos[0];
+  assert.deepEqual([p2.proximo_entregable.numero, p2.proximo_entregable.subsanacion, p2.proximo_entregable.dias], [2, false, 21]);
+});
+
 test('tablero general: avance promedio, días al próximo entregable y ciclo de la OS', () => {
   const d = datosOS({ ultimo_parte: '2026-12-01', entregables: [
     { estado: 'CONFORME', fecha_limite: '2026-12-01', porcentaje_pago: 40 },
@@ -379,15 +401,16 @@ test('tablero general: avance promedio, días al próximo entregable y ciclo de 
   ] });
   const r = construirPortafolio(d, construirEstado(d, { corte: '2026-12-02' }));
   const p = r.proyectos[0];
-  assert.equal(p.proximo_entregable.numero, 2, 'el presentado sigue pendiente de conformidad');
-  assert.equal(p.proximo_entregable.dias, 8, 'del 02/12 al 10/12');
+  assert.equal(p.proximo_entregable.numero, 3, 'el presentado ya no le toca al profesional: el próximo es el siguiente por presentar');
+  assert.equal(p.proximo_entregable.dias, 29, 'del 02/12 al 31/12');
+  assert.deepEqual([p.conformidad_pendiente.cantidad, p.conformidad_pendiente.numero, p.conformidad_pendiente.vencida], [1, 2, false], 'el presentado espera la conformidad del equipo');
   assert.deepEqual([p.entregables.conformes, p.entregables.en_revision, p.entregables.observados], [1, 1, 0]);
   const s = r.resumen;
   assert.equal(s.avance_promedio, p.avance, 'un solo proyecto con avance');
   assert.deepEqual([s.entregables_conformes, s.entregables_en_revision, s.entregables_pendientes, s.os_culminadas], [1, 1, 2, 0]);
   assert.equal(s.semaforo.GRIS, 0);
-  // vencido: días negativos
-  const v = construirPortafolio(d, construirEstado(d, { corte: '2026-12-12' })).proyectos[0];
+  // vencido sin presentar: días negativos
+  const v = construirPortafolio(d, construirEstado(d, { corte: '2027-01-02' })).proyectos[0];
   assert.equal(v.proximo_entregable.dias, -2);
   // sin proyectos con avance calculado: promedio nulo
   assert.equal(construirPortafolio({ ...d, proyectos: [], consultores: [] }, construirEstado(d, { corte: '2026-12-02' })).resumen.avance_promedio, null);

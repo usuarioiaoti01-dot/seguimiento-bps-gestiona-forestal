@@ -26,7 +26,11 @@ function plazo(dias) {
   if (dias === 1) return 'vence mañana';
   return `vence en ${dias} d`;
 }
-const chipPlazo = (pe) => { if (!pe || pe.dias === null || pe.dias === undefined) return ''; const s = pe.dias < 0 ? 'ROJO' : pe.semaforo === 'AMBAR' ? 'AMBAR' : pe.semaforo === 'ROJO' ? 'ROJO' : 'VERDE'; return insignia(s, plazo(pe.dias)); };
+const chipPlazo = (pe) => { if (!pe || pe.dias === null || pe.dias === undefined) return ''; const s = pe.dias < 0 ? 'ROJO' : pe.semaforo === 'AMBAR' ? 'AMBAR' : pe.semaforo === 'ROJO' ? 'ROJO' : 'VERDE'; return insignia(s, `${pe.subsanacion ? 'subsanación: ' : ''}${plazo(pe.dias)}`); };
+/** Entregables ya presentados que esperan la conformidad del equipo (no es un atraso del profesional). */
+const textoConformidad = (cp) => `${cp.cantidad} entregable${cp.cantidad === 1 ? '' : 's'} por dar conformidad`;
+const chipConformidad = (cp) => (cp.vencidas ? insignia('ROJO', `${cp.vencidas} fuera del plazo de revisión`) : insignia('AZUL', 'En revisión del equipo'));
+const detalleConformidad = (cp) => `El más antiguo: ${cp.numero}. ${cp.nombre}, presentado el ${ff(cp.fecha_presentacion)}${cp.dias_en_revision !== null && cp.dias_en_revision !== undefined ? ` (hace ${cp.dias_en_revision} d)` : ''}`;
 const chipEstado = (e) => { const [g, c, t] = ESTADO_CHIP[e] || ['–', '', e]; return `<span class="ins ins-neutro"><span class="${c}" aria-hidden="true">${g}</span>${esc(t)}</span>`; };
 
 // ---------------------------------------------------------------- filtros (en la URL y recordados en el navegador)
@@ -203,7 +207,7 @@ function accionPrincipal(p) {
   return ['#/plazos', 'Entregables'];
 }
 function tarjeta(p) {
-  const pe = p.proximo_entregable; const av = p.avance; const R = 22; const C = 2 * Math.PI * R;
+  const pe = p.proximo_entregable; const cp = p.conformidad_pendiente; const av = p.avance; const R = 22; const C = 2 * Math.PI * R;
   const conMonto = 'monto_comprometido' in p && p.monto_comprometido;
   const [rutaP, textoP] = accionPrincipal(p);
   const sinEnt = p.modalidad === 'CONTRATO_ADENDAS' ? 'Seguimiento por plan de trabajo y adendas'
@@ -215,8 +219,9 @@ function tarjeta(p) {
     ${insignia(p.semaforo)}
     <div class="pc-cuerpo">
       <svg class="anillo" viewBox="0 0 56 56" role="img" aria-label="Avance ${av === null || av === undefined ? 'sin dato' : pct(av)}"><circle cx="28" cy="28" r="${R}" class="anillo-pista"/>${av === null || av === undefined ? '' : `<circle cx="28" cy="28" r="${R}" class="anillo-valor" transform="rotate(-90 28 28)" style="stroke-dasharray:${C.toFixed(1)};stroke-dashoffset:${C.toFixed(1)}" data-offset="${(C * (1 - Math.min(100, av) / 100)).toFixed(1)}"/>`}<text x="28" y="32" class="anillo-num ${av === null || av === undefined ? 'sin' : ''}">${av === null || av === undefined ? '—' : pct(av)}</text></svg>
-      <div class="pc-prox">${pe ? `<div class="ov">Próximo entregable</div><b>${pe.numero}. ${esc(pe.nombre)}</b><small>${ff(pe.fecha_limite)}${pe.profesional ? ` · ${esc(pe.profesional)}` : ''}</small>${chipPlazo(pe)}`
-        : `<div class="ov">${p.modalidad === 'CONTRATO_ADENDAS' ? 'Seguimiento' : 'Entregables'}</div><small>${esc(sinEnt)}</small>${p.vencen_15_dias ? insignia('AMBAR', `${p.vencen_15_dias} vigencia(s) por vencer`) : ''}`}</div>
+      <div class="pc-prox">${pe ? `<div class="ov">${pe.subsanacion ? 'Entregable por subsanar' : 'Próximo entregable'}</div><b>${pe.numero}. ${esc(pe.nombre)}</b><small>${ff(pe.fecha_limite)}${pe.profesional ? ` · ${esc(pe.profesional)}` : ''}</small>${chipPlazo(pe)}`
+        : cp ? '' : `<div class="ov">${p.modalidad === 'CONTRATO_ADENDAS' ? 'Seguimiento' : 'Entregables'}</div><small>${esc(sinEnt)}</small>${p.vencen_15_dias ? insignia('AMBAR', `${p.vencen_15_dias} vigencia(s) por vencer`) : ''}`}
+        ${cp ? `<div class="pc-conf${pe ? ' con-prox' : ''}"><div class="ov">Conformidad del equipo</div><b>${esc(textoConformidad(cp))}</b><small>${esc(detalleConformidad(cp))}</small>${chipConformidad(cp)}</div>` : ''}</div>
     </div>
     <div class="pc-datos">
       <div><span>Responsable</span><b class="${p.responsable ? '' : 'sin-resp'}">${esc(p.responsable || 'Sin asignar')}</b></div>
@@ -236,7 +241,7 @@ function tabla(filas) {
       <td>${p.responsable ? esc(p.responsable) : '<span class="warn">Sin asignar</span>'}</td>
       <td>${chipEstado(p.estado)}</td>
       <td style="min-width:120px">${barra(p.avance)}</td>
-      <td class="desc">${pe ? `${pe.numero}. ${esc(pe.nombre)}<small>${ff(pe.fecha_limite)} · ${esc(plazo(pe.dias))}</small>` : '<span class="mut2">—</span>'}</td>
+      <td class="desc">${pe ? `${pe.numero}. ${esc(pe.nombre)}<small>${ff(pe.fecha_limite)} · ${pe.subsanacion ? 'subsanación: ' : ''}${esc(plazo(pe.dias))}</small>` : '<span class="mut2">—</span>'}${p.conformidad_pendiente ? `<small>${esc(textoConformidad(p.conformidad_pendiente))}${p.conformidad_pendiente.vencidas ? ` · <span class="bad">${p.conformidad_pendiente.vencidas} fuera del plazo de revisión</span>` : ''}</small>` : ''}</td>
       <td>${p.dias_sin_parte === null || p.dias_sin_parte === undefined ? `<span class="mut2">${p.ultimo_parte ? ff(p.ultimo_parte) : '—'}</span>` : p.sin_parte ? insignia('AMBAR', `${p.dias_sin_parte} d háb. sin parte`) : `${p.ultimo_parte ? ff(p.ultimo_parte) : '—'}`}</td>
       <td class="d num">${p.os_total ? `${p.os_en_ejecucion}/${p.os_total}` : '—'}</td>
       <td class="d num">${p.alertas.total ? `<b class="${p.alertas.altas ? 'bad' : ''}">${p.alertas.altas}</b> de ${p.alertas.total}` : '0'}</td></tr>`; }).join('')}

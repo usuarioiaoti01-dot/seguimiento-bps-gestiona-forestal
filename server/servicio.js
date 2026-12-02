@@ -9,7 +9,7 @@ const { recalcularPlan } = require('./motor/recalculo');
 const { construirEstado, coberturaLineaBase, parametro } = require('./motor/estado');
 const { ENTIDADES, filtrarColumnas } = require('./datos/entidades');
 const { MODALIDADES, ESTADOS_PROYECTO, ESTADOS_ABIERTOS, modalidadDe, configDe } = require('./modalidades');
-const { cierresPorEntregable, PRESENTADOS } = require('./hitos');
+const { cierresPorEntregable, cierreConformidad, PRESENTADOS } = require('./hitos');
 
 // Columnas de la Orden de Servicio (db/17) que no se editan por la vía genérica (PATCH /api/contratos/:id)
 const COLUMNAS_CONTRATACION = ['fecha_notificacion', 'medio_notificacion', 'plazo_dias', 'fecha_fin', 'monto', 'estado_contratacion', 'contrato_anterior_id', 'fecha_culminacion', 'fecha_registro'];
@@ -147,6 +147,7 @@ function crearServicio(repo) {
     if (!previa) throw error(404, 'Actividad no encontrada');
     // concluida por regularización (su entregable ya estaba presentado al aprobarse el plan): el profesional no la cambia
     if (previa.cierre_entregable === 'REGULARIZACION' && ctx.rol === 'PROFESIONAL') throw error(403, 'Esta actividad quedó concluida porque su entregable ya estaba presentado (regularización): no se puede modificar');
+    exigirSinConformidad(d, previa);
     const hoy = hoyLima();
     const entrada = filtrarColumnas('actividad', cambiosEntrada);
     delete entrada.cierre_entregable; // la marca la pone solo el sistema
@@ -193,6 +194,7 @@ function crearServicio(repo) {
     const d = await datos(true);
     const a = d.actividades.find((x) => x.actividad_id === Number(id));
     if (!a) throw error(404, 'Actividad no encontrada');
+    exigirSinConformidad(d, a);
     const r = await repo.actualizar('actividad', id, { estado: 'ANULADA' }, { usuario: ctx.usuario, motivo: ctx.motivo, origen: ctx.origen, consultor_id: consultorDe(d, { actividad_id: id }), accion: 'ANULAR' });
     await recalcularYGuardar(ctx.usuario, `Anulación de actividad ${a.numero}`);
     return r;
@@ -655,6 +657,22 @@ function crearServicio(repo) {
   }
 
   // ---------------------------------------------------------------- cierre de actividades por entregable
+  /**
+   * Conformidad del entregable al que aporta la actividad (su hito), entre los entregables de la contratación de su
+   * plan. Con conformidad, la actividad queda concluida y cerrada para todos: `{ numero, fecha, ref }` o null.
+   */
+  function conformidadDeActividad(d, a) {
+    const plan = a && d.planes.find((p) => p.plan_id === a.plan_id);
+    if (!plan) return null;
+    const ad = plan.adenda_id ? d.adendas.find((x) => x.adenda_id === plan.adenda_id) : null;
+    const ks = new Set(d.contratos.filter((k) => k.consultor_id === plan.consultor_id).map((k) => k.contrato_id));
+    return cierreConformidad(a, (d.entregables_servicio || []).filter((e) => ks.has(e.contrato_id)), ad ? ad.contrato_id : null);
+  }
+  const textoConformidad = (c) => `El Entregable ${c.numero} tiene conformidad${c.fecha ? ` desde el ${c.fecha.split('-').reverse().join('/')}` : ''}: sus actividades quedaron concluidas y ya no se modifican`;
+  function exigirSinConformidad(d, a) {
+    const c = conformidadDeActividad(d, a);
+    if (c) throw error(403, textoConformidad(c));
+  }
   /** Plan aprobado vigente del profesional (el seguimiento solo corre sobre planes aprobados). */
   const planAprobadoDe = (d, consultor_id) => d.planes.filter((p) => p.consultor_id === Number(consultor_id) && p.activo !== 0 && p.estado === 'APROBADO').sort((a, b) => b.plan_id - a.plan_id)[0] || null;
   const motivoCierre = (e, tipo, fecha) => `Concluida por la presentación del Entregable ${e.numero} el ${String(fecha).slice(0, 10).split('-').reverse().join('/')}${tipo === 'REGULARIZACION' ? ' (regularización: el entregable ya estaba presentado al aprobarse el plan)' : ''}`;
@@ -667,6 +685,17 @@ function crearServicio(repo) {
     const plan = planAprobadoDe(d, consultor_id);
     return cierresPorEntregable({ actividades: d.actividades, plan, entregable, tipo: 'PRESENTACION', fecha })
       .map((o) => ({ ...o, motivo: motivoCierre(entregable, 'PRESENTACION', fecha), consultor_id: Number(consultor_id) }));
+  }
+
+  /**
+   * Operaciones (sin escribir) para concluir, al dar la conformidad de un entregable, las actividades de su hito que aún
+   * no estaban concluidas (p. ej., reabiertas tras la presentación): terminan en la fecha de la conformidad.
+   */
+  function cierresPorConformidad(d, consultor_id, entregable, fecha) {
+    const plan = planAprobadoDe(d, consultor_id);
+    const f = String(fecha).slice(0, 10).split('-').reverse().join('/');
+    return cierresPorEntregable({ actividades: d.actividades, plan, entregable, tipo: 'PRESENTACION', fecha })
+      .map((o) => ({ ...o, motivo: `Concluida por la conformidad del Entregable ${entregable.numero} el ${f}`, consultor_id: Number(consultor_id) }));
   }
 
   /**
@@ -736,7 +765,7 @@ function crearServicio(repo) {
       plan: it.plan, pronostico: it.pronostico && { ...it.pronostico, actividades: undefined },
       vigencia: it.vigencia,
       cobertura: it.cobertura,
-      actividades: [...it.actividades].sort((a, b) => a.orden - b.orden).map((a) => ({ ...a, subactividades: subsConFechas(a, cal), pronostico: it.pronostico ? it.pronostico.actividades[a.actividad_id] || null : null, predecesoras: deps.filter((x) => x.actividad_id === a.actividad_id).map((x) => ({ predecesora_id: x.predecesora_id, desfase_dias: x.desfase_dias })) })),
+      actividades: [...it.actividades].sort((a, b) => a.orden - b.orden).map((a) => ({ ...a, cierre_conformidad: conformidadDeActividad(d, a), subactividades: subsConFechas(a, cal), pronostico: it.pronostico ? it.pronostico.actividades[a.actividad_id] || null : null, predecesoras: deps.filter((x) => x.actividad_id === a.actividad_id).map((x) => ({ predecesora_id: x.predecesora_id, desfase_dias: x.desfase_dias })) })),
       linea_base: it.linea_base.map((lb) => ({ ...lb, cobertura: coberturaLineaBase(lb, d), actividades: d.actividades.filter((a) => a.entregable_id === lb.entregable_id && a.estado !== 'ANULADA').map((a) => a.numero) })),
       controles_cambio: (d.controles_cambio || []).filter((c) => c.consultor_id === Number(id)),
       alertas: e.alertas.filter((a) => a.consultor_id === Number(id)),
@@ -786,7 +815,7 @@ function crearServicio(repo) {
     AREAS_TECNICAS, JEFES_PROYECTO, validarProfesionalNuevo, registrarProfesional, ampliarOrdenServicio, actualizarActividad, actualizarSubactividad, crearActividad, anularActividad, definirDependencias, simular, adoptarPronostico, revisarPlan,
     actualizarEntidad, crearEntidad, detalleConsultor, lineaBase, sanearBitacora,
     equipoDe, agregarMiembro, actualizarMiembro, quitarMiembro,
-    consolidarActividad, aDia, subsDe, avanceDeSubs, regularizarPorEntregables, cierresPorPresentacion,
+    consolidarActividad, aDia, subsDe, avanceDeSubs, regularizarPorEntregables, cierresPorPresentacion, cierresPorConformidad, conformidadDeActividad, textoConformidad,
     claveAlerta, marcarAlertasVistas, restaurarAlertas,
   };
 }

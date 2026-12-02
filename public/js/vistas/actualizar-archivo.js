@@ -1,4 +1,5 @@
-import { api, esc, fh, titulo, modal, aviso, fallo, puedeProyecto } from '../util.js';
+import { api, esc, fh, titulo, modal, aviso, fallo, puedeProyecto, badge, avatarIA, ASISTENTES } from '../util.js';
+import { abrirAsistentePlan } from './asistente-plan.js';
 
 const MAX_BYTES = 50 * 1024 * 1024;
 const FORMATOS = { pdf: 'PDF', docx: 'Word', xlsx: 'Excel', csv: 'CSV', 'project-xml': 'MS Project (XML)' };
@@ -17,9 +18,69 @@ async function subir(archivo) {
 
 const lugar = (x) => [x.hoja ? `Hoja «${x.hoja}»` : '', x.fila ? `fila ${x.fila}` : '', x.referencia || ''].filter(Boolean).join(' · ');
 
+/**
+ * Profesionales con actividades que su plan aún no tiene (`formular` de cada resultado), con el documento que las trajo.
+ * Un mismo profesional en varios archivos se ofrece una vez, con todos sus documentos.
+ */
+function porFormular(resultados) {
+  const m = new Map();
+  for (const r of resultados) for (const f of r.formular || []) {
+    const x = m.get(f.consultor_id) || { ...f, actividades: 0, registros: [] };
+    x.actividades += f.actividades; if (r.registro) x.registros.push(r.registro);
+    m.set(f.consultor_id, x);
+  }
+  return [...m.values()];
+}
+
+/**
+ * Asistente de formulación para las actividades nuevas de un documento. Solo si el plan admite cambios en su etapa y con
+ * el perfil del usuario (en formulación, o en revisión del Jefe de Proyecto): ahí rigen las reglas de la formulación
+ * (hitos, entregables, días dentro del periodo) y el plan sigue su flujo de revisión. Un plan aprobado quedó fijo.
+ */
+async function asistirFormulacion(f) {
+  let d;
+  try { d = await api('GET', `/formulacion/${f.consultor_id}`); } catch (err) { fallo(err); return; }
+  if (!d.permisos || !d.permisos.puedeEditar) {
+    const est = d.permisos ? d.permisos.estado : '';
+    const aprobado = est === 'APROBADO';
+    await modal({
+      titulo: 'El plan no admite actividades nuevas', ancho: 560, botones: [{ texto: 'Aceptar', clase: 'prim', valor: true }],
+      contenido: `<p style="margin:0"><b>${esc(f.nombres)}</b> · ${badge(est || 'POR_REGISTRAR')}</p>
+        <p class="mut" style="margin:8px 0 0">${aprobado
+    ? 'El plan de trabajo está aprobado y quedó fijo: el asistente de formulación no le agrega actividades. Si el documento trae actividades nuevas que corresponde incorporar, use «Cargar documento» en Seguimiento Actividades, que las muestra en vista previa antes de aplicarlas (exigirán su Acta de Control de Cambios cuando el proyecto tenga línea base).'
+    : est === 'EN_REVISION_ADMIN' ? 'El plan está en revisión del Administrador y no admite cambios. Si hacen falta estas actividades, el Administrador puede observarlo para que vuelva al Jefe de Proyecto.'
+      : 'Con su perfil, el plan no admite cambios en su etapa actual (o el proyecto no es de su equipo).'}</p>`,
+    });
+    return;
+  }
+  const archivos = [];
+  for (const reg of f.registros) {
+    try {
+      const r = await fetch(`/api/actualizar-archivo/${reg.id}/archivo?descargar=1`, { credentials: 'same-origin' });
+      if (!r.ok) throw new Error(`Error ${r.status}`);
+      archivos.push(new File([await r.blob()], reg.archivo));
+    } catch (err) { aviso(`No se pudo pasar «${reg.archivo}» al asistente: ${err.message}`, 'error'); }
+  }
+  const irAlPlan = () => { location.hash = `#/formular/${f.consultor_id}`; };
+  await abrirAsistentePlan({
+    consultorId: f.consultor_id, d, archivos,
+    nota: `Traje ${archivos.length === 1 ? 'el documento' : `los ${archivos.length} documentos`} de «Actualizar desde archivo»: ${f.actividades} actividad${f.actividades === 1 ? '' : 'es'} no ${f.actividades === 1 ? 'está' : 'están'} en el plan. Las reviso con las reglas de la formulación (hitos, entregables y días dentro del periodo) y solo se agregan las que usted confirme; el plan sigue su revisión y aprobación.`,
+    manual: irAlPlan, cargar: irAlPlan, verPlan: irAlPlan,
+    terminado: async () => { window.sgfRefrescarDatos?.(); },
+  });
+}
+
+/** Bloque de la ventana de resultado que ofrece el asistente de formulación. */
+const bloqueFormular = (lista) => (lista.length ? `<div class="tarjeta af-asistente" style="margin-bottom:10px"><div class="cuerpo" style="display:flex;gap:12px;align-items:flex-start">${avatarIA('formulacion', 36)}
+  <div><b>${esc(ASISTENTES.formulacion.nombre)}</b><p class="mut" style="margin:4px 0 0">${lista.map((f) => `${esc(f.nombres)}: ${f.actividades} actividad${f.actividades === 1 ? '' : 'es'} que su plan aún no tiene`).join('<br>')}.
+  Puedo revisarlas con este mismo documento y las reglas de la formulación del plan (hitos, entregables y días dentro del periodo); solo se agregan las que usted confirme.</p></div></div></div>` : '');
+
 function ventanaResultado(resultados) {
   const aplicados = resultados.reduce((n, r) => n + r.aplicados.length, 0);
   const problemas = resultados.filter((r) => r.inconsistencias.length);
+  const formular = porFormular(resultados);
+  const botonesFormular = formular.map((f, i) => ({ texto: formular.length === 1 ? 'Revisar con el asistente de formulación' : `Asistente · ${f.clave}`, valor: `formular:${i}` }));
+  const alCerrar = async (r) => { const m = /^formular:(\d+)$/.exec(String(r.valor || '')); if (m) await asistirFormulacion(formular[Number(m[1])]); };
   if (!problemas.length) {
     return modal({
       titulo: 'Carga exitosa', ancho: 520, botones: [{ texto: 'Aceptar', clase: 'prim', valor: true }],
@@ -28,12 +89,13 @@ function ventanaResultado(resultados) {
     });
   }
   return modal({
-    titulo: 'Datos que no se pudieron identificar o incorporar', ancho: 860, botones: [{ texto: 'Aceptar', clase: 'prim', valor: true }],
+    titulo: 'Datos que no se pudieron identificar o incorporar', ancho: 860, botones: [{ texto: 'Aceptar', clase: formular.length ? '' : 'prim', valor: true }, ...botonesFormular.map((b, i) => ({ ...b, clase: i === 0 ? 'prim' : '' }))],
     contenido: `<p class="mut" style="margin:0 0 8px">${aplicados} registro${aplicados === 1 ? '' : 's'} se incorporó correctamente. Revise lo siguiente: no se modificó nada de lo que aparece aquí.</p>
+      ${bloqueFormular(formular)}
       <div style="max-height:60vh;overflow:auto">${resultados.map((r) => `<div class="tarjeta" style="margin-bottom:10px"><div class="cab"><h2 style="font-size:1rem">${esc(r.archivo)}</h2>
         <span class="mut2">${r.aplicados.length} actualizado${r.aplicados.length === 1 ? '' : 's'} · ${r.inconsistencias.length} sin incorporar</span></div>
         <div class="cuerpo sin tabla-env">${r.inconsistencias.length ? `<table><thead><tr><th>Ubicación</th><th>Motivo</th></tr></thead><tbody>${r.inconsistencias.map((x) => `<tr><td class="desc">${esc(lugar(x)) || '<span class="mut2">—</span>'}</td><td class="desc">${esc(x.motivo)}</td></tr>`).join('')}</tbody></table>` : '<div class="vacio">Sin observaciones</div>'}</div></div>`).join('')}</div>`,
-  });
+  }).then(alCerrar);
 }
 
 /** Visor: PDF en línea; Excel, CSV, XML de Project y Word se muestran como tabla o texto. */
@@ -41,7 +103,7 @@ async function verDocumento(doc) {
   const url = `/api/actualizar-archivo/${doc.id}/archivo`;
   let cuerpo;
   if (doc.formato === 'pdf') {
-    cuerpo = `<iframe src="${url}#navpanes=0&view=Fit" title="${esc(doc.archivo)}" style="width:100%;height:72vh;border:1px solid var(--borde);border-radius:8px;background:var(--superficie-2)"></iframe>`;
+    cuerpo = `<iframe src="${url}#navpanes=0&zoom=100" title="${esc(doc.archivo)}" style="width:100%;height:72vh;border:1px solid var(--borde);border-radius:8px;background:var(--superficie-2)"></iframe>`;
   } else {
     try {
       const c = await api('GET', `/actualizar-archivo/${doc.id}/contenido`);
@@ -67,7 +129,7 @@ export async function vistaActualizarArchivo(el) {
         <button class="btn" id="a-subir" type="button" disabled>Actualizar</button>
         <span class="mut2" id="a-estado">Ningún archivo seleccionado</span></div>
       <div id="a-lista" class="mut2" style="margin-top:8px"></div>
-      <p class="mut2" style="margin:10px 0 0">Los PDF y Word los lee el asistente de IA (antes se les quitan DNI, teléfonos y correos). Las actividades que no existan en el plan no se crean solas: se informan.</p></div></div>
+      <p class="mut2" style="margin:10px 0 0">Los PDF y Word los lee el asistente de IA (antes se les quitan DNI, teléfonos y correos). Las actividades que no existan en el plan no se crean solas: se informan y, si el plan aún admite cambios, el ${ASISTENTES.formulacion.nombre.toLowerCase()} las revisa con las reglas de la formulación.</p></div></div>
     <div class="tarjeta"><div class="cab"><h2>Documentos utilizados</h2></div><div class="cuerpo sin tabla-env"><table><thead><tr><th>Fecha</th><th>Archivo</th><th>Formato</th><th>Usuario</th><th class="d">Actualizados</th><th class="d">Sin incorporar</th><th></th></tr></thead>
       <tbody id="a-cuerpo"><tr><td colspan="7" class="vacio">Cargando…</td></tr></tbody></table></div></div>`;
 

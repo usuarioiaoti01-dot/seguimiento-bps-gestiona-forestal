@@ -17,7 +17,7 @@ export async function subirPdf(contratoId, ruta, archivo) {
 export function verPdf(url, titulo) {
   return modal({
     titulo, ancho: 1100, botones: [],
-    contenido: `<iframe src="${url}#navpanes=0&view=Fit" title="${esc(titulo)}" style="width:100%;height:72vh;border:1px solid var(--borde);border-radius:8px;background:var(--superficie-2)"></iframe>
+    contenido: `<iframe src="${url}#navpanes=0&zoom=100" title="${esc(titulo)}" style="width:100%;height:72vh;border:1px solid var(--borde);border-radius:8px;background:var(--superficie-2)"></iframe>
       <div class="mut2">Si el visor no se muestra, <a href="${url}" target="_blank" rel="noopener">abra el PDF en una pestaña nueva</a>.</div>`,
   });
 }
@@ -71,6 +71,9 @@ function presentadosOS(c) {
   </div>`;
 }
 
+const DOC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>';
+const MAS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+
 function tarjetasOS(p, lista) {
   const puedeEd = puedeProyecto(p.proyecto_id);
   const nueva = puedeEd ? '<button type="button" class="btn peq prim" id="b-nueva-os">Registrar Orden de Servicio</button>' : '';
@@ -80,8 +83,8 @@ function tarjetasOS(p, lista) {
   }
   const verMonto = lista.some((c) => c.monto !== undefined);
   const pdf = (c, ruta, info, etiqueta) => (info.existe
-    ? `<button class="btn peq" type="button" data-pdf="/api/contratos/${c.contrato_id}/${ruta}" data-titulo="${esc(etiqueta)} · ${esc(c.nombres)}">${esc(etiqueta)}</button>`
-    : `<span class="badge b-ambar" title="${esc(etiqueta)} pendiente">${esc(etiqueta)}: falta</span>${puedeEd ? `<button class="btn peq" type="button" data-subir="${c.contrato_id}|${ruta}">Adjuntar</button>` : ''}`);
+    ? `<button class="btn peq b-doc" type="button" data-pdf="/api/contratos/${c.contrato_id}/${ruta}" data-titulo="${esc(etiqueta)} · ${esc(c.nombres)}" title="Ver ${esc(etiqueta)}">${DOC}${esc(etiqueta)}</button>`
+    : `<span class="badge b-ambar" title="${esc(etiqueta)} pendiente">${esc(etiqueta)}: falta</span>${puedeEd ? `<button class="btn peq b-aviso" type="button" data-subir="${c.contrato_id}|${ruta}">Adjuntar</button>` : ''}`);
   return lista.map((c, n) => {
     const [cOS, tOS] = ESTADO_OS[c.estado_contratacion] || ESTADO_OS.REGISTRADA;
     const [cl, tx] = SITUACION[c.situacion] || SITUACION.SIN_PERIODO;
@@ -90,13 +93,13 @@ function tarjetasOS(p, lista) {
     const [cE, tE] = pr ? SEMAFORO_ENT[pr.semaforo] || SEMAFORO_ENT.GRIS : SEMAFORO_ENT.GRIS;
     const sinNotificar = c.estado_contratacion === 'REGISTRADA';
     const enEjecucion = c.estado_contratacion === 'EN_EJECUCION';
-    const docs = c.contrato_id ? `${pdf(c, 'tdr', c.tdr, 'TDR')}${pdf(c, 'documento', c.documento, 'OS')}${c.notificacion && c.notificacion.existe ? `<button class="btn peq" type="button" data-pdf="/api/documentos/${c.notificacion.documento_id}/archivo" data-titulo="Notificación · ${esc(c.nombres)}">Notificación</button>` : ''}` : '';
+    const docs = c.contrato_id ? `${pdf(c, 'tdr', c.tdr, 'TDR')}${pdf(c, 'documento', c.documento, 'OS')}${c.notificacion && c.notificacion.existe ? `<button class="btn peq b-doc" type="button" title="Ver la notificación" data-pdf="/api/documentos/${c.notificacion.documento_id}/archivo" data-titulo="Notificación · ${esc(c.nombres)}">${DOC}Notificación</button>` : ''}` : '';
     const acciones = [
-      c.contrato_id ? `<button class="btn peq" type="button" data-entregables="${c.consultor_id}">Entregables</button>` : '',
+      c.contrato_id ? `<button class="btn peq b-suave" type="button" data-entregables="${c.consultor_id}">Entregables</button>` : '',
       puedeEd && sinNotificar ? `<button class="btn peq prim" type="button" data-notificar="${c.consultor_id}">Registrar notificación</button>` : '',
-      puedeEd && enEjecucion ? `<button class="btn peq" type="button" data-ampliar="${c.consultor_id}">Ampliar plazo</button><button class="btn peq" type="button" data-notificar="${c.consultor_id}" title="Corregir la fecha de notificación (exige motivo)">Corregir notificación</button><button class="btn peq" type="button" data-resolver="${c.consultor_id}" title="Terminar la OS antes de completar sus entregables">Resolver</button>` : '',
-      puedeEd && sinNotificar ? `<button class="btn peq" type="button" data-anular="${c.consultor_id}" title="Anular la OS que no llegó a notificarse">Anular</button>` : '',
-      puedeEd && !sinNotificar ? `<button class="btn peq" type="button" data-nueva-os="${c.consultor_id}" title="Otra Orden de Servicio para este profesional">Nueva OS</button>` : '',
+      puedeEd && enEjecucion ? `<button class="btn peq b-suave" type="button" data-ampliar="${c.consultor_id}">Ampliar plazo</button><button class="btn peq b-aviso" type="button" data-notificar="${c.consultor_id}" title="Corregir la fecha de notificación (exige motivo)">Corregir notificación</button><button class="btn peq b-peligro" type="button" data-resolver="${c.consultor_id}" title="Terminar la OS antes de completar sus entregables">Resolver</button>` : '',
+      puedeEd && sinNotificar ? `<button class="btn peq b-peligro" type="button" data-anular="${c.consultor_id}" title="Anular la OS que no llegó a notificarse">Anular</button>` : '',
+      puedeEd && !sinNotificar ? `<button class="btn peq contorno" type="button" data-nueva-os="${c.consultor_id}" title="Otra Orden de Servicio para este profesional">${MAS}Nueva OS</button>` : '',
     ].join('');
     const entregable = pr
       ? `<b class="pos-fecha">${pr.fecha_limite ? ff(pr.fecha_limite) : 'Sin fecha'}</b> <span class="badge ${cE}">${tE}</span><small>${pr.numero}. ${esc(nombreEntregable(pr.nombre))}</small>`
@@ -104,7 +107,7 @@ function tarjetasOS(p, lista) {
         : c.entregables && c.entregables.total ? '<span class="mut2">Todos conformes</span>' : '<span class="mut2">—</span>';
     return `<article class="tarjeta pos" data-consultor="${c.consultor_id}">
       <div class="cab"><h2>${esc(c.nombres)} - ${esc(p.nombre || p.codigo)} (${esc(p.codigo)})</h2>${n === 0 && nueva ? `<div class="acciones">${nueva}</div>` : ''}</div>
-      ${docs || acciones ? `<div class="pos-acc">${docs ? `<div class="acciones" role="group" aria-label="Documentos">${docs}</div>` : ''}${acciones ? `<div class="acciones" role="group" aria-label="Acciones">${acciones}</div>` : ''}</div>` : ''}
+      ${docs || acciones ? `<div class="pos-acc">${docs ? `<div class="acciones" role="group" aria-labelledby="et-doc-${c.consultor_id}"><span class="pos-acc-et" id="et-doc-${c.consultor_id}">Documentos</span>${docs}</div>` : ''}${acciones ? `<div class="acciones" role="group" aria-labelledby="et-acc-${c.consultor_id}"><span class="pos-acc-et" id="et-acc-${c.consultor_id}">Gestión de la OS</span>${acciones}</div>` : ''}</div>` : ''}
       <dl class="pos-datos">
         <div><dt>Profesional</dt><dd>${c.perfil ? esc(c.perfil) : '<span class="mut2">Sin perfil registrado</span>'}</dd></div>
         <div><dt>Orden de Servicio</dt><dd>N.° ${esc(c.numero || '—')} <span class="badge ${cOS}">${tOS}</span><small>${verMonto && c.monto !== null && c.monto !== undefined ? `${soles(c.monto)} · ` : ''}${c.plazo_dias ? `${c.plazo_dias} días calendario` : ''}${c.contrataciones > 1 ? ` · ${c.contrataciones} Órdenes de Servicio` : ''}</small></dd></div>

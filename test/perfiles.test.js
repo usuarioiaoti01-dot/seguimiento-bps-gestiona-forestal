@@ -359,14 +359,22 @@ test('Actualizar desde archivo: aplica lo que concuerda, informa lo demás y dej
   const r2 = await subir(jefe, malo, 'avance-malo.csv');
   assert.equal(r2.status, 200);
   assert.ok(r2.cuerpo.inconsistencias.length >= 1, 'lo que no se identifica se informa');
+  assert.deepEqual(r2.cuerpo.formular, [], 'sin profesional identificado no se ofrece el asistente');
+  // una actividad que el plan no tiene: no se crea sola y se ofrece el asistente de formulación con el documento
+  const sinFechas = Buffer.from(['clave;numero;descripcion;avance', 'ERB;99;Actividad que el plan no tiene;0', ''].join(nl));
+  const r3 = await subir(jefe, sinFechas, 'plan-nuevo.csv');
+  assert.equal(r3.status, 200);
+  assert.equal(r3.cuerpo.aplicados.length, 0);
+  assert.deepEqual(r3.cuerpo.formular.map((f) => [f.consultor_id, f.clave, f.actividades]), [[ids.ERB, 'ERB', 1]]);
+  assert.ok(r3.cuerpo.registro && r3.cuerpo.registro.id, 'el documento queda guardado para pasarlo al asistente');
   assert.equal((await subir(jefe, Buffer.from('x'), 'virus.exe')).cuerpo.inconsistencias.length, 1, 'formato no admitido: se informa y no se guarda');
   const lista = (await jefe('GET', '/api/actualizar-archivo')).cuerpo;
-  assert.deepEqual(lista.map((d) => d.archivo).slice(0, 2), ['avance-malo.csv', 'avance-ok.csv']);
+  assert.deepEqual(lista.map((d) => d.archivo).slice(0, 3), ['plan-nuevo.csv', 'avance-malo.csv', 'avance-ok.csv']);
   assert.ok(!('ruta' in lista[0]) && !('sha256' in lista[0]));
-  const arch = await fetch(`${base}/api/actualizar-archivo/${lista[1].id}/archivo`, { headers: { Cookie: jefe.cookie() } });
+  const arch = await fetch(`${base}/api/actualizar-archivo/${lista[2].id}/archivo`, { headers: { Cookie: jefe.cookie() } });
   assert.equal(arch.status, 200);
   assert.match(await arch.text(), /ERB;/);
-  const cont = (await jefe('GET', `/api/actualizar-archivo/${lista[1].id}/contenido`)).cuerpo;
+  const cont = (await jefe('GET', `/api/actualizar-archivo/${lista[2].id}/contenido`)).cuerpo;
   assert.equal(cont.tipo, 'tablas');
   assert.equal((await jefe('GET', '/api/actualizar-archivo/999/contenido')).estado, 404);
 });

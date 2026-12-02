@@ -64,7 +64,7 @@ export async function vistaAdendas(el) {
     if (a.tiene_pdf) {
       modal({
         titulo: nombre, ancho: 1100, botones: [], cerrarTexto: true,
-        contenido: `<iframe src="${url}#navpanes=0&view=Fit" title="${esc(nombre)}" style="width:100%;height:72vh;border:1px solid var(--borde);border-radius:8px;background:var(--superficie-2)"></iframe>
+        contenido: `<iframe src="${url}#navpanes=0&zoom=100" title="${esc(nombre)}" style="width:100%;height:72vh;border:1px solid var(--borde);border-radius:8px;background:var(--superficie-2)"></iframe>
           <div class="acciones" style="justify-content:space-between"><span class="mut2">Si el visor no se muestra, <a href="${url}" target="_blank" rel="noopener">abra el PDF en una pestaña nueva</a>.</span>${editor ? '<button type="button" class="btn peq" id="b-subir-pdf">Reemplazar PDF</button>' : ''}</div>`,
       });
     } else {

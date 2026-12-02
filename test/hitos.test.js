@@ -209,4 +209,42 @@ test('regularización al aprobar: el hito del entregable ya presentado queda con
   assert.match(ops[0].motivo, /Concluida por la presentación del Entregable 2/);
   // la regularización no se repite sobre lo ya cerrado: solo vuelve a cerrar la que se reabrió
   assert.deepEqual((await servicio.regularizarPorEntregables(id, admin)).cerradas, [lev.numero]);
+
+  // conformidad del entregable 1: lo que se reabrió se concluye ese día y, desde entonces, nadie modifica el hito
+  let lev2 = (await servicio.datos(true)).actividades.find((a) => a.actividad_id === lev.actividad_id);
+  await servicio.actualizarActividad(lev.actividad_id, { avance: 60, revision: lev2.revision }, { ...jefe, origen: 'UI', motivo: 'Se reabre otra vez' });
+  const opsConf = servicio.cierresPorConformidad(await servicio.datos(true), id, e1, hoy);
+  assert.deepEqual(opsConf.map((o) => [o.numero, o.cambios.estado, o.cambios.fin_real]), [[lev.numero, 'CONCLUIDA', hoy]], 'solo la que seguía abierta');
+  assert.match(opsConf[0].motivo, /conformidad del Entregable 1/);
+  lev2 = (await servicio.datos(true)).actividades.find((a) => a.actividad_id === lev.actividad_id);
+  for (const o of opsConf) await repo.actualizar('actividad', o.actividad_id, o.cambios, { ...op, revision: o.revision, origen: 'SISTEMA', motivo: o.motivo });
+  const e1v = (await servicio.datos(true)).entregables_servicio.find((x) => x.entregable_servicio_id === e1.entregable_servicio_id);
+  await repo.actualizar('entregable_servicio', e1.entregable_servicio_id, { estado: 'CONFORME', fecha_conformidad: hoy, conformidad_ref: 'Informe 001' }, { ...op, revision: e1v.revision });
+  const d2 = await servicio.datos(true);
+  const diag2 = d2.actividades.find((a) => a.actividad_id === diag.actividad_id);
+  assert.equal(servicio.conformidadDeActividad(d2, diag2).numero, 1);
+  assert.equal(servicio.conformidadDeActividad(d2, d2.actividades.find((a) => a.actividad_id === h2[0].actividad_id)), null, 'el hito 2 sigue abierto');
+  for (const quien of [jefe, admin]) await rechaza(servicio.actualizarActividad(diag2.actividad_id, { observacion: 'cambio', revision: diag2.revision }, { ...quien, origen: 'UI' }), 403, /conformidad/);
+  await rechaza(servicio.actualizarSubactividad(diag2.actividad_id, 0, 10, diag2.revision, { ...jefe, origen: 'UI' }), 403, /conformidad/);
+  await rechaza(servicio.anularActividad(diag2.actividad_id, { ...admin, origen: 'UI', motivo: 'Anular de prueba' }), 403, /conformidad/);
+  const ficha = await servicio.detalleConsultor(id);
+  assert.equal(ficha.actividades.find((a) => a.actividad_id === diag.actividad_id).cierre_conformidad.numero, 1, 'la ficha sabe que está cerrada');
+  assert.equal(ficha.actividades.find((a) => a.actividad_id === h2[0].actividad_id).cierre_conformidad, null);
+});
+
+test('cierre por conformidad (puro): el entregable de la actividad por su vínculo o por su hito en la contratación del plan', () => {
+  const { entregableDeActividad, cierreConformidad } = require('../server/hitos');
+  const ents = [
+    { entregable_servicio_id: 1, contrato_id: 10, numero: 1, estado: 'CONFORME', fecha_conformidad: '2026-11-20T00:00:00', conformidad_ref: 'Acta 1' },
+    { entregable_servicio_id: 2, contrato_id: 10, numero: 2, estado: 'PRESENTADO' },
+    { entregable_servicio_id: 3, contrato_id: 20, numero: 1, estado: 'PENDIENTE' }, // otra OS del mismo profesional
+  ];
+  assert.equal(entregableDeActividad({ entregable_servicio_id: 2 }, ents).entregable_servicio_id, 2);
+  assert.equal(entregableDeActividad({ hito_numero: 1 }, ents, 10).entregable_servicio_id, 1, 'por el hito, en la contratación del plan');
+  assert.equal(entregableDeActividad({ hito_numero: 1 }, ents).entregable_servicio_id, 3, 'sin contratación, la más reciente');
+  assert.equal(entregableDeActividad({ hito_numero: 0 }, ents, 10), null, 'el HITO 0 no tiene entregable');
+  assert.equal(entregableDeActividad({ hito_numero: null }, ents, 10), null);
+  assert.deepEqual(cierreConformidad({ hito_numero: 1 }, ents, 10), { entregable_servicio_id: 1, numero: 1, fecha: '2026-11-20', ref: 'Acta 1' });
+  assert.equal(cierreConformidad({ hito_numero: 2 }, ents, 10), null, 'presentado sin conformidad: aún se puede corregir');
+  assert.equal(cierreConformidad({ hito_numero: 1, es_resumen: 1 }, ents, 10), null);
 });

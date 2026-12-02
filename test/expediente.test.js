@@ -49,6 +49,20 @@ test('construirExpediente: contexto, versión vigente, orden por tipo y confiden
   assert.ok(!sin.documentos.some((d) => d.tipo === 'ORDEN_SERVICIO'));
 });
 
+test('construirExpediente: la observación y la conformidad van con su entregable, en orden de entregable', () => {
+  const datos = {
+    consultores: [{ consultor_id: 1, clave: 'ABC', nombres: 'Ana Belén Cruz' }],
+    contratos: [{ contrato_id: 10, consultor_id: 1, numero: 'OS-1', tipo_documento: 'ORDEN_SERVICIO' }],
+    adendas: [], planes: [], actividades: [],
+    entregables_servicio: [{ entregable_servicio_id: 31, contrato_id: 10, numero: 1, nombre: 'Diagnóstico' }, { entregable_servicio_id: 32, contrato_id: 10, numero: 2, nombre: 'Informe final' }],
+  };
+  const doc = (id, tipo, ent) => ({ documento_id: id, proyecto_id: 5, activo: 1, version: 1, bytes: 1000, nombre_original: `d${id}.pdf`, tipo, entidad: 'entregable_servicio', entidad_id: ent });
+  const documentos = [doc(1, 'ENTREGABLE', 32), doc(2, 'CONFORMIDAD', 31), doc(3, 'ENTREGABLE', 31), doc(4, 'OBSERVACION', 31), doc(5, 'CONFORMIDAD', 32), { ...doc(6, 'EVIDENCIA', null), entidad: 'parte_diario', entidad_id: 9 }];
+  const r = construirExpediente({ documentos, datos, proyecto_id: 5, verConfidencial: true });
+  assert.deepEqual(r.documentos.map((d) => d.documento_id), [3, 4, 2, 1, 5, 6], 'entregable 1 (con su observación y conformidad), entregable 2 (con su conformidad), luego las evidencias');
+  assert.deepEqual(r.documentos.map((d) => d.del_entregable), [null, 31, 31, null, 32, null]);
+});
+
 test('API del expediente: el equipo ve todo; un Jefe ajeno, sin los confidenciales', async () => {
   const { app } = await crearApp();
   const servidor = await new Promise((ok) => { const s = app.listen(0, () => ok(s)); });

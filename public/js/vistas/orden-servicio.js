@@ -1,6 +1,7 @@
 // Contrataciones por Orden de Servicio (Etapa 2): registro con TDR, OS, monto y entregables; notificación; ampliación.
 // Las fechas las calcula el servidor (motor/plazos.js); aquí solo se muestran.
 import { api, esc, ff, modal, aviso, fallo, estado, ICONOS } from '../util.js';
+import { verDocumento } from './acciones.js';
 
 const MAX_PDF = 15 * 1024 * 1024;
 export const SEMAFORO_ENT = { ROJO: ['b-rojo', 'Atrasado'], AMBAR: ['b-ambar', 'Atención'], VERDE: ['b-verde', 'En plazo'], AZUL: ['b-azul', 'Presentado'], GRIS: ['b-gris', '—'] };
@@ -364,6 +365,8 @@ const hoyLima = () => new Date(Date.now() - 5 * 3600000).toISOString().slice(0, 
 /** «Primer entregable: Diagnóstico…» → «Diagnóstico…» (el número del entregable ya se muestra aparte). */
 export const nombreEntregable = (n) => { const s = String(n || ''); const t = s.replace(/^\s*(?:(?:primer|primero|segundo|tercer|tercero|cuarto|quinto|sexto|s[eé]ptimo|octavo|noveno|d[eé]cimo|[uú]nico|\d{1,2}\s*[°º.]?)\s+)?(?:entregable|producto)(?:\s*(?:n[°º.o]*\s*)?\d{1,2})?\s*[:.\-–—]\s*/i, ''); return t.trim() ? t.trim() : s; };
 const TIPO_DOC = { ENTREGABLE: 'Entregable', OBSERVACION: 'Observación', CONFORMIDAD: 'Conformidad' };
+/** «ACTA DE CONFORMIDAD-0001 (Primer Entregable) - 021226.pdf» → «ACTA DE CONFORMIDAD-0001 (Primer Entregable)». */
+export const referenciaDeArchivo = (nombre) => String(nombre || '').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/\s*[-_–]\s*\d{6,8}\s*$/, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
 
 /** Sube un documento temporal: el del entregable admite PDF, Word, Excel o imagen; los demás, solo PDF. */
 async function subirDocumento(archivo, rotulo, evidencia) {
@@ -482,11 +485,34 @@ async function accionEntregable(accion, e) {
         <div class="campo ancho"><label>Documento de la observación (PDF, opcional)</label><input type="file" name="__doc" accept="application/pdf,.pdf"></div>`, evidencia: false },
     conformidad: { titulo: `Conformidad · Entregable ${e.numero}`, boton: 'Dar la conformidad',
       campos: `<div class="campo"><label>Fecha de conformidad</label><input type="date" name="fecha" value="${hoyLima()}" max="${hoyLima()}"></div>
-        <div class="campo ancho"><label>Documento de conformidad</label><input name="conformidad_ref" maxlength="300" placeholder="Ej.: Informe N.° 012-2026-MIDAGRI-SERFOR-OTI" required></div>
         <div class="campo ancho"><label>PDF del documento de conformidad (opcional)</label><input type="file" name="__doc" accept="application/pdf,.pdf"></div>
+        <div class="campo ancho"><label>Documento de conformidad <span class="etq-oblig">· obligatorio</span></label><input name="conformidad_ref" maxlength="300" placeholder="Ej.: Informe N.° 012-2026-MIDAGRI-SERFOR-OTI" required><small class="mut2">Número o nombre del informe o acta. Al elegir el PDF se completa con el nombre del archivo; corríjalo si hace falta.</small></div>
         <p class="mut2 ancho" style="margin:0">Si es el último entregable, la Orden de Servicio queda culminada.</p>`, evidencia: false },
   }[accion];
-  const r = await modal({ titulo: cfg.titulo, ancho: 640, contenido: `<p class="mut" style="margin:0">${esc(nombreEntregable(e.nombre))}</p><div class="form">${cfg.campos}</div>`, botones: [{ texto: 'Cancelar', valor: null }, { texto: cfg.boton, clase: 'prim', valor: 'ok' }] });
+  const espera = modal({ titulo: cfg.titulo, ancho: 640, contenido: `<p class="mut" style="margin:0">${esc(nombreEntregable(e.nombre))}</p><div class="form">${cfg.campos}</div><p class="reg-error" id="acc-ent-error" role="alert" hidden></p>`, botones: [{ texto: 'Cancelar', valor: null }, { texto: cfg.boton, clase: 'prim', valor: 'ok' }] });
+  // La ventana no se cierra con datos que el servidor rechazaría: se avisa dentro de ella y no se pierde lo ingresado.
+  const velo = [...document.querySelectorAll('.velo')].pop();
+  const form = velo.querySelector('form'); const err = velo.querySelector('#acc-ent-error');
+  const ref = form.elements.conformidad_ref; const pdf = form.elements.__doc;
+  if (ref && pdf) pdf.addEventListener('change', () => { const f = pdf.files[0]; if (f && (!ref.value.trim() || ref.dataset.auto === '1')) { ref.value = referenciaDeArchivo(f.name); ref.dataset.auto = '1'; } });
+  if (ref) ref.addEventListener('input', () => { delete ref.dataset.auto; });
+  const validar = () => {
+    const faltan = [];
+    const fecha = form.elements.fecha.value;
+    if (!fecha) faltan.push('la fecha'); else if (fecha > hoyLima()) faltan.push('una fecha que no sea posterior a hoy');
+    if (ref) { const n = ref.value.trim().length; if (n < 5 || n > 300) faltan.push('el documento de conformidad (de 5 a 300 caracteres; p. ej. «Informe N.° 012-2026-OTI»)'); }
+    if (accion === 'observar' && !form.elements.observacion.value.trim()) faltan.push('las observaciones');
+    if (pdf && pdf.files[0] && pdf.files[0].size > MAX_PDF) faltan.push('un PDF de hasta 15 MB');
+    if (!faltan.length) { err.hidden = true; return true; }
+    err.textContent = `Falta: ${faltan.join('; ')}.`; err.hidden = false;
+    return false;
+  };
+  const prim = velo.querySelector('.pie .btn.prim');
+  velo.querySelector('.pie').addEventListener('click', (ev) => { if (ev.target.closest('.btn') === prim && !validar()) ev.stopPropagation(); }, true);
+  velo.addEventListener('submit', (ev) => { if (!validar()) { ev.preventDefault(); ev.stopPropagation(); } }, true);
+  const revalidar = () => { if (!err.hidden) validar(); }; // el aviso se va en cuanto se corrige el dato
+  form.addEventListener('input', revalidar); form.addEventListener('change', revalidar);
+  const r = await espera;
   if (r.valor !== 'ok') return false;
   try {
     const documento = await subirDocumento(r.form.elements.__doc.files[0], 'El documento', cfg.evidencia);
@@ -543,7 +569,7 @@ export async function verEntregables(c, { editable = false } = {}) {
               <div><dt>Fecha límite</dt><dd>${ff(e.fecha_limite)} <span class="mut2" title="Días calendario desde la notificación">· día ${e.plazo_dias}</span></dd></div>
               <div><dt>% pago · avance</dt><dd>${e.porcentaje_pago ?? '—'} % · ${e.avance} %</dd></div>
               <div><dt>Estado</dt><dd>${estadoDe(e)}</dd></div>
-              <div><dt>Documentos</dt><dd>${(e.documentos || []).map((x) => `<a href="/api/documentos/${x.documento_id}/archivo" target="_blank" rel="noopener" title="${esc(x.nombre)}">${esc(TIPO_DOC[x.tipo] || x.tipo)}</a>`).join(' · ') || '<span class="mut2">—</span>'}</dd></div>
+              <div><dt>Documentos</dt><dd class="ent-docs">${(e.documentos || []).map((x) => `<button type="button" class="enlace" data-ver-doc="${e.entregable_servicio_id}|${x.documento_id}" title="${esc(x.nombre)}">Ver documento${(e.documentos || []).length > 1 ? ` (${esc(TIPO_DOC[x.tipo] || x.tipo)})` : ''}</button>`).join('') || '<span class="mut2">—</span>'}</dd></div>
             </dl>
           </div>
           ${acc ? `<div class="ent-acc">${acc}</div>` : ''}</li>`; }).join('') || '<li class="vacio">Sin entregables</li>'}
@@ -551,7 +577,18 @@ export async function verEntregables(c, { editable = false } = {}) {
         ${!ejec ? '<p class="mut2" style="margin:0">Los entregables se reciben cuando la Orden de Servicio está en ejecución (notificada).</p>' : ''}`,
     });
     const velo = document.querySelector('.velo');
-    if (velo) velo.addEventListener('click', (ev) => { const b = ev.target.closest('[data-acc]'); if (b) { elegido = b.dataset.acc; velo.querySelector('.cerrar').click(); } });
+    if (velo) velo.addEventListener('click', (ev) => {
+      // documento del entregable: se ve en una ventana emergente sobre esta; «Salir» vuelve a los entregables
+      const v = ev.target.closest('[data-ver-doc]');
+      if (v) {
+        const [eid, did] = v.dataset.verDoc.split('|').map(Number);
+        const ent = d.entregables.find((x) => x.entregable_servicio_id === eid);
+        const doc = ent && (ent.documentos || []).find((x) => x.documento_id === did);
+        if (doc) verDocumento(doc, { titulo: `${TIPO_DOC[doc.tipo] || 'Documento'} ${ent.numero} · ${c.nombres}`, subtitulo: `${nombreEntregable(ent.nombre)} · ${doc.nombre}` });
+        return;
+      }
+      const b = ev.target.closest('[data-acc]'); if (b) { elegido = b.dataset.acc; velo.querySelector('.cerrar').click(); }
+    });
     await espera;
     if (!elegido) return cambio;
     const [accion, id] = elegido.split('|');

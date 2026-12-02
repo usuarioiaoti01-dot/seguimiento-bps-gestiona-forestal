@@ -11,10 +11,12 @@ const TIPO_DOC = { PLAN_ELABORADO: 'Plan de trabajo', TDR: 'TDR', ORDEN_SERVICIO
 const FORMATOS = /\.(pdf|docx|xlsx|csv|xml)$/i;
 
 /**
- * @param {{ consultorId: number, d: object, manual: () => void, cargar: () => void, terminado: () => Promise<void> }} op
+ * @param {{ consultorId: number, d: object, manual: () => void, cargar: () => void, terminado: () => Promise<void>, archivos?: File[], nota?: string, verPlan?: () => void }} op
  *   d: detalle de la formulación (consultor, periodo); manual: abrir «Agregar actividad»; cargar: «Cargar documento del plan».
+ *   archivos: documentos que llegan ya elegidos (p. ej. desde «Actualizar desde archivo»); nota: por qué se abre el
+ *   asistente (se muestra en el saludo); verPlan: qué hace «Ver el plan» al terminar (por defecto, cerrar la ventana).
  */
-export async function abrirAsistentePlan({ consultorId, d, manual, cargar, terminado }) {
+export async function abrirAsistentePlan({ consultorId, d, manual, cargar, terminado, archivos: iniciales = [], nota = '', verPlan = null }) {
   let ctx;
   try { ctx = await api('GET', `/formulacion/${consultorId}/asistente`); } catch (err) { fallo(err); return; }
   const per = ctx.periodo;
@@ -46,7 +48,7 @@ export async function abrirAsistentePlan({ consultorId, d, manual, cargar, termi
   // ---- Paso 1: documentos
   function pasoDocumentos() {
     const saludo = analisis ? '<p>Agregue los documentos que falten y vuelva a analizar.</p>'
-      : `<p>Hola. Me centro solo en <b>formular su plan de trabajo</b>. Suba los documentos con los que cuenta —el plan elaborado, el cronograma o los TDR— y los analizo.</p>
+      : `${nota ? `<p>${esc(nota)}</p>` : ''}<p>Hola. Me centro solo en <b>formular su plan de trabajo</b>. Suba los documentos con los que cuenta —el plan elaborado, el cronograma o los TDR— y los analizo.</p>
          <ul><li>Si la información alcanza, le muestro el plan y lo genero al confirmar.</li><li>Si alcanza en parte, le muestro lo que sirve y le pido lo que falta.</li><li>Si no alcanza, le indico cómo formularlo a mano.</li></ul>
          ${ctx.ia ? '' : '<p class="mut2">El asistente de IA no está configurado en este servidor: solo puedo leer Excel, CSV o XML de MS Project con la tabla de actividades.</p>'}`;
     cuerpo.innerHTML = `${burbuja(saludo)}
@@ -253,11 +255,11 @@ export async function abrirAsistentePlan({ consultorId, d, manual, cargar, termi
         ${x.fallidas.length ? `<p>No pude agregar estas:</p><ul>${x.fallidas.map((f) => `<li><b>${esc(f.descripcion)}</b>: ${esc(f.motivo)}</li>`).join('')}</ul>` : ''}
         ${pendientes > 0 ? `<p>Quedan ${pendientes} actividad${pendientes === 1 ? '' : 'es'} por registrar: hágalo con <b>Agregar actividad</b>.</p>` : ''}
         <p>Revise el plan en pantalla y, cuando esté conforme, envíelo para revisión y aprobación.</p>`);
-      botones([...(pendientes > 0 ? [{ texto: 'Agregar actividad', accion: () => { cerrar(); manual(); } }] : []), { texto: 'Ver el plan', clase: 'prim', accion: cerrar }]);
+      botones([...(pendientes > 0 ? [{ texto: 'Agregar actividad', accion: () => { cerrar(); manual(); } }] : []), { texto: 'Ver el plan', clase: 'prim', accion: () => { cerrar(); if (verPlan) verPlan(); } }]);
     } catch (err) {
       ocupado = false; fallo(err); cuerpo.innerHTML = previo; pasoResultado();
     }
   }
 
-  pasoDocumentos();
+  if (iniciales.length) await subir(iniciales); else pasoDocumentos();
 }

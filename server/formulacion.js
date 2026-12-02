@@ -63,6 +63,34 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     };
   }
 
+  /**
+   * Cómo se nombra el documento que fija el periodo del plan. Orden de Servicio: «Orden de Servicio N.° 3316» (con
+   * «· Ampliación N.° 01» si el periodo es una ampliación), su notificación y plazo; contrato con adendas (GF2026):
+   * «Adenda N.° 01 al Contrato N.° …». `base` es la fecha desde la que se cuentan los días hasta la aprobación.
+   */
+  function datosContratacion(k, adenda) {
+    if (!k) return null;
+    const dd = (f) => (f ? String(f).slice(0, 10).split('-').reverse().join('/') : null);
+    const n2 = (n) => String(n).padStart(2, '0');
+    if (k.tipo_documento === 'ORDEN_SERVICIO') {
+      const ampl = adenda && adenda.tipo_periodo === 'AMPLIACION';
+      const notif = k.fecha_notificacion ? String(k.fecha_notificacion).slice(0, 10) : null;
+      return {
+        tipo: 'ORDEN_SERVICIO', rotulo: 'Orden de Servicio',
+        texto: `Orden de Servicio N.° ${k.numero}${ampl ? ` · Ampliación N.° ${n2(adenda.numero)}` : ''}`,
+        detalle: [notif ? `Notificada el ${dd(notif)}` : 'Sin notificar', k.plazo_dias ? `plazo de ${k.plazo_dias} días calendario` : null, k.expediente ? `expediente ${k.expediente}` : null].filter(Boolean).join(' · '),
+        base: notif ? { fecha: notif, texto: 'la notificación de la Orden de Servicio' } : null,
+      };
+    }
+    const susc = adenda && adenda.fecha_suscripcion ? String(adenda.fecha_suscripcion).slice(0, 10) : null;
+    return {
+      tipo: 'CONTRATO', rotulo: 'Contrato / adenda',
+      texto: adenda ? `Adenda N.° ${n2(adenda.numero)} al Contrato N.° ${k.numero}` : `Contrato N.° ${k.numero}`,
+      detalle: susc ? `Suscrita el ${dd(susc)}` : '',
+      base: susc ? { fecha: susc, texto: 'la suscripción de la adenda' } : null,
+    };
+  }
+
   const periodo = (adenda, d) => {
     if (!adenda) return null;
     const cal = crearCalendario({ tipo: 'HABILES', feriados: d.feriados });
@@ -101,13 +129,21 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
       }).filter(Boolean);
     }
     const proy = (d.proyectos || []).find((p) => p.proyecto_id === consultor.proyecto_id);
+    // el documento que fija el periodo: la Orden de Servicio (modalidad estándar) o la adenda al contrato (GF2026)
+    const k = (adenda && d.contratos.find((x) => x.contrato_id === adenda.contrato_id)) || contrato;
+    const contratacion = datosContratacion(k, adenda);
     return {
       consultor: { consultor_id: consultor.consultor_id, clave: consultor.clave, nombres: consultor.nombres, perfil: consultor.perfil },
-      contrato: contrato && { numero: contrato.numero, expediente: contrato.expediente },
+      contrato: k && { numero: k.numero, expediente: k.expediente, tipo_documento: k.tipo_documento || 'CONTRATO', fecha_notificacion: k.fecha_notificacion || null, plazo_dias: k.plazo_dias || null },
+      contratacion,
       proyecto: (proy && proy.nombre) || PROYECTO, area_tecnica: (proy && proy.area_tecnica) || AREA_TECNICA,
       periodo: per,
       resumen: { total_dias: actividades.reduce((s, a) => s + (Number(a.dias_habiles) || 0), 0), dias_periodo: per ? per.dias_habiles : null },
-      aprobacion: plan && plan.fecha_aprobacion ? { fecha: plan.fecha_aprobacion, suscripcion: (adenda && adenda.fecha_suscripcion) || null, dias: adenda && adenda.fecha_suscripcion ? aDia(plan.fecha_aprobacion) - aDia(adenda.fecha_suscripcion) : null } : null,
+      aprobacion: plan && plan.fecha_aprobacion ? (() => {
+        // días desde el documento que dio inicio al periodo: la notificación de la OS o la suscripción de la adenda
+        const base = contratacion && contratacion.base;
+        return { fecha: plan.fecha_aprobacion, suscripcion: base ? base.fecha : null, referencia: base ? base.texto : null, dias: base ? aDia(plan.fecha_aprobacion) - aDia(base.fecha) : null };
+      })() : null,
       plan: plan && {
         plan_id: plan.plan_id, estado: plan.estado, revision: plan.revision, area_usuaria: plan.area_usuaria || '', referencia_lb: plan.referencia_lb || '', supuestos: plan.supuestos || '',
         fecha_envio: plan.fecha_envio || null, fecha_aprobacion_jefe: plan.fecha_aprobacion_jefe || null, aprobado_jefe_por: plan.aprobado_jefe_por || null,

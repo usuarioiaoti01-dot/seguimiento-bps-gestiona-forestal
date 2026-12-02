@@ -88,6 +88,15 @@ test('supervisión diaria y conformidad de entregables, hasta concluir el proyec
   const a2 = (await admin('POST', `/api/formulacion/${cid}/actividades`, { descripcion: 'Desarrollar el portal', dias_plan: 20, entregable_servicio_id: e2.entregable_servicio_id, subactividades: [{ t: 'Módulo de consultas', d: 10, p: 'Código fuente' }, { t: 'Módulo de reportes', d: 10, p: 'Código fuente' }] })).cuerpo;
   assert.equal(a1.entregable_servicio_id, e1.entregable_servicio_id);
   for (const accion of ['ENVIAR', 'APROBAR_JEFE', 'APROBAR']) assert.equal((await admin('POST', `/api/formulacion/${cid}/transicion`, { accion, comentario: 'Conforme' })).estado, 200, accion);
+  // datos generales del plan: la Orden de Servicio (no «adenda») y los días desde su notificación hasta la aprobación
+  const aprobado = (await admin('GET', `/api/formulacion/${cid}`)).cuerpo;
+  assert.equal(aprobado.contratacion.tipo, 'ORDEN_SERVICIO');
+  assert.equal(aprobado.contratacion.texto, 'Orden de Servicio N.° OS-0777-2026');
+  assert.match(aprobado.contratacion.detalle, /^Notificada el \d\d\/\d\d\/\d{4} · plazo de 60 días calendario/);
+  assert.equal(aprobado.aprobacion.referencia, 'la notificación de la Orden de Servicio');
+  assert.equal(aprobado.aprobacion.suscripcion, haceDias(20));
+  assert.equal(aprobado.aprobacion.dias, 20);
+  assert.ok(aprobado.plan.fecha_aprobacion_jefe, 'queda la fecha del envío al Director de la OTI');
 
   // parte diario: validaciones
   const parte = (c, cuerpo) => c('POST', `/api/proyectos/${pid}/partes`, cuerpo);
@@ -115,7 +124,9 @@ test('supervisión diaria y conformidad de entregables, hasta concluir el proyec
   assert.ok(!est.alertas.some((a) => a.codigo === 'SIN_PARTE_DIARIO' && a.consultor_id === cid), 'con el parte de hoy desaparece la alerta');
 
   // rectificación: bajar el avance exige explicarlo
-  const corr = { ...basico, descripcion: 'Corrección: el plan de trabajo aún no tiene la mitad', rectifica_parte_id: ok.cuerpo.parte_id };
+  const corr = { ...basico, descripcion: 'Corrección: el plan de trabajo aún no tiene la mitad', rectifica_parte_id: ok.cuerpo.parte_id, motivo_rectificacion: 'Se revisó de nuevo con el profesional' };
+  const sinMotivo = await parte(ana.c, { ...corr, motivo_rectificacion: '' });
+  assert.equal(sinMotivo.estado, 400, 'rectificar exige el motivo');
   assert.equal((await parte(ana.c, { ...corr, items: [{ actividad_id: a1.actividad_id, avance: 40 }] })).estado, 400);
   const r2 = await parte(ana.c, { ...corr, items: [{ actividad_id: a1.actividad_id, avance: 40, comentario: 'Se había contado una sección que no estaba terminada' }] });
   assert.equal(r2.estado, 200, JSON.stringify(r2.cuerpo));
@@ -135,7 +146,7 @@ test('supervisión diaria y conformidad de entregables, hasta concluir el proyec
   let acc = await luis('GET', `/api/actividades/${a1.actividad_id}/acciones`);
   assert.equal(acc.estado, 200, JSON.stringify(acc.cuerpo));
   assert.equal(acc.cuerpo.ritmo.dias, 5); assert.equal(acc.cuerpo.ritmo.por_dia, 20, '5 días hábiles: cada día vale 20 %');
-  assert.equal(acc.cuerpo.acciones.length, 2, 'los partes del equipo con esta actividad también son registros de la actividad');
+  assert.equal(acc.cuerpo.acciones.length, 1, 'los partes del equipo con esta actividad también son registros de la actividad (el rectificado se reemplaza por su rectificación)');
   assert.equal(acc.cuerpo.puede_registrar, true);
   assert.equal((await luis('GET', `/api/proyectos/${pid}/partes`)).estado, 403, 'el profesional no ve los partes del proyecto');
   const subida = await fetch(`${base}/api/acciones/temporales`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-SGF': '1', 'X-Nombre': encodeURIComponent('avance.png'), Cookie: luis.cookie() }, body: PNG });
@@ -148,7 +159,7 @@ test('supervisión diaria y conformidad de entregables, hasta concluir el proyec
   assert.equal(hecha.estado, 200, JSON.stringify(hecha.cuerpo));
   assert.equal(hecha.cuerpo.evidencias.length, 1);
   acc = await luis('GET', `/api/actividades/${a1.actividad_id}/acciones`);
-  assert.equal(acc.cuerpo.acciones.length, 3);
+  assert.equal(acc.cuerpo.acciones.length, 2);
   assert.equal(acc.cuerpo.acciones[0].avance, 60); assert.equal(acc.cuerpo.acciones[0].registrado_por, 'luis.torres@serfor.gob.pe');
   assert.equal(acc.cuerpo.actividad.avance, 60, 'el avance queda en la actividad');
   const doc = acc.cuerpo.acciones[0].evidencias[0];
@@ -162,7 +173,37 @@ test('supervisión diaria y conformidad de entregables, hasta concluir el proyec
   assert.equal(previa.estado, 200, JSON.stringify(previa.cuerpo));
   const conPrevia = (await ana.c('GET', `/api/consultores/${cid}`)).cuerpo;
   assert.equal(String(conPrevia.actividades.find((a) => a.actividad_id === a1.actividad_id).inicio_real).slice(0, 10), haceDias(1));
-  assert.ok(conPrevia.acciones[a1.actividad_id].length >= 5, 'la ficha trae las acciones de cada actividad');
+  assert.ok(conPrevia.acciones[a1.actividad_id].length >= 4, 'la ficha trae las acciones de cada actividad');
+
+  // editar una acción: queda como corrección (otro parte que rectifica al original), con su motivo
+  const editar = (c, parte, cuerpo) => c('PUT', `/api/actividades/${a1.actividad_id}/acciones/${parte}`, cuerpo);
+  const total = (await luis('GET', `/api/actividades/${a1.actividad_id}/acciones`)).cuerpo.acciones.length;
+  let suya = (await luis('GET', `/api/actividades/${a1.actividad_id}/acciones`)).cuerpo.acciones.find((x) => x.parte_id === hecha.cuerpo.parte_id);
+  assert.equal(suya.puede_editar, true); assert.equal(suya.edita_avance, false, 'no es el último registro: su avance no se corrige');
+  assert.equal((await editar(luis, hecha.cuerpo.parte_id, { descripcion: 'Redacté y revisé la sección de cronograma' })).estado, 400, 'exige el motivo');
+  assert.equal((await editar(luis, hecha.cuerpo.parte_id, { motivo: 'Corrijo el avance', avance: 62 })).estado, 400, 'solo el último registro corrige el avance');
+  assert.equal((await editar(luis, previa.cuerpo.parte_id, { motivo: 'No es mía', descripcion: 'Intento de editar lo del equipo' })).estado, 403, 'el profesional solo edita lo que registró');
+  const correg = await editar(luis, hecha.cuerpo.parte_id, { motivo: 'Precisión del texto', descripcion: 'Redacté y revisé la sección de cronograma del plan', quitar: [doc.documento_id] });
+  assert.equal(correg.estado, 200, JSON.stringify(correg.cuerpo));
+  assert.deepEqual(correg.cuerpo.retirados, ['avance.png']);
+  acc = await luis('GET', `/api/actividades/${a1.actividad_id}/acciones`);
+  assert.equal(acc.cuerpo.acciones.length, total, 'la corrección reemplaza a la original en la lista');
+  suya = acc.cuerpo.acciones.find((x) => x.parte_id === correg.cuerpo.parte_id);
+  assert.equal(suya.corregida, true); assert.equal(suya.motivo_correccion, 'Precisión del texto');
+  assert.equal(suya.descripcion, 'Redacté y revisé la sección de cronograma del plan'); assert.equal(suya.avance, 60); assert.equal(suya.avance_anterior, hecha.cuerpo.items[0].avance_anterior);
+  assert.equal(suya.evidencias.length, 0, 'el documento retirado ya no se lista');
+  assert.ok(!acc.cuerpo.acciones.some((x) => x.parte_id === hecha.cuerpo.parte_id));
+  assert.equal(acc.cuerpo.actividad.avance, 65, 'corregir un registro anterior no cambia el avance vigente');
+  assert.equal((await editar(luis, hecha.cuerpo.parte_id, { motivo: 'Otra vez la original', descripcion: 'Ya fue corregida antes' })).estado, 404, 'la original ya no se edita');
+  const partes = (await ana.c('GET', `/api/proyectos/${pid}/partes?consultor_id=${cid}`)).cuerpo;
+  assert.deepEqual(partes.find((p) => p.parte_id === hecha.cuerpo.parte_id).rectificado_por, [correg.cuerpo.parte_id], 'la original sigue en Supervisión diaria, marcada como rectificada');
+  // el último registro sí corrige el avance de la actividad
+  const ult = await editar(ana.c, previa.cuerpo.parte_id, { motivo: 'El avance real era mayor', avance: 70 });
+  assert.equal(ult.estado, 200, JSON.stringify(ult.cuerpo));
+  acc = await luis('GET', `/api/actividades/${a1.actividad_id}/acciones`);
+  assert.equal(acc.cuerpo.actividad.avance, 70);
+  assert.equal(acc.cuerpo.acciones.find((x) => x.parte_id === ult.cuerpo.parte_id).avance_anterior, previa.cuerpo.items[0].avance_anterior);
+  assert.equal((await editar(beto.c, ult.cuerpo.parte_id, { motivo: 'Fuera del equipo', descripcion: 'Intento de corrección ajena' })).estado, 403);
 
   // entregable 1: presentado tarde, observado, subsanado y conforme
   const ent = async (n) => (await rev()).entregables.find((x) => x.numero === n);

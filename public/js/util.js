@@ -50,6 +50,11 @@ export const dia = (s) => Math.round(Date.parse(`${String(s).slice(0, 10)}T00:00
 const NIVEL = { PROFESIONAL: 1, LECTOR: 1, JEFE_PROYECTO: 2, EDITOR: 2, ADMIN: 3 };
 export const puede = (rol) => (NIVEL[estado.usuario?.rol] || 0) >= NIVEL[rol];
 export const esProfesional = () => estado.usuario?.rol === 'PROFESIONAL';
+/** Alertas cuya acción es del equipo del proyecto, no del profesional (p. ej. la conformidad de un entregable ya presentado). */
+export const ALERTAS_DEL_EQUIPO = ['CONFORMIDAD_FUERA_DE_PLAZO'];
+export const alertaDelEquipo = (a) => ALERTAS_DEL_EQUIPO.includes(a.codigo);
+/** Alertas altas que cuentan para quien mira: al profesional no se le cuentan las que debe resolver el equipo. */
+export const alertasAltas = (alertas) => (alertas || []).filter((a) => a.prioridad === 'ALTA' && !(esProfesional() && alertaDelEquipo(a))).length;
 export const NOMBRE_PERFIL = { ADMIN: 'Administrador', JEFE_PROYECTO: 'Jefe de Proyecto', PROFESIONAL: 'Profesional' };
 
 export const ETIQ = {
@@ -139,7 +144,7 @@ export function modal({ titulo, contenido, botones = [{ texto: 'Cerrar', valor: 
       <form class="cuerpo" novalidate>${contenido}</form>
       ${botones.length ? `<div class="pie">${botones.map((b, i) => `<button type="button" class="btn ${b.clase || ''}" data-i="${i}">${esc(b.texto)}</button>`).join('')}</div>` : ''}</div>`;
     const cerrar = (valor) => { velo.remove(); document.removeEventListener('keydown', tecla); resolver({ valor, form: velo.querySelector('form'), datos: datosForm(velo.querySelector('form')) }); };
-    const tecla = (e) => { if (e.key === 'Escape') cerrar(null); };
+    const tecla = (e) => { if (e.key === 'Escape' && velo === [...document.querySelectorAll('.velo')].pop()) cerrar(null); };
     document.addEventListener('keydown', tecla);
     velo.querySelector('.cerrar').onclick = () => cerrar(null);
     velo.addEventListener('mousedown', (e) => { if (e.target === velo) cerrar(null); });
@@ -230,6 +235,7 @@ export function avatarIA(tipo = 'general', tam = 40, etiqueta = false) {
 }
 
 export const ICONOS = {
+  casa: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/></svg>',
   tablero: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>',
   seguimiento: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>',
   adendas: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>',

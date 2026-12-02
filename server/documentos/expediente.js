@@ -6,6 +6,8 @@
  * - Pertenece al proyecto el documento con ese proyecto_id (el almacén lo resuelve al guardar desde el consultor).
  * - Vigente = la versión más alta de su (tipo, entidad, registro); las anteriores se devuelven marcadas como históricas.
  * - Los confidenciales (OS, notificación, resolución) solo salen si `verConfidencial`; si no, se cuentan aparte.
+ * - La observación y la conformidad de un entregable van justo después de su entregable presentado (`del_entregable`),
+ *   para que la interfaz las muestre anidadas bajo él.
  */
 
 const ORDEN_TIPOS = ['TDR', 'ORDEN_SERVICIO', 'CONTRATO', 'NOTIFICACION', 'ADENDA', 'PLAN_TRABAJO', 'ORIGEN_PLAN', 'ENTREGABLE', 'OBSERVACION', 'CONFORMIDAD', 'EVIDENCIA', 'INFORME_CIERRE', 'CARGA', 'OTRO'];
@@ -61,12 +63,19 @@ function construirExpediente({ documentos, datos, proyecto_id, partes = [], verC
     if (!u || Number(f.version) > Number(u.version) || (Number(f.version) === Number(u.version) && f.documento_id > u.documento_id)) ultima.set(k, f);
   }
   const vigentes = new Set([...ultima.values()].map((f) => f.documento_id));
+  // observación y conformidad de un entregable: se ordenan con su entregable (después de él)
+  const DEL_ENTREGABLE = ['ENTREGABLE', 'OBSERVACION', 'CONFORMIDAD'];
+  const delEntregable = (x) => x.entidad === 'entregable_servicio' && DEL_ENTREGABLE.includes(x.tipo);
+  const rango = (x) => ORDEN_TIPOS.indexOf(delEntregable(x) ? 'ENTREGABLE' : x.tipo);
+  const numEntregable = (x) => { const e = delEntregable(x) && entregables.get(x.entidad_id); return e ? Number(e.numero) || 0 : 0; };
   const filas = visibles.map((f) => ({
     documento_id: f.documento_id, tipo: f.tipo, tipo_nombre: NOMBRE_TIPO[f.tipo] || f.tipo, entidad: f.entidad, entidad_id: f.entidad_id,
     nombre: f.nombre_original, tipo_mime: f.tipo_mime, bytes: Number(f.bytes) || 0, version: Number(f.version) || 1, vigente: vigentes.has(f.documento_id),
     confidencial: !!f.confidencial, subido_por: f.subido_por || null, subido_en: f.subido_en || null, ...contexto(f),
-  })).sort((a, b) => ORDEN_TIPOS.indexOf(a.tipo) - ORDEN_TIPOS.indexOf(b.tipo)
+    del_entregable: delEntregable(f) && f.tipo !== 'ENTREGABLE' ? f.entidad_id : null,
+  })).sort((a, b) => rango(a) - rango(b)
     || String(a.profesional || '').localeCompare(String(b.profesional || ''))
+    || (delEntregable(a) && delEntregable(b) ? numEntregable(a) - numEntregable(b) || Number(a.entidad_id) - Number(b.entidad_id) || DEL_ENTREGABLE.indexOf(a.tipo) - DEL_ENTREGABLE.indexOf(b.tipo) : 0)
     || String(a.pertenece_a).localeCompare(String(b.pertenece_a), 'es', { numeric: true })
     || b.version - a.version || b.documento_id - a.documento_id);
 

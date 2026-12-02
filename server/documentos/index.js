@@ -140,14 +140,22 @@ function crearDocumentos({ servicio, repo, extraerConIA, dir, adendasPdf = null,
    * no pudo identificar o aplicar. Las actividades nuevas (que no están en el plan) no se crean solas: se informan.
    */
   async function actualizarDesdeArchivo({ buffer, nombre, usuario }) {
-    const salida = { archivo: nombre, aplicados: [], inconsistencias: [], registro: null };
+    const salida = { archivo: nombre, aplicados: [], inconsistencias: [], registro: null, formular: [] };
     let vista;
     try { vista = await previsualizar({ buffer, nombre, usuario, consultor_id: null }); } catch (e) {
       salida.inconsistencias.push({ motivo: e.message }); return salida; // ilegible: no se guarda ni se cambia nada
     }
     for (const r of vista.rechazadas) salida.inconsistencias.push({ hoja: r.hoja, fila: r.fila, motivo: r.motivo });
     const nuevas = vista.cambios.filter((c) => c.accion === 'CREAR' && c.entidad === 'actividad');
-    for (const c of nuevas) salida.inconsistencias.push({ fila: c.fila, referencia: c.etiqueta, motivo: 'No existe en el plan del profesional: la actividad nueva no se crea sola (agréguela en Formular Plan de Trabajo)' });
+    for (const c of nuevas) salida.inconsistencias.push({ fila: c.fila, referencia: c.etiqueta, motivo: 'No existe en el plan del profesional: la actividad nueva no se crea sola (revísela con el asistente de formulación o agréguela en Formular Plan de Trabajo)' });
+    // Profesionales con actividades que su plan aún no tiene: la interfaz ofrece el asistente de formulación con este
+    // mismo documento, que aplica las reglas de la formulación (hitos, entregables, días dentro del periodo, revisión).
+    const porClave = new Map();
+    for (const x of [...nuevas.map((c) => c.clave), ...vista.rechazadas.filter((r) => r.para_formular).map((r) => r.clave)]) if (x) porClave.set(x, (porClave.get(x) || 0) + 1);
+    if (porClave.size) {
+      const d = await servicio.datos(true);
+      salida.formular = [...porClave].map(([clave, n]) => { const c = d.consultores.find((x) => x.clave === clave && x.activo !== 0); return c && { consultor_id: c.consultor_id, clave: c.clave, nombres: c.nombres, actividades: n }; }).filter(Boolean);
+    }
     const ids = vista.cambios.filter((c) => !nuevas.includes(c)).map((c) => c.id);
     const carga = cargas.get(vista.carga_id);
     if (ids.length) {

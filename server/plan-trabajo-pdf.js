@@ -33,10 +33,11 @@ function generarPdfPlan(d) {
       ['Gestión del Proyecto', d.area_tecnica],
       ['Jefe de Proyecto', (p && p.aprobado_jefe_por) || '—'],
       ['Consultor / Programador', `${d.consultor.nombres}${d.consultor.perfil ? ` — ${d.consultor.perfil}` : ''}`],
-      ['Contrato / Adenda', per ? `Adenda N.° ${String(per.numero).padStart(2, '0')} al Contrato N.° ${d.contrato ? d.contrato.numero : '—'}` : (d.contrato ? d.contrato.numero : '—')],
+      d.contratacion ? [d.contratacion.tipo === 'ORDEN_SERVICIO' ? 'Orden de Servicio' : 'Contrato / Adenda', `${d.contratacion.texto}${d.contratacion.detalle ? ` · ${d.contratacion.detalle}` : ''}`]
+        : ['Contrato / Adenda', per ? `Adenda N.° ${String(per.numero).padStart(2, '0')} al Contrato N.° ${d.contrato ? d.contrato.numero : '—'}` : (d.contrato ? d.contrato.numero : '—')],
       ['Periodo de ejecución', per ? `Del ${ff(per.inicio)} al ${ff(per.fin)} · ${per.dias_habiles} días hábiles (${per.dias_calendario} días calendario)` : '—'],
       ...(!d.aprobacion && p && p.estado === 'EN_REVISION_ADMIN' ? [['Estado del plan', `Pendiente de aprobación del Administrador · aprobado por el Jefe de Proyecto${p.aprobado_jefe_por ? ` ${p.aprobado_jefe_por}` : ''}${p.fecha_aprobacion_jefe ? ` el ${ff(p.fecha_aprobacion_jefe)}` : ''}.`]] : []),
-      ...(d.aprobacion ? [['Aprobación del plan', `Aprobado el ${ff(d.aprobacion.fecha)}${d.aprobacion.dias !== null ? ` · ${d.aprobacion.dias} día(s) después de la suscripción de la adenda (${ff(d.aprobacion.suscripcion)})` : ''}`]] : []),
+      ...(d.aprobacion ? [['Aprobación del plan', `Aprobado el ${ff(d.aprobacion.fecha)}${d.aprobacion.dias !== null ? ` · ${d.aprobacion.dias} día(s) después de ${d.aprobacion.referencia || 'la suscripción de la adenda'} (${ff(d.aprobacion.suscripcion)})` : ''}`]] : []),
     ];
     const wEt = 170;
     doc.font('Helvetica-Bold').fontSize(11).fillColor('#000').text('DATOS GENERALES', x0, doc.y);

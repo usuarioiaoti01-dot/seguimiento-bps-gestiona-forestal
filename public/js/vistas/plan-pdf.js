@@ -74,7 +74,7 @@ export function abrirPlanDeTrabajo(c) {
     modal({
       titulo: nombre, ancho: 1100, botones: [], cerrarTexto: true,
       contenido: `<div class="mut2" style="margin-bottom:8px">${badge(p.estado)} ${esc(textoRevision(p))}${p.estado === 'OBSERVADO' && p.observacion_revision ? ` · ${esc(p.observacion_revision)}` : ''}</div>
-        <iframe src="${url}#navpanes=0&view=Fit" title="${esc(nombre)}" style="width:100%;height:68vh;border:1px solid var(--borde);border-radius:8px;background:var(--superficie-2)"></iframe>
+        <iframe src="${url}#navpanes=0&zoom=100" title="${esc(nombre)}" style="width:100%;height:68vh;border:1px solid var(--borde);border-radius:8px;background:var(--superficie-2)"></iframe>
         <div class="acciones" style="justify-content:space-between"><span class="mut2">Si el visor no se muestra, <a href="${url}" target="_blank" rel="noopener">abra el PDF en una pestaña nueva</a>.</span>
         ${editor ? `<span class="acciones"><button type="button" class="btn peq" id="b-reemplazar">Reemplazar PDF</button>${p.estado === 'APROBADO' ? '' : '<button type="button" class="btn peq prim" id="b-decidir">Aprobar u observar el plan</button>'}</span>` : ''}</div>`,
     });
@@ -113,9 +113,9 @@ export function verPlanPdf({ plan_id, titulo, aprobado = false }) {
   const url = `/api/planes/${plan_id}/pdf`;
   modal({
     titulo, ancho: 1400, botones: [], cerrarTexto: true,
-    // el visor ocupa el alto de la ventana y ajusta cada página completa (view=Fit): se ve entera, sin desplazarse dentro de ella
+    // el visor ocupa el alto de la ventana y abre el documento al 100 % (zoom=100): se lee a su tamaño real
     contenido: `<div class="mut2" style="margin-bottom:8px">${aprobado ? 'Plan Aprobado' : 'Plan de trabajo remitido al Administrador para su aprobación'}</div>
-      <iframe src="${url}#navpanes=0&view=Fit" title="${esc(titulo)}" class="visor-pdf"></iframe>
+      <iframe src="${url}#navpanes=0&zoom=100" title="${esc(titulo)}" class="visor-pdf"></iframe>
       <div class="acciones"><span class="mut2">Si el visor no se muestra, <a href="${url}" target="_blank" rel="noopener">abra el PDF en una pestaña nueva</a>.</span></div>`,
   });
 }

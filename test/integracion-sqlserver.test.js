@@ -183,7 +183,7 @@ test('flujo completo de la Orden de Servicio contra SQL Server', opciones, async
   assert.equal(ok.estado, 200, JSON.stringify(ok.cuerpo));
   assert.equal(ok.cuerpo.items.length, 2);
   assert.equal(ok.cuerpo.evidencias.length, 1);
-  const rect = await parte(ana.c, { ...basico, descripcion: 'Corrección del avance del plan de trabajo', rectifica_parte_id: ok.cuerpo.parte_id, items: [{ actividad_id: a1.actividad_id, avance: 40, comentario: 'Se contó una sección no terminada' }] });
+  const rect = await parte(ana.c, { ...basico, descripcion: 'Corrección del avance del plan de trabajo', rectifica_parte_id: ok.cuerpo.parte_id, motivo_rectificacion: 'Avance mal contado', items: [{ actividad_id: a1.actividad_id, avance: 40, comentario: 'Se contó una sección no terminada' }] });
   assert.equal(rect.estado, 200, JSON.stringify(rect.cuerpo));
   const partes = (await ana.c('GET', `/api/proyectos/${pid}/partes?consultor_id=${cid}`)).cuerpo;
   assert.equal(partes.length, 2);

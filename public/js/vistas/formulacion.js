@@ -1,5 +1,6 @@
 import { verPlanPdf } from './plan-pdf.js';
-import { api, estado, esc, ff, titulo, badge, puede, aviso, fallo, modal, esProfesional, avatarIA, ASISTENTES } from '../util.js';
+import { api, estado, esc, ff, titulo, badge, puede, aviso, fallo, modal, esProfesional, avatarIA, ASISTENTES, dia } from '../util.js';
+import { pistaAvance } from './acciones.js';
 import { abrirAsistentePlan } from './asistente-plan.js';
 import { nombreEntregable } from './orden-servicio.js';
 
@@ -38,20 +39,95 @@ const conHitos = (d, fila) => {
 const docsDe = (a) => (a.documentos || []).map((x) => `<a class="doc-pdf" href="/api/formulacion/actividades/${a.actividad_id}/documentos/${x.n}" target="_blank" rel="noopener" title="${esc(x.nombre)}">${esc(x.nombre)}</a>`).join(''); // [{ texto, dias, producto, inicio_plan, fin_plan }]
 const PENDIENTE_DE = { POR_REGISTRAR: 'Profesional', EN_FORMULACION: 'Profesional', EN_REVISION_JEFE: 'Jefe de Proyecto', OBSERVADO: 'Jefe de Proyecto', EN_REVISION_ADMIN: 'Administrador', APROBADO: '—' };
 
+/** Fecha de referencia: la de corte elegida o el día de hoy en Lima (aaaa-mm-dd). */
+const hoyRef = () => estado.corte || new Date().toLocaleDateString('en-CA', { timeZone: 'America/Lima' });
+const coma = (n) => String(Math.round(Number(n) * 10) / 10).replace('.', ',');
+
+/** Indicadores del plan: periodo (con lo transcurrido), días asignados frente al periodo y aprobación o etapa. */
+function indicadoresPlan(d, etapa) {
+  const per = d.periodo; const perm = d.permisos;
+  if (!per) return '';
+  const hoy = dia(hoyRef()); const i0 = dia(per.inicio); const i1 = dia(per.fin);
+  const trans = Math.min(100, Math.max(0, ((hoy - i0 + 1) / (i1 - i0 + 1)) * 100));
+  const txtTrans = hoy < i0 ? `Inicia en ${i0 - hoy} día${i0 - hoy === 1 ? '' : 's'}` : hoy > i1 ? 'Periodo concluido' : `${coma(trans)} % del periodo transcurrido`;
+  const tot = Number(d.resumen.total_dias) || 0; const dias = Number(per.dias_habiles) || 0;
+  const claseDias = tot > dias ? ' kpi-riesgo' : tot < dias && d.actividades.length ? ' kpi-alerta' : '';
+  const txtDias = !d.actividades.length ? 'Aún no hay actividades' : tot === dias ? 'Cuadra con el periodo de ejecución' : tot > dias ? `Excede el periodo en ${tot - dias} día${tot - dias === 1 ? '' : 's'}` : `Faltan ${dias - tot} día${dias - tot === 1 ? '' : 's'} por asignar`;
+  const ap = d.aprobacion;
+  return `<div class="plan-kpis form-kpis">
+    <div class="plan-kpi"><small>Periodo de ejecución</small><b class="num">${ff(per.inicio)} – ${ff(per.fin)}</b>${pistaAvance(trans)}<span class="mut2">${per.dias_habiles} días hábiles (${per.dias_calendario} calendario) · ${txtTrans}</span></div>
+    <div class="plan-kpi${claseDias}"><small>Días asignados a las actividades</small><b class="num">${tot} <span class="kpi-de">de ${dias}</span></b>${pistaAvance(dias ? Math.min(100, (tot / dias) * 100) : 0)}<span class="mut2">${txtDias}</span></div>
+    ${ap ? `<div class="plan-kpi"><small>Aprobación del plan</small><b class="num">${ff(ap.fecha)}</b><span class="mut2">${ap.dias !== null && ap.dias !== undefined ? `${ap.dias} día${ap.dias === 1 ? '' : 's'} después de ${esc(ap.referencia || 'la suscripción de la adenda')} (${ff(ap.suscripcion)})` : 'Plan aprobado'}</span></div>`
+    : `<div class="plan-kpi"><small>Etapa del plan</small><b>${esc(ETAPAS[etapa] || '—')}</b><span class="mut2">Pendiente de: ${esc(PENDIENTE_DE[perm.estado] || '—')}</span></div>`}
+  </div>`;
+}
+
+/**
+ * Línea de hitos: cada hito (entregable del TDR) en su tramo del periodo, con su fecha límite y la fecha de hoy, y una
+ * tarjeta por hito con sus actividades. Pulsar un hito despliega sus actividades en la tabla.
+ */
+function lineaHitos(d) {
+  const per = d.periodo;
+  const hitos = (d.hitos || []).filter((h) => h.numero !== null && h.numero !== undefined);
+  if (!per || !hitos.length || !d.actividades.length) return '';
+  const i0 = dia(per.inicio); const n = dia(per.fin) - i0 + 1; const hoy = dia(hoyRef());
+  const x = (f) => Math.min(100, Math.max(0, ((dia(f) - i0) / n) * 100));
+  const enPlan = d.permisos && d.permisos.estado === 'APROBADO';
+  const situacion = (h) => {
+    const acts = d.actividades.filter((a) => (a.hito_numero === null || a.hito_numero === undefined ? null : Number(a.hito_numero)) === Number(h.numero));
+    const conc = acts.filter((a) => a.estado === 'CONCLUIDA').length;
+    if (acts.length && conc === acts.length) return { clase: 'hecho', texto: 'Concluido', conc, total: acts.length };
+    if (h.inicio && dia(h.inicio) <= hoy && hoy <= dia(h.fin)) return { clase: 'actual', texto: 'En ejecución', conc, total: acts.length };
+    if (h.fin && dia(h.fin) < hoy) return { clase: enPlan ? 'pasado' : 'futuro', texto: enPlan ? 'Plazo del plan cumplido, con actividades abiertas' : 'Periodo anterior a hoy', conc, total: acts.length };
+    return { clase: 'futuro', texto: 'Por ejecutar', conc, total: acts.length };
+  };
+  const datos = hitos.map((h) => ({ h, s: situacion(h) }));
+  return `<div class="tarjeta linea-hitos"><div class="cab"><div><h2>LÍNEA DE HITOS</h2><span class="mut2">Cada hito es un entregable del TDR · pulse uno para ver sus actividades</span></div>
+      <span class="lh-ley"><span><i class="lh-c hecho"></i>Concluido</span><span><i class="lh-c actual"></i>En ejecución</span><span><i class="lh-c futuro"></i>Por ejecutar</span><span><i class="lh-lim"></i>Fecha límite</span></span></div>
+    <div class="cuerpo">
+      <div class="lh-pista" role="img" aria-label="Tramo de cada hito en el periodo del ${ff(per.inicio)} al ${ff(per.fin)}">
+        ${datos.filter(({ h }) => h.inicio).map(({ h, s }) => `<span class="lh-tramo ${s.clase}${h.excede ? ' excede' : ''}" style="left:${x(h.inicio)}%;width:${Math.max(0.8, ((dia(h.fin) - dia(h.inicio) + 1) / n) * 100)}%" title="${esc(h.titulo)}: ${ff(h.inicio)} – ${ff(h.fin)}">${Number(h.numero) === 0 ? 'H0' : `H${h.numero}`}</span>`).join('')}
+        ${datos.filter(({ h }) => h.fecha_limite && dia(h.fecha_limite) >= i0 && dia(h.fecha_limite) <= i0 + n - 1).map(({ h }) => `<span class="lh-limite" style="left:${x(h.fecha_limite) + 100 / n}%" title="Fecha límite del ${esc(h.titulo)}: ${ff(h.fecha_limite)}"></span>`).join('')}
+        ${hoy >= i0 && hoy < i0 + n ? `<span class="lh-hoy" style="left:${x(hoyRef()) + 50 / n}%"><b>${estado.corte ? 'Corte' : 'Hoy'} ${ff(hoyRef()).slice(0, 5)}</b></span>` : ''}
+      </div>
+      <div class="lh-escala mut2"><span>${ff(per.inicio)}</span><span>${ff(per.fin)}</span></div>
+      <div class="lh-tarjetas">${datos.map(({ h, s }) => `<button type="button" class="lh-hito ${s.clase}${h.excede ? ' excede' : ''}" data-ir-hito="${String(h.numero)}" ${h.actividades ? '' : 'disabled'} aria-label="${esc(h.titulo)}: ver sus actividades">
+          <span class="lh-num">${Number(h.numero) === 0 ? '0' : h.numero}</span>
+          <span class="lh-txt"><b>${esc(Number(h.numero) === 0 ? 'Plan de trabajo' : `Entregable ${h.numero}`)}</b>${h.nombre ? `<span class="lh-nom">${esc(nombreEntregable(h.nombre))}</span>` : ''}
+            <span class="lh-dat">${h.actividades ? `${h.actividades} actividad${h.actividades === 1 ? '' : 'es'} · ${h.dias} d háb.` : 'Sin actividades'}${h.fecha_limite ? ` · límite ${ff(h.fecha_limite)}${h.limite_referencial ? ' (ref.)' : ''}` : ''}</span>
+            <span class="lh-est">${s.total && (s.conc || enPlan) ? `${s.conc} de ${s.total} concluidas · ` : ''}${esc(s.texto)}${h.excede ? ' · <b class="bad">termina después de la fecha límite</b>' : ''}</span></span></button>`).join('')}</div>
+    </div></div>`;
+}
+
+/**
+ * Línea de estado bajo las etapas. Aprobado: sin insignia (la aprobación final va en el aviso, con su fecha) y con la
+ * fecha en que el Jefe de Proyecto lo envió para la aprobación del Director de la OTI. En revisión: la fecha del envío
+ * correspondiente.
+ */
+function estadoEnvio(estadoPlan, p) {
+  if (!p) return badge(estadoPlan);
+  const alDirector = p.fecha_aprobacion_jefe ? `Enviado para la aprobación del Director de la OTI el ${ff(p.fecha_aprobacion_jefe)}${p.aprobado_jefe_por ? ` por ${esc(p.aprobado_jefe_por)}` : ''}` : '';
+  if (estadoPlan === 'APROBADO') return alDirector ? `<span class="mut2">${alDirector}</span>` : '';
+  if (estadoPlan === 'EN_REVISION_ADMIN') return `${badge(estadoPlan)}${alDirector ? ` <span class="mut2">${alDirector}</span>` : ''}`;
+  return `${badge(estadoPlan)}${p.fecha_envio ? ` <span class="mut2">Enviado por el profesional el ${ff(p.fecha_envio)}</span>` : ''}`;
+}
+
 /** Formular Plan de Trabajo: el profesional entra a su plan; el Jefe de Proyecto y el Administrador ven la lista. */
 export async function vistaFormular(el, [id]) {
   if (esProfesional()) return formulario(el, estado.usuario.consultor_id);
   if (id) return formulario(el, Number(id));
   const e = await api('GET', `/estado${estado.corte ? `?corte=${estado.corte}` : ''}`);
-  titulo('FORMULAR PLAN DE TRABAJO', 'Plan de trabajo por profesional, con el periodo de su adenda vigente');
+  titulo('FORMULAR PLAN DE TRABAJO', 'Plan de trabajo por profesional, con el periodo de su Orden de Servicio o adenda vigente');
   el.innerHTML = `<div class="tarjeta"><div class="cab"><h2>Planes de trabajo</h2></div><div class="cuerpo sin tabla-env"><table>
-    <thead><tr><th>Profesional</th><th>Adenda vigente</th><th>Estado del plan</th><th>Pendiente de</th><th>Aprobación</th><th></th></tr></thead>
+    <thead><tr><th>Profesional</th><th>Periodo vigente</th><th>Estado del plan</th><th>Pendiente de</th><th>Aprobación</th><th></th></tr></thead>
     <tbody>${e.consultores.map((c) => {
     const est = c.plan ? c.plan.estado : 'POR_REGISTRAR';
     const v = c.vigencia.adenda_vigente;
+    const porOS = v && ['ORIGINAL', 'AMPLIACION'].includes(v.tipo_periodo);
+    const docV = !v ? '' : porOS ? `Orden de Servicio N.° ${esc(c.contrato || '')}${v.tipo_periodo === 'AMPLIACION' ? ` · Ampliación N.° ${String(v.numero).padStart(2, '0')}` : ''}` : `Adenda ${String(v.numero).padStart(2, '0')}`;
     return `<tr class="clic" data-id="${c.consultor_id}"><td><b>${esc(c.nombres)}</b> <span class="mut2">${esc(c.clave)}</span><br><span class="mut2">${esc(c.perfil || '')}</span></td>
-      <td class="num">${v ? `${ff(v.fecha_inicio)} – ${ff(c.vigencia.fin_vigencia)}<br><span class="mut2">Adenda ${String(v.numero).padStart(2, '0')}</span>` : '<span class="mut2">Sin adenda vigente</span>'}</td>
-      <td>${badge(est)}</td><td>${PENDIENTE_DE[est] || '—'}</td><td class="num">${c.plan && c.plan.fecha_aprobacion ? `${ff(c.plan.fecha_aprobacion)}${c.plan.dias_aprobacion !== null && c.plan.dias_aprobacion !== undefined ? `<br><span class="mut2">${c.plan.dias_aprobacion} día(s) tras la adenda</span>` : ''}` : '<span class="mut2">—</span>'}</td><td><button type="button" class="btn peq">Abrir</button></td></tr>`;
+      <td class="num">${v ? `${ff(v.fecha_inicio)} – ${ff(c.vigencia.fin_vigencia)}<br><span class="mut2">${docV}</span>` : '<span class="mut2">Sin periodo vigente</span>'}</td>
+      <td>${badge(est)}</td><td>${PENDIENTE_DE[est] || '—'}</td><td class="num">${c.plan && c.plan.fecha_aprobacion ? `${ff(c.plan.fecha_aprobacion)}${c.plan.dias_aprobacion !== null && c.plan.dias_aprobacion !== undefined ? `<br><span class="mut2">${c.plan.dias_aprobacion} día(s) tras ${porOS ? 'la notificación' : 'la adenda'}</span>` : ''}` : '<span class="mut2">—</span>'}</td><td><button type="button" class="btn peq">Abrir</button></td></tr>`;
   }).join('')}</tbody></table></div></div>
   <p class="mut2">Pulse un profesional para abrir su plan de trabajo. El plan se formula con la plantilla del cronograma de actividades; al enviarlo queda fijo y sigue las etapas de revisión.</p>`;
   el.querySelector('tbody').onclick = (ev) => { const tr = ev.target.closest('tr.clic'); if (tr) location.hash = `#/formular/${tr.dataset.id}`; };
@@ -79,19 +155,21 @@ async function formulario(el, consultorId) {
     el.innerHTML = `
     <div class="tarjeta"><div class="cuerpo">
       <div class="etapas">${ETAPAS.map((t, i) => `<span class="etapa ${i < etapa ? 'hecha' : i === etapa ? 'actual' : ''}"><i>${i + 1}</i>${esc(t)}</span>`).join('')}</div>
-      <div style="margin-top:10px">${badge(perm.estado)}${p && p.fecha_envio ? ` <span class="mut2">Enviado el ${ff(p.fecha_envio)}</span>` : ''}</div>
+      <div style="margin-top:10px">${estadoEnvio(perm.estado, p)}</div>
       ${aviso1}</div></div>
 
     <div class="tarjeta"><div class="cab"><h2>DATOS GENERALES</h2></div>
-      <div class="cuerpo sin"><table class="tabla-datos"><tbody>
-        <tr><th>Proyecto</th><td>${esc(d.proyecto)}</td></tr>
-        <tr><th>Gestión del Proyecto</th><td>${esc(d.area_tecnica)}</td></tr>
-        <tr><th>Jefe de Proyecto</th><td>${p && p.aprobado_jefe_por ? esc(p.aprobado_jefe_por) : '<span class="mut2">Se registra al aprobar el plan</span>'}</td></tr>
-        <tr><th>Consultor / Programador</th><td>${esc(d.consultor.nombres)}${d.consultor.perfil ? ` — ${esc(d.consultor.perfil)}` : ''}</td></tr>
-        <tr><th>Contrato / Adenda</th><td>${per ? `Adenda N.° ${String(per.numero).padStart(2, '0')} al Contrato N.° ${esc(d.contrato ? d.contrato.numero : '—')}` : esc(d.contrato ? d.contrato.numero : '—')}</td></tr>
-        <tr><th>Periodo de ejecución</th><td>${per ? `<b>Del ${ff(per.inicio)} al ${ff(per.fin)}</b> · ${per.dias_habiles} días hábiles (${per.dias_calendario} días calendario)` : '—'}</td></tr>
-        ${d.aprobacion ? `<tr><th>Aprobación del plan</th><td><b>Aprobado el ${ff(d.aprobacion.fecha)}</b>${d.aprobacion.dias !== null ? ` · ${d.aprobacion.dias} día(s) después de la suscripción de la adenda (${ff(d.aprobacion.suscripcion)})` : ''}</td></tr>` : ''}
-      </tbody></table></div></div>
+      <div class="cuerpo datos-plan">
+        <dl class="ficha-datos">
+          <div><dt>Proyecto</dt><dd>${esc(d.proyecto)}</dd></div>
+          <div><dt>Gestión del proyecto</dt><dd>${esc(d.area_tecnica)}</dd></div>
+          <div><dt>Jefe de proyecto</dt><dd>${p && p.aprobado_jefe_por ? esc(p.aprobado_jefe_por) : '<span class="mut2">Se registra al aprobar el plan</span>'}</dd></div>
+          <div><dt>Consultor / programador</dt><dd>${esc(d.consultor.nombres)}${d.consultor.perfil ? `<small>${esc(d.consultor.perfil)}</small>` : ''}</dd></div>
+          <div><dt>${esc(d.contratacion ? d.contratacion.rotulo : 'Contrato / adenda')}</dt><dd>${d.contratacion ? `${esc(d.contratacion.texto)}${d.contratacion.detalle ? `<small>${esc(d.contratacion.detalle)}</small>` : ''}` : esc(d.contrato ? d.contrato.numero : '—')}</dd></div>
+        </dl>
+        ${indicadoresPlan(d, etapa)}
+      </div></div>
+${lineaHitos(d)}
 
     <div class="tarjeta"><div class="cab"><h2>ACTIVIDADES</h2><span class="acciones">${p && p.tiene_pdf && !esProfesional() && ['EN_REVISION_ADMIN', 'APROBADO'].includes(perm.estado) ? '<button type="button" class="btn peq" id="b-ver-pdf">Ver PDF del plan</button>' : ''}${p && p.documento_origen ? '<button type="button" class="btn peq" id="b-origen" title="Documento con el que se registró el plan">Documento de origen</button>' : ''}${ed && per ? `<button type="button" class="btn peq btn-asist" id="b-asistente" title="${ASISTENTES.formulacion.lema}">${avatarIA('formulacion', 20)}${ASISTENTES.formulacion.nombre}</button>` : ''}${ed && per ? '<button type="button" class="btn peq" id="b-importar" title="Registrar un plan ya elaborado en un documento: Excel, CSV, PDF o Word">Registrar plan desde documento</button><input type="file" id="f-plan" accept=".xlsx,.csv,.pdf,.docx" hidden><button type="button" class="btn peq" id="b-agregar">Agregar actividad</button>' : ''}${perm.puedeDevolver ? '<button type="button" class="btn peq" id="b-devolver" title="El plan vuelve al profesional para que lo modifique o complemente">Devolver al profesional</button>' : ''}${perm.puedeAprobarJefe ? '<button type="button" class="btn peq prim" id="b-aprobar-jefe">Aprobar plan propuesto</button>' : ''}</span></div>
       ${ed && per && !d.actividades.length ? `<div class="cuerpo"><div class="opciones-plan">
@@ -304,6 +382,14 @@ async function formulario(el, consultorId) {
     const todos = (plegar) => { el.querySelectorAll('.hito-cab').forEach((c) => { if (!c.querySelector('[data-plegar-hito]').disabled) plegarHito(c, plegar); }); recordar(); };
     on('#b-plegar-hitos', () => todos(true));
     on('#b-desplegar-hitos', () => todos(false));
+    el.querySelectorAll('[data-ir-hito]').forEach((b) => {
+      b.onclick = () => {
+        const cab = el.querySelector(`.hito-cab[data-hito="${b.dataset.irHito}"]`); if (!cab) return;
+        if (cab.classList.contains('plegado')) { plegarHito(cab, false); recordar(); }
+        cab.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+        cab.querySelector('[data-plegar-hito]').focus({ preventScroll: true });
+      };
+    });
     el.querySelectorAll('[name=supuestos]').forEach((c) => { if (!c.disabled) autoguardar(c); });
     on('#b-agregar', () => pedirActividad(null));
     on('#b-importar', () => el.querySelector('#f-plan').click());

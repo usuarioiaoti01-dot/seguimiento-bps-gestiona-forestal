@@ -3,13 +3,15 @@
  * (o en una de sus subactividades), el avance que alcanzó y los documentos que lo respaldan (PDF, Word o imagen).
  * Cada registro queda grabado en la actividad (puede haber varios) y el equipo lo ve también en Supervisión diaria.
  * La aplicación calcula cuánto vale un día de trabajo (100 % ÷ días hábiles del plan) y sugiere el avance.
+ * Una acción se puede editar: queda como una corrección (otro registro que reemplaza al original, con su motivo).
  */
-import { api, estado, esc, ff, badge, aviso, fallo, modal, titulo, esProfesional } from '../util.js';
+import { api, estado, esc, ff, badge, aviso, fallo, modal, titulo, esProfesional, accionesCabecera, dia as nDia } from '../util.js';
 import { ordenarPorPendientes, enSeguimiento } from './consultor.js';
 
 const ACEPTA = '.pdf,.docx,.jpg,.jpeg,.png';
 const MAX_DOCS = 10;
 const num = (n) => String(Math.round(Number(n) * 100) / 100).replace('.', ',');
+const dia = (s) => String(s || '').slice(0, 10);
 
 async function subirDocumento(archivo) {
   const r = await fetch('/api/acciones/temporales', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-SGF': '1', 'X-Nombre': encodeURIComponent(archivo.name) }, body: archivo, credentials: 'same-origin' });
@@ -22,14 +24,14 @@ async function subirDocumento(archivo) {
  * Visor del documento de una acción, dentro de la aplicación: PDF e imagen en línea; Word como texto (el navegador no
  * muestra .docx). Siempre con la opción de descargar el original.
  */
-export async function verDocumento(e) {
+export async function verDocumento(e, { titulo: tituloVentana = null, subtitulo = '' } = {}) {
   const url = `/api/documentos/${e.documento_id}/archivo`;
   const descargar = `<a href="${url}?descargar=1" download>Descargar el original</a>`;
   const esPdf = /pdf/i.test(e.tipo_mime || '') || /\.pdf$/i.test(e.nombre);
   const esImagen = /^image\//i.test(e.tipo_mime || '') || /\.(jpe?g|png)$/i.test(e.nombre);
   const esWord = /wordprocessingml/i.test(e.tipo_mime || '') || /\.docx$/i.test(e.nombre);
   let cuerpo;
-  if (esPdf) cuerpo = `<iframe src="${url}#navpanes=0&view=Fit" title="${esc(e.nombre)}" class="visor-pdf"></iframe>`;
+  if (esPdf) cuerpo = `<iframe src="${url}#navpanes=0&zoom=100" title="${esc(e.nombre)}" class="visor-pdf"></iframe>`;
   else if (esImagen) cuerpo = `<div class="visor-imagen"><img src="${url}" alt="${esc(e.nombre)}"></div>`;
   else if (esWord) {
     try {
@@ -37,28 +39,78 @@ export async function verDocumento(e) {
       cuerpo = c.texto.trim() ? `<pre class="visor-texto">${esc(c.texto)}</pre>` : '<p class="vacio">El documento Word no tiene texto para mostrar.</p>';
     } catch (err) { cuerpo = `<p class="vacio">No se pudo leer el documento: ${esc(err.message)}</p>`; }
   } else cuerpo = '<p class="vacio">Este formato no se puede mostrar en la aplicación.</p>';
-  await modal({ titulo: e.nombre, ancho: esPdf ? 1400 : 900, botones: [], textoCerrar: 'Salir',
-    contenido: `${cuerpo}<div class="acciones" style="margin-top:8px"><span class="mut2">${esPdf ? 'Si el visor no muestra el PDF, el archivo puede estar dañado: ' : ''}${descargar}</span></div>` });
+  await modal({ titulo: tituloVentana || e.nombre, ancho: esPdf ? 1400 : 900, botones: [], textoCerrar: 'Salir',
+    contenido: `${subtitulo ? `<div class="mut2" style="margin-bottom:8px">${esc(subtitulo)}</div>` : ''}${cuerpo}<div class="acciones" style="margin-top:8px"><span class="mut2">${esPdf ? 'Si el visor no muestra el PDF, el archivo puede estar dañado: ' : ''}${descargar}</span></div>` });
 }
 
-/** Ventana de las acciones de una actividad: registrar (si se puede) y ver las ya registradas. */
-export async function abrirAcciones(actividad_id, { alCerrar } = {}) {
+// ---------------------------------------------------------------- desplegable de acciones (ficha y «Registrar acciones»)
+/** Variación del avance que dejó una acción, en puntos porcentuales (null en el primer registro de la actividad). */
+const variacion = (x) => (x.avance_anterior === null || x.avance_anterior === undefined ? null : Math.round((Number(x.avance) - Number(x.avance_anterior)) * 100) / 100);
+const chipVariacion = (x) => {
+  const v = variacion(x);
+  if (v === null) return '<span class="acc-var inicial" title="Primer registro de la actividad">inicio</span>';
+  return `<span class="acc-var${v < 0 ? ' baja' : v === 0 ? ' cero' : ''}" title="Avance ${num(x.avance_anterior)} % → ${num(x.avance)} % (puntos porcentuales)">${v > 0 ? '+' : ''}${num(v)} pp</span>`;
+};
+
+/** Botón «▸ N acciones registradas» de una actividad (vacío si no tiene). */
+export function botonAccionesMini(acciones, actividad_id, abierta) {
+  if (!acciones.length) return '';
+  const n = acciones.length;
+  return `<button type="button" class="btn peq acc-toggle" data-acctoggle="${actividad_id}" aria-expanded="${abierta}" title="Mostrar u ocultar las acciones registradas">${abierta ? '▾' : '▸'} ${n} accion${n === 1 ? '' : 'es'} registrada${n === 1 ? '' : 's'}</button>`;
+}
+
+/**
+ * Línea de tiempo de las acciones de una actividad (en el orden que da el servidor: la más reciente arriba): fecha,
+ * variación del avance, lo hecho, documentos, avance alcanzado, quién la registró y, si se puede, «Editar».
+ * `limite`: cuántas mostrar (0 = todas).
+ */
+export function listaAcciones(acciones, actividad_id, { editable = false, limite = 0 } = {}) {
+  const ver = limite ? acciones.slice(0, limite) : acciones;
+  return `<ol class="acc-mini acc-linea">${ver.map((x) => `<li>
+      <span class="acc-mini-f"><b class="num">${ff(x.fecha)}</b>${chipVariacion(x)}</span>
+      <span class="acc-mini-t">${x.subactividad_indice !== null ? `<span class="mut2">Subactividad ${esc(x.numero)}</span>` : ''}<span class="acc-mini-txt">${esc(x.descripcion)}</span>${x.comentario ? `<small class="mut2">Motivo de la baja: ${esc(x.comentario)}</small>` : ''}${x.corregida ? `<small class="acc-corregida">Corregida${x.motivo_correccion ? `: ${esc(x.motivo_correccion)}` : ''}</small>` : ''}${x.evidencias.length ? `<span class="acc-mini-docs">${x.evidencias.map((e) => `<button type="button" class="enlace acc-doc" data-doc="${e.documento_id}" data-acc="${actividad_id}" title="Ver el documento">${esc(e.nombre)}</button>`).join('')}</span>` : ''}</span>
+      <span class="num acc-mini-av" title="Avance alcanzado"><b>${num(x.avance)} %</b></span>
+      <span class="mut2 acc-mini-quien">${esc(x.registrado_por || '')}</span>
+      <span class="acc-mini-ed">${editable && x.puede_editar ? `<button type="button" class="btn peq" data-accedit="${x.parte_id}" data-acc="${actividad_id}" title="Editar esta acción (queda como corrección, con su motivo)">Editar</button>` : ''}</span></li>`).join('')}</ol>`;
+}
+
+/** Fila desplegada de una tabla con la línea de tiempo de las acciones de una actividad. */
+export function filaAccionesMini(acciones, actividad_id, { antes = 1, columnas = 7, editable = false } = {}) {
+  return `<tr class="acc-desplegable" data-accde="${actividad_id}">${antes ? `<td colspan="${antes}"></td>` : ''}<td colspan="${columnas}">${listaAcciones(acciones, actividad_id, { editable })}</td></tr>`;
+}
+
+/** Conecta el botón del desplegable, los documentos y «Editar» dentro de `cont` (tablas y tarjetas). */
+export function conectarAccionesMini(cont, accionesPor, { alternar, alCerrar }) {
+  cont.querySelectorAll('[data-acctoggle]').forEach((b) => { b.onclick = () => alternar(Number(b.dataset.acctoggle)); });
+  cont.querySelectorAll('.acc-mini [data-doc]').forEach((b) => {
+    b.onclick = () => { const e = ((accionesPor || {})[b.dataset.acc] || []).flatMap((x) => x.evidencias).find((y) => y.documento_id === Number(b.dataset.doc)); if (e) verDocumento(e); };
+  });
+  cont.querySelectorAll('.acc-mini [data-accedit]').forEach((b) => {
+    b.onclick = () => abrirAcciones(Number(b.dataset.acc), { editar: Number(b.dataset.accedit), alCerrar });
+  });
+}
+
+// ---------------------------------------------------------------- ventana de acciones de una actividad
+/**
+ * Ventana de las acciones de una actividad: registrar (si se puede), ver las ya registradas y editarlas.
+ * `editar`: parte_id de la acción que se abre directamente en edición.
+ */
+export async function abrirAcciones(actividad_id, { alCerrar, editar } = {}) {
   let info;
   try { info = await api('GET', `/actividades/${actividad_id}/acciones`); } catch (err) { fallo(err); return; }
-  let registradas = 0;
+  let cambios = 0;
+  let editando = editar ? info.acciones.find((x) => x.parte_id === editar && x.puede_editar) || null : null;
+  if (editar && !editando) aviso('Esa acción ya no se puede editar (pudo ser corregida por otro usuario)', 'error');
   const cerrada = modal({ titulo: 'ACCIONES EJECUTADAS', ancho: 820, botones: [], textoCerrar: 'Salir', contenido: '<div class="acc-vent" id="acc-vent"></div>' });
   const caja = document.querySelector('.velo:last-of-type #acc-vent');
-  let docs = []; // [{ token, nombre }]
+  let docs = []; // documentos nuevos: [{ token, nombre }]
+  let retirar = new Set(); // documentos que se retiran al editar (documento_id)
 
   const ritmoDe = (sub) => (sub === '' || sub === null || sub === undefined ? info.ritmo : info.subactividades[Number(sub)].ritmo);
-  const pintar = () => {
-    const a = info.actividad;
-    const subs = info.subactividades;
-    caja.innerHTML = `
-      <div class="acc-cab"><div><b>${esc(a.numero)}. ${esc(a.descripcion)}</b>
-        <div class="mut2">Plan ${ff(a.inicio_plan)} – ${ff(a.fin_plan)}${a.inicio_real ? ` · Real ${ff(a.inicio_real)} – ${a.fin_real ? ff(a.fin_real) : '…'}` : ''}</div></div>${badge(a.estado)}</div>
-      <div class="acc-ritmo" id="acc-ritmo"></div>
-      ${info.puede_registrar ? `<fieldset class="acc-form"><legend>Registrar una acción</legend>
+
+  const formRegistrar = () => {
+    const a = info.actividad; const subs = info.subactividades;
+    return `<fieldset class="acc-form"><legend>Registrar una acción</legend>
         <div class="rejilla-2">
           ${subs.length ? `<div class="campo"><label for="acc-sub">Subactividad</label><select id="acc-sub" name="sub">${subs.map((s) => `<option value="${s.indice}">${esc(a.numero)}.${s.indice + 1} ${esc(s.texto.slice(0, 70))} (${num(s.avance)} %)</option>`).join('')}</select></div>` : ''}
           <div class="campo"><label for="acc-fecha">Fecha en que se ejecutó</label><input type="date" id="acc-fecha" name="fecha" value="${info.hoy}" max="${info.hoy}"></div>
@@ -71,21 +123,52 @@ export async function abrirAcciones(actividad_id, { alCerrar } = {}) {
         </div>
         <div class="campo" id="c-baja" hidden><label for="acc-baja">Motivo de la baja del avance</label><input id="acc-baja" name="motivo_baja" maxlength="500" placeholder="El avance baja respecto del último registrado: explique por qué"></div>
         <div class="campo" id="c-just" hidden><label for="acc-just">Justificación del registro tardío</label><textarea id="acc-just" name="justificacion" maxlength="500" rows="2" placeholder="Obligatoria si la acción es de hace más de ${info.parte_dias_atras} días hábiles"></textarea></div>
-        <div class="campo"><label>Documentos de respaldo <span class="mut2">(PDF, Word o imagen JPG/PNG; hasta ${MAX_DOCS}, 15 MB cada uno)</span></label>
-          <div class="acc-docs"><button type="button" class="btn peq" id="acc-adjuntar">Adjuntar documento</button><input type="file" id="acc-arch" accept="${ACEPTA}" multiple hidden><ul id="acc-lista" class="acc-lista-docs"></ul></div></div>
+        ${campoDocs()}
         <div class="acc-pie"><button type="button" class="btn prim" id="acc-registrar">Registrar acción</button></div>
-      </fieldset>` : `<div class="alerta"><div class="t">No se pueden registrar acciones</div><div class="d">${esc(info.motivo_no)}</div></div>`}
-      <h3 class="acc-h">Registros de la actividad <span class="mut2">(${info.acciones.length})</span></h3>
-      ${info.acciones.length ? `<ol class="acc-historial">${info.acciones.map((x) => `<li>
+      </fieldset>`;
+  };
+
+  const formEditar = (x) => `<fieldset class="acc-form acc-editando"><legend>Editar la acción del ${ff(x.fecha)}</legend>
+        <p class="mut2 acc-nota">La acción original no se borra: queda en el historial y esta edición la reemplaza como corrección, con el motivo que indique.</p>
+        ${x.subactividad_indice !== null ? `<div class="campo"><label>Subactividad</label><div class="acc-fijo">${esc(x.numero)}</div></div>` : ''}
+        <div class="rejilla-2">
+          <div class="campo"><label for="acc-fecha">Fecha en que se ejecutó</label><input type="date" id="acc-fecha" name="fecha" value="${dia(x.fecha)}" max="${info.hoy}"></div>
+          <div class="campo"><label for="acc-av">Avance alcanzado (%)</label><input type="number" id="acc-av" name="avance" min="0" max="100" step="0.5" class="num" value="${x.avance}"${x.edita_avance ? '' : ' disabled'}>
+            ${x.edita_avance ? '' : '<small class="mut2">Solo el último registro de la actividad corrige el avance (es el que fija su avance vigente).</small>'}</div>
+        </div>
+        <div class="campo"><label for="acc-desc">Acciones ejecutadas</label><textarea id="acc-desc" name="descripcion" maxlength="2000" rows="4">${esc(x.descripcion)}</textarea></div>
+        <div class="campo" id="c-just" hidden><label for="acc-just">Justificación del registro tardío</label><textarea id="acc-just" name="justificacion" maxlength="500" rows="2" placeholder="La nueva fecha es anterior: justifique si es de hace más de ${info.parte_dias_atras} días hábiles">${esc(x.justificacion || '')}</textarea></div>
+        ${x.evidencias.length ? `<div class="campo"><label>Documentos de la acción</label><ul class="acc-lista-docs" id="acc-existentes">${x.evidencias.map((e) => `<li class="${retirar.has(e.documento_id) ? 'retirado' : ''}"><button type="button" class="enlace" data-doc="${e.documento_id}">${esc(e.nombre)}</button><button type="button" class="btn peq fantasma" data-retirar="${e.documento_id}">${retirar.has(e.documento_id) ? 'Conservar' : 'Retirar'}</button></li>`).join('')}</ul></div>` : ''}
+        ${campoDocs('Agregar documentos')}
+        <div class="campo"><label for="acc-motivo">Motivo de la corrección</label><input id="acc-motivo" name="motivo" maxlength="500" placeholder="Por qué se corrige esta acción (mínimo 5 caracteres)"></div>
+        <div class="acc-pie"><button type="button" class="btn" id="acc-cancelar">Cancelar edición</button><button type="button" class="btn prim" id="acc-guardar">Guardar corrección</button></div>
+      </fieldset>`;
+
+  const campoDocs = (rotulo = 'Documentos de respaldo') => `<div class="campo"><label>${rotulo} <span class="mut2">(PDF, Word o imagen JPG/PNG; hasta ${MAX_DOCS}, 15 MB cada uno)</span></label>
+          <div class="acc-docs"><button type="button" class="btn peq" id="acc-adjuntar">Adjuntar documento</button><input type="file" id="acc-arch" accept="${ACEPTA}" multiple hidden><ul id="acc-lista" class="acc-lista-docs"></ul></div></div>`;
+
+  const pintar = () => {
+    const a = info.actividad;
+    caja.innerHTML = `
+      <div class="acc-cab"><div><b>${esc(a.numero)}. ${esc(a.descripcion)}</b>
+        <div class="mut2">Plan ${ff(a.inicio_plan)} – ${ff(a.fin_plan)}${a.inicio_real ? ` · Real ${ff(a.inicio_real)} – ${a.fin_real ? ff(a.fin_real) : '…'}` : ''}</div></div>${badge(a.estado)}</div>
+      <div class="acc-ritmo" id="acc-ritmo"></div>
+      ${editando ? formEditar(editando) : info.puede_registrar ? formRegistrar() : `<div class="alerta"><div class="t">No se pueden registrar acciones</div><div class="d">${esc(info.motivo_no)}</div></div>`}
+      ${editando || info.puede_registrar ? '' : `<h3 class="acc-h">Registros de la actividad <span class="mut2">(${info.acciones.length})</span></h3>
+      ${info.acciones.length ? `<ol class="acc-historial">${info.acciones.map((x) => `<li class="${editando && editando.parte_id === x.parte_id ? 'en-edicion' : ''}">
         <div class="acc-reg-cab"><b class="num">${ff(x.fecha)}</b>${x.subactividad_indice !== null ? `<span class="mut2">Subactividad ${esc(x.numero)}</span>` : ''}
           <span class="num acc-delta">${x.avance_anterior !== null ? `${num(x.avance_anterior)} % → ` : ''}<b>${num(x.avance)} %</b></span></div>
         <div class="acc-reg-txt">${esc(x.descripcion)}</div>
         ${x.comentario ? `<div class="mut2">Motivo de la baja: ${esc(x.comentario)}</div>` : ''}${x.justificacion ? `<div class="mut2">Registro tardío: ${esc(x.justificacion)}</div>` : ''}
+        ${x.corregida ? `<div class="acc-corregida">Corregida${x.motivo_correccion ? `: ${esc(x.motivo_correccion)}` : ''}</div>` : ''}
         ${x.evidencias.length ? `<div class="acc-reg-docs">${x.evidencias.map((e) => `<button type="button" class="enlace" data-doc="${e.documento_id}" title="Ver el documento">${esc(e.nombre)}</button>`).join('')}</div>` : ''}
-        <div class="mut2 acc-reg-pie">Registrado por ${esc(x.registrado_por || '—')}${x.registrado_en ? ` el ${ff(x.registrado_en)}` : ''}</div></li>`).join('')}</ol>`
-        : '<p class="vacio">Aún no hay acciones registradas en esta actividad.</p>'}`;
+        <div class="mut2 acc-reg-pie">${x.corregida ? `Registrado por ${esc(x.registrado_original_por || '—')} · corregido por ${esc(x.registrado_por || '—')}${x.registrado_en ? ` el ${ff(x.registrado_en)}` : ''}` : `Registrado por ${esc(x.registrado_por || '—')}${x.registrado_en ? ` el ${ff(x.registrado_en)}` : ''}`}</div></li>`).join('')}</ol>`
+        : '<p class="vacio">Aún no hay acciones registradas en esta actividad.</p>'}`}`;
     conectar();
+    if (editando) { const f = caja.querySelector('.acc-editando'); if (f) f.scrollIntoView({ block: 'nearest' }); }
   };
+
+  const recargar = async () => { info = await api('GET', `/actividades/${actividad_id}/acciones`); };
 
   function conectar() {
     const $ = (s) => caja.querySelector(s);
@@ -93,7 +176,7 @@ export async function abrirAcciones(actividad_id, { alCerrar } = {}) {
       b.onclick = () => { const e = info.acciones.flatMap((x) => x.evidencias).find((y) => y.documento_id === Number(b.dataset.doc)); if (e) verDocumento(e); };
     });
     const pintarRitmo = () => {
-      const sub = $('#acc-sub') ? $('#acc-sub').value : '';
+      const sub = editando ? editando.subactividad_indice : $('#acc-sub') ? $('#acc-sub').value : '';
       const r = ritmoDe(sub);
       $('#acc-ritmo').innerHTML = `
         <div><small>Duración en el plan</small><b class="num">${r.dias} día${r.dias === 1 ? '' : 's'} háb.</b></div>
@@ -102,7 +185,28 @@ export async function abrirAcciones(actividad_id, { alCerrar } = {}) {
         <div><small>Avance registrado</small><b class="num">${num(r.avance)} %</b>${r.avance < r.esperado ? '<span class="acc-atraso">por debajo de lo programado</span>' : '<span class="acc-al-dia">al día</span>'}</div>`;
       return r;
     };
-    if (!info.puede_registrar) { pintarRitmo(); return; }
+    if (!editando && !info.puede_registrar) { pintarRitmo(); return; }
+    pintarRitmo();
+
+    // documentos nuevos (registro y edición)
+    const pintarDocs = () => {
+      $('#acc-lista').innerHTML = docs.map((x, i) => `<li><span>${esc(x.nombre)}</span><button type="button" class="btn peq fantasma" data-quitar="${i}" aria-label="Quitar ${esc(x.nombre)}">Quitar</button></li>`).join('');
+      $('#acc-lista').querySelectorAll('[data-quitar]').forEach((b) => { b.onclick = () => { docs.splice(Number(b.dataset.quitar), 1); pintarDocs(); }; });
+      const conservados = editando ? editando.evidencias.filter((e) => !retirar.has(e.documento_id)).length : 0;
+      $('#acc-adjuntar').disabled = conservados + docs.length >= MAX_DOCS;
+    };
+    pintarDocs();
+    $('#acc-adjuntar').onclick = () => $('#acc-arch').click();
+    $('#acc-arch').onchange = async () => {
+      const conservados = editando ? editando.evidencias.filter((e) => !retirar.has(e.documento_id)).length : 0;
+      const archivos = [...$('#acc-arch').files].slice(0, MAX_DOCS - conservados - docs.length); $('#acc-arch').value = '';
+      for (const f of archivos) {
+        try { const t = await subirDocumento(f); docs.push({ token: t.token, nombre: t.nombre }); pintarDocs(); } catch (err) { aviso(`${f.name}: ${err.message}`, 'error'); }
+      }
+    };
+
+    if (editando) { conectarEdicion($, pintarDocs); return; }
+
     const sugerir = () => {
       const r = pintarRitmo();
       const dias = Math.max(0, Number($('#acc-dias').value) || 0);
@@ -118,20 +222,6 @@ export async function abrirAcciones(actividad_id, { alCerrar } = {}) {
     $('#acc-fecha').onchange = () => { $('#c-just').hidden = !($('#acc-fecha').value && $('#acc-fecha').value < info.hoy); };
     sugerir();
 
-    const pintarDocs = () => {
-      $('#acc-lista').innerHTML = docs.map((x, i) => `<li><span>${esc(x.nombre)}</span><button type="button" class="btn peq fantasma" data-quitar="${i}" aria-label="Quitar ${esc(x.nombre)}">Quitar</button></li>`).join('');
-      $('#acc-lista').querySelectorAll('[data-quitar]').forEach((b) => { b.onclick = () => { docs.splice(Number(b.dataset.quitar), 1); pintarDocs(); }; });
-      $('#acc-adjuntar').disabled = docs.length >= MAX_DOCS;
-    };
-    pintarDocs();
-    $('#acc-adjuntar').onclick = () => $('#acc-arch').click();
-    $('#acc-arch').onchange = async () => {
-      const archivos = [...$('#acc-arch').files].slice(0, MAX_DOCS - docs.length); $('#acc-arch').value = '';
-      for (const f of archivos) {
-        try { const t = await subirDocumento(f); docs.push({ token: t.token, nombre: t.nombre }); pintarDocs(); } catch (err) { aviso(`${f.name}: ${err.message}`, 'error'); }
-      }
-    };
-
     $('#acc-registrar').onclick = async () => {
       const descripcion = $('#acc-desc').value.trim();
       if (descripcion.length < 10) { aviso('Describa las acciones ejecutadas (mínimo 10 caracteres)', 'error'); $('#acc-desc').focus(); return; }
@@ -145,10 +235,10 @@ export async function abrirAcciones(actividad_id, { alCerrar } = {}) {
           motivo_baja: $('#c-baja').hidden ? undefined : $('#acc-baja').value, justificacion: $('#c-just').hidden ? undefined : $('#acc-just').value,
           evidencias: docs.map((x) => x.token),
         });
-        registradas += 1; docs = [];
+        cambios += 1; docs = [];
         aviso(`Acción registrada${r.evidencias && r.evidencias.length ? ` con ${r.evidencias.length} documento${r.evidencias.length === 1 ? '' : 's'}` : ''}`, 'exito');
         if (r.evidencias_pendientes && r.evidencias_pendientes.length) aviso(`No se guardaron: ${r.evidencias_pendientes.join('; ')}`, 'error');
-        info = await api('GET', `/actividades/${actividad_id}/acciones`);
+        await recargar();
         pintar();
       } catch (err) {
         fallo(err);
@@ -158,32 +248,180 @@ export async function abrirAcciones(actividad_id, { alCerrar } = {}) {
     };
   }
 
+  function conectarEdicion($, pintarDocs) {
+    const x = editando;
+    const revisarFecha = () => { $('#c-just').hidden = !($('#acc-fecha').value && $('#acc-fecha').value < dia(x.fecha)); };
+    $('#acc-fecha').onchange = revisarFecha;
+    revisarFecha();
+    caja.querySelectorAll('[data-retirar]').forEach((b) => {
+      b.onclick = () => {
+        const id = Number(b.dataset.retirar);
+        if (retirar.has(id)) retirar.delete(id); else retirar.add(id);
+        b.textContent = retirar.has(id) ? 'Conservar' : 'Retirar';
+        b.closest('li').classList.toggle('retirado', retirar.has(id));
+        pintarDocs();
+      };
+    });
+    $('#acc-cancelar').onclick = () => { editando = null; docs = []; retirar = new Set(); pintar(); };
+    $('#acc-guardar').onclick = async () => {
+      const descripcion = $('#acc-desc').value.trim();
+      if (descripcion.length < 10) { aviso('Describa las acciones ejecutadas (mínimo 10 caracteres)', 'error'); $('#acc-desc').focus(); return; }
+      const avance = $('#acc-av').value;
+      if (avance === '' || Number(avance) < 0 || Number(avance) > 100) { aviso('Indique el avance alcanzado (de 0 a 100 %)', 'error'); $('#acc-av').focus(); return; }
+      const motivo = $('#acc-motivo').value.trim();
+      if (motivo.length < 5) { aviso('Indique el motivo de la corrección (mínimo 5 caracteres)', 'error'); $('#acc-motivo').focus(); return; }
+      const b = $('#acc-guardar'); b.disabled = true; b.textContent = 'Guardando…';
+      try {
+        const r = await api('PUT', `/actividades/${actividad_id}/acciones/${x.parte_id}`, {
+          motivo, fecha: $('#acc-fecha').value, descripcion, avance: x.edita_avance ? Number(avance) : undefined,
+          justificacion: $('#c-just').hidden ? undefined : $('#acc-just').value,
+          evidencias: docs.map((d) => d.token), quitar: [...retirar],
+        });
+        cambios += 1; docs = []; retirar = new Set(); editando = null;
+        aviso(`Acción corregida${r.retirados && r.retirados.length ? ` (documentos retirados: ${r.retirados.length})` : ''}`, 'exito');
+        if (r.evidencias_pendientes && r.evidencias_pendientes.length) aviso(`No se guardaron: ${r.evidencias_pendientes.join('; ')}`, 'error');
+        await recargar();
+        pintar();
+      } catch (err) {
+        fallo(err);
+        if (err.datos && err.datos.requiereJustificacion) { $('#c-just').hidden = false; $('#acc-just').focus(); }
+        b.disabled = false; b.textContent = 'Guardar corrección';
+      }
+    };
+  }
+
   pintar();
   await cerrada;
-  if (registradas && alCerrar) alCerrar();
+  if (cambios && alCerrar) alCerrar();
 }
 
-/** Opción del menú del profesional: sus actividades (lo pendiente primero) para registrar lo que ejecutó. */
+// ---------------------------------------------------------------- vista «Registrar acciones ejecutadas»
+const accAbiertas = new Set(); // actividades (próximas o concluidas) con el desplegable de acciones abierto
+const historialCompleto = new Set(); // actividades en marcha que muestran todas sus acciones (por defecto, las últimas)
+const plegado = { concluidas: true }; // las concluidas empiezan plegadas: lo primero es lo que falta trabajar
+const ULTIMAS = 3;
+const ATRASO = ['ATRASADA', 'SIN_INICIAR_VENCIDA'];
+const atrasada = (a) => ATRASO.includes((a.pronostico || {}).situacion);
+const acotar = (n) => Math.min(100, Math.max(0, Number(n) || 0));
+const pctTxt = (n) => `${num(n)} %`;
+const plural = (n, s, p = `${s}s`) => `${n} ${n === 1 ? s : p}`;
+const haceCuanto = (n) => (n === 0 ? 'Hoy' : n === 1 ? 'Ayer' : `Hace ${n} días`);
+
+/** Barra de avance; la marca vertical es el avance esperado a la fecha (lo calcula el servidor). */
+export function pistaAvance(real, esperado, grande = false) {
+  const conEsp = esperado !== null && esperado !== undefined;
+  return `<div class="pista-av${grande ? ' grande' : ''}${conEsp && Number(real) + 0.05 < Number(esperado) ? ' debajo' : ''}" role="img" aria-label="Avance ${pctTxt(real)}${conEsp ? `; esperado a la fecha ${pctTxt(esperado)}` : ''}"><i style="width:${acotar(real)}%"></i>${conEsp ? `<u style="left:${acotar(esperado)}%" title="Esperado a la fecha: ${pctTxt(esperado)}"></u>` : ''}</div>`;
+}
+
+/** Opción del menú del profesional: su avance, lo que está en marcha, lo próximo y lo concluido. */
 export async function vistaAcciones(el) {
   titulo('REGISTRAR ACCIONES EJECUTADAS', 'Registre lo que hizo en cada actividad, su avance y los documentos que lo respaldan');
   const id = esProfesional() ? estado.usuario.consultor_id : null;
   if (!id) { el.innerHTML = '<div class="tarjeta"><div class="vacio">Esta opción es del profesional.</div></div>'; return; }
+  const cab = accionesCabecera('<button type="button" class="btn salir" id="b-salir-acciones" title="Volver a Proyecto en ejecución">Salir</button>');
+  if (cab) cab.querySelector('#b-salir-acciones').onclick = () => { location.hash = `#/consultor/${id}`; };
   const d = await api('GET', `/consultores/${id}${estado.corte ? `?corte=${estado.corte}` : ''}`);
   const aprobado = enSeguimiento(d.plan);
-  const { lista, inicios } = ordenarPorPendientes(d.actividades.filter((a) => a.estado !== 'ANULADA'));
-  const fila = (a) => {
-    if (a.es_resumen) return `<tr class="resumen"><td class="num">${esc(a.numero)}</td><td colspan="5">${esc(a.descripcion)}</td></tr>`;
-    const bloqueada = a.cierre_entregable === 'REGULARIZACION';
-    return `${inicios.has(a) ? `<tr class="sep-grupo"><td colspan="6">${inicios.get(a) === 1 ? 'Concluidas' : 'Anuladas'}</td></tr>` : ''}<tr>
-      <td class="num">${esc(a.numero)}</td>
-      <td class="desc">${esc(a.descripcion)}${a.subactividades.length ? `<small>${a.subactividades.length} subactividad${a.subactividades.length === 1 ? '' : 'es'}</small>` : ''}</td>
-      <td class="num" style="white-space:nowrap">${ff(a.inicio_plan)} – ${ff(a.fin_plan)}</td>
-      <td class="num" style="white-space:nowrap">${num(a.avance)} %</td><td>${badge(a.estado)}</td>
-      <td class="d"><button type="button" class="btn peq ${aprobado && !bloqueada && a.estado !== 'CONCLUIDA' ? 'prim' : ''}" data-acciones="${a.actividad_id}">${aprobado && !bloqueada ? 'Registrar acción' : 'Ver registros'}</button></td></tr>`;
+  const p = d.pronostico; const v = d.vigencia || {};
+  const corte = dia(d.corte);
+  const { lista } = ordenarPorPendientes(d.actividades.filter((a) => a.estado !== 'ANULADA'));
+  const reales = lista.filter((a) => !a.es_resumen);
+  const accionesDe = (a) => (d.acciones || {})[a.actividad_id] || [];
+  const concluidas = reales.filter((a) => a.estado === 'CONCLUIDA');
+  const pendientes = reales.filter((a) => a.estado !== 'CONCLUIDA');
+  // en marcha: lo que ya debía empezar a la fecha de corte, lo iniciado y lo que ya tiene registros
+  const enMarcha = pendientes.filter((a) => a.estado === 'EN_CURSO' || atrasada(a) || dia(a.inicio_plan) <= corte || accionesDe(a).length);
+  const proximas = pendientes.filter((a) => !enMarcha.includes(a));
+  const nAtraso = pendientes.filter(atrasada).length;
+  const todas = Object.values(d.acciones || {}).flat();
+  const ultima = todas.map((x) => dia(x.fecha)).sort().pop();
+
+  const banda = () => {
+    const dif = p ? Math.round((Number(p.avance_ponderado) - Number(p.avance_esperado)) * 10) / 10 : 0;
+    const dias = ultima ? nDia(corte) - nDia(ultima) : null;
+    const h = v.holgura_dias;
+    return `<section class="banda acc-banda" aria-label="Resumen de su avance">
+      <div class="banda-cab"><div class="banda-id"><span class="ov">${esc(d.plan ? d.plan.nombre : 'Plan de trabajo')}</span><span class="banda-titulo">SU AVANCE AL ${ff(corte)}</span></div></div>
+      <div class="banda-cifras">
+        <div class="banda-celda"><span class="ov">Avance del plan</span><span class="banda-num">${p ? pctTxt(p.avance_ponderado) : '—'}</span>
+          ${p ? `<div class="banda-pista con-marca"><div class="banda-real" style="width:${acotar(p.avance_ponderado)}%"></div><u style="left:${acotar(p.avance_esperado)}%"></u></div>
+          <span class="banda-sub">Esperado a la fecha: ${pctTxt(p.avance_esperado)} · <b class="${dif < -0.05 ? 'inst-riesgo' : 'inst-ok'}">${dif < -0.05 ? `${num(-dif)} pp por debajo` : 'al día'}</b></span>` : '<span class="banda-sub">El plan aún no está en seguimiento</span>'}</div>
+        <div class="banda-celda"><span class="ov">Actividades concluidas</span><span class="banda-num">${concluidas.length}<small> de ${reales.length}</small></span>
+          <span class="banda-sub">${plural(pendientes.length, 'por trabajar', 'por trabajar')}${nAtraso ? ` · <b class="inst-riesgo">${plural(nAtraso, 'atrasada')}</b>` : ''}</span></div>
+        <div class="banda-celda"><span class="ov">Último registro</span><span class="banda-num">${dias === null ? '—' : dias < 0 ? ff(ultima) : haceCuanto(dias)}</span>
+          <span class="banda-sub">${ultima ? `${ff(ultima)} · ` : ''}${plural(todas.length, 'acción registrada', 'acciones registradas')}</span></div>
+        <div class="banda-celda"><span class="ov">Término probable</span><span class="banda-num">${p && p.fin_probable ? ff(p.fin_probable) : '—'}</span>
+          <span class="banda-sub">${v.fin_vigencia ? `Vigencia hasta ${ff(v.fin_vigencia)}` : 'Sin vigencia registrada'}${h !== null && h !== undefined ? ` · <b class="${v.semaforo === 'ROJO' || h < 0 ? 'inst-riesgo' : v.semaforo === 'AMBAR' ? 'inst-alerta' : 'inst-ok'}">${h < 0 ? `excede en ${plural(-h, 'día')}` : `holgura de ${plural(h, 'día')}`}</b>` : ''}</span></div>
+      </div></section>`;
   };
-  el.innerHTML = `${aprobado ? '' : `<div class="tarjeta"><div class="cuerpo"><div class="alerta"><div class="t">Su plan de trabajo aún no está aprobado</div><div class="d">Las acciones se registran desde la aprobación del plan. <a href="#/formular">Ir a Formular plan de trabajo</a></div></div></div></div>`}
-    <div class="tarjeta"><div class="cab"><h2>Actividades del plan</h2><span class="mut2">Lo pendiente primero · cada registro queda grabado en su actividad</span></div>
-    <div class="cuerpo sin"><table class="tabla-acciones"><thead><tr><th>N.°</th><th>Actividad</th><th>Plan</th><th>Avance</th><th>Estado</th><th class="d"><span class="solo-lector">Acciones</span></th></tr></thead>
-    <tbody>${lista.map(fila).join('') || '<tr><td colspan="6" class="vacio">Sin actividades.</td></tr>'}</tbody></table></div></div>`;
-  el.querySelectorAll('[data-acciones]').forEach((b) => { b.onclick = () => abrirAcciones(Number(b.dataset.acciones), { alCerrar: () => vistaAcciones(el) }); });
+
+  const notaCierre = (a) => (a.cierre_conformidad ? `<small class="nota-conforme">✓ Entregable ${a.cierre_conformidad.numero} conforme: la actividad está cerrada</small>`
+    : a.cierre_entregable ? `<small class="mut2">Concluida por el Entregable ${a.hito_numero ?? ''}${a.cierre_entregable === 'REGULARIZACION' ? ' (regularización)' : ''}</small>` : '');
+  const boton = (a, { destacado = false } = {}) => {
+    const puede = aprobado && a.cierre_entregable !== 'REGULARIZACION' && !a.cierre_conformidad;
+    return `<button type="button" class="btn ${destacado ? '' : 'peq '}${puede && (destacado || a.estado !== 'CONCLUIDA') ? 'prim' : ''}" data-acciones="${a.actividad_id}">${puede ? 'Registrar acción' : 'Ver registros'}</button>`;
+  };
+
+  /** Tarjeta de una actividad en marcha: avance frente a lo esperado, subactividades y sus últimas acciones. */
+  const foco = (a) => {
+    const pr = a.pronostico || {};
+    const acc = accionesDe(a);
+    const completo = historialCompleto.has(a.actividad_id);
+    const subs = a.subactividades || [];
+    return `<article class="tarjeta foco${atrasada(a) ? ' en-riesgo' : ''}" aria-labelledby="foco-t-${a.actividad_id}">
+      <div class="foco-cab">
+        <span class="foco-num num" aria-hidden="true">${esc(a.numero)}</span>
+        <div class="foco-tit"><h2 id="foco-t-${a.actividad_id}"><span class="solo-lector">Actividad ${esc(a.numero)}: </span>${esc(a.descripcion)}</h2>
+          <div class="foco-meta">${badge(a.estado)}${atrasada(a) ? badge(pr.situacion) : ''}${pr.desvio_dias > 0 ? `<span class="badge b-rojo" title="Días de desvío del término probable frente al plan">+${plural(pr.desvio_dias, 'día')}</span>` : ''}
+            <span class="mut2">Plan ${ff(a.inicio_plan)} – ${ff(a.fin_plan)}${a.inicio_real ? ` · Real desde ${ff(a.inicio_real)}` : ''}</span></div></div>
+        ${boton(a, { destacado: true })}
+      </div>
+      <div class="foco-avance">
+        <div class="foco-cifra"><b class="num">${pctTxt(a.avance)}</b><small>avance registrado</small></div>
+        <div class="foco-barra">${pistaAvance(a.avance, pr.avance_esperado, true)}
+          <div class="foco-escala"><span>${pr.avance_esperado !== undefined && pr.avance_esperado !== null ? `Esperado a la fecha: <b>${pctTxt(pr.avance_esperado)}</b>` : ''}</span><span>${pr.fin_probable ? `Término probable: <b class="${atrasada(a) ? 'bad' : ''}">${ff(pr.fin_probable)}</b>` : ''}</span></div></div>
+      </div>
+      ${subs.length ? `<ul class="foco-subs" aria-label="Subactividades">${subs.map((s) => `<li><span class="num mut2">${esc(a.numero)}.${s.indice + 1}</span><span class="foco-sub-t">${esc(s.texto)}</span>${pistaAvance(s.avance)}<span class="num foco-sub-av">${pctTxt(s.avance)}</span></li>`).join('')}</ul>` : ''}
+      <div class="foco-acc"><h3>${acc.length ? `Acciones registradas (${acc.length})` : 'Acciones registradas'}</h3>
+        ${acc.length ? `${listaAcciones(acc, a.actividad_id, { editable: aprobado, limite: completo ? 0 : ULTIMAS })}${acc.length > ULTIMAS ? `<button type="button" class="btn peq fantasma foco-mas" data-vertodas="${a.actividad_id}" aria-expanded="${completo}">${completo ? 'Mostrar solo las últimas' : `Ver ${plural(acc.length - ULTIMAS, 'acción anterior', 'acciones anteriores')}`}</button>` : ''}`
+          : `<p class="foco-vacio">Aún no registra acciones en esta actividad.${aprobado ? ' Pulse «Registrar acción» para anotar lo que hizo, su avance y sus documentos.' : ''}</p>`}
+      </div></article>`;
+  };
+
+  const tabla = (filas) => `<table class="tabla-acciones"><thead><tr><th>N.°</th><th>Actividad</th><th>Plan</th><th>Avance</th><th>Estado</th><th class="d"><span class="solo-lector">Acciones</span></th></tr></thead><tbody>${filas.map((a) => {
+    const acc = accionesDe(a);
+    const abierta = accAbiertas.has(a.actividad_id) && acc.length > 0;
+    const faltan = nDia(a.inicio_plan) - nDia(corte);
+    return `<tr>
+      <td class="num">${esc(a.numero)}</td>
+      <td class="desc">${esc(a.descripcion)}${a.subactividades.length ? `<small>${plural(a.subactividades.length, 'subactividad', 'subactividades')}</small>` : ''}${notaCierre(a)}${botonAccionesMini(acc, a.actividad_id, abierta)}</td>
+      <td class="num nowrap">${ff(a.inicio_plan)} – ${ff(a.fin_plan)}${a.estado !== 'CONCLUIDA' && faltan > 0 ? `<small class="mut2">${faltan === 1 ? 'Inicia mañana' : `Inicia en ${faltan} días`}</small>` : ''}</td>
+      <td><div class="av-celda">${pistaAvance(a.avance)}<span class="num">${pctTxt(a.avance)}</span></div></td>
+      <td>${badge(a.estado)}</td>
+      <td class="d">${boton(a)}</td></tr>
+      ${abierta ? filaAccionesMini(acc, a.actividad_id, { antes: 1, columnas: 5, editable: aprobado }) : ''}`;
+  }).join('')}</tbody></table>`;
+
+  const pintar = () => {
+    el.innerHTML = `${aprobado ? '' : `<div class="tarjeta"><div class="cuerpo"><div class="alerta"><div class="t">Su plan de trabajo aún no está aprobado</div><div class="d">Las acciones se registran desde la aprobación del plan. <a href="#/formular">Ir a Formular plan de trabajo</a></div></div></div></div>`}
+      ${banda()}
+      <section class="acc-seccion" aria-labelledby="t-en-marcha">
+        <div class="acc-seccion-cab"><h2 id="t-en-marcha">En marcha <span class="acc-cuenta">${enMarcha.length}</span></h2><span class="mut2">Lo que corresponde trabajar al ${ff(corte)}: registre lo que hizo, su avance y los documentos que lo respaldan</span></div>
+        ${enMarcha.length ? enMarcha.map(foco).join('') : `<div class="tarjeta"><div class="cuerpo vacio">No tiene actividades en marcha a la fecha.${proximas.length ? ` La siguiente, la N.° ${esc(proximas[0].numero)}, inicia el ${ff(proximas[0].inicio_plan)}.` : ''}</div></div>`}
+      </section>
+      ${proximas.length ? `<div class="tarjeta"><div class="cab"><h2>Próximas actividades <span class="acc-cuenta">${proximas.length}</span></h2><span class="mut2">En el orden del plan</span></div><div class="cuerpo sin tabla-env">${tabla(proximas)}</div></div>` : ''}
+      ${concluidas.length ? `<div class="tarjeta acc-concluidas">
+        <button type="button" class="grupo-toggle" id="b-concluidas" aria-expanded="${!plegado.concluidas}" aria-controls="acc-concluidas-lista">
+          <span class="grupo-ico" aria-hidden="true">✓</span><b>${plural(concluidas.length, 'actividad concluida', 'actividades concluidas')}</b>
+          <span class="mut2">${plegado.concluidas ? 'Mostrar' : 'Ocultar'}</span><span class="grupo-flecha" aria-hidden="true">${plegado.concluidas ? '▸' : '▾'}</span></button>
+        <div class="cuerpo sin tabla-env" id="acc-concluidas-lista"${plegado.concluidas ? ' hidden' : ''}>${plegado.concluidas ? '' : tabla(concluidas)}</div></div>` : ''}
+      ${!reales.length ? '<div class="tarjeta"><div class="cuerpo vacio">Sin actividades.</div></div>' : ''}`;
+    const refrescar = () => vistaAcciones(el);
+    el.querySelectorAll('[data-acciones]').forEach((b) => { b.onclick = () => abrirAcciones(Number(b.dataset.acciones), { alCerrar: refrescar }); });
+    el.querySelectorAll('[data-vertodas]').forEach((b) => { b.onclick = () => { const k = Number(b.dataset.vertodas); if (historialCompleto.has(k)) historialCompleto.delete(k); else historialCompleto.add(k); pintar(); }; });
+    const bc = el.querySelector('#b-concluidas');
+    if (bc) bc.onclick = () => { plegado.concluidas = !plegado.concluidas; pintar(); if (!plegado.concluidas) el.querySelector('#b-concluidas').focus(); };
+    conectarAccionesMini(el, d.acciones, { alternar: (aid) => { if (accAbiertas.has(aid)) accAbiertas.delete(aid); else accAbiertas.add(aid); pintar(); }, alCerrar: refrescar });
+  };
+  pintar();
 }

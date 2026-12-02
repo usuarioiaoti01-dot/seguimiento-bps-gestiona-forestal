@@ -1,7 +1,7 @@
-import { api, enviarConMotivo, estado, esc, ff, ffc, fh, pct, titulo, badge, semaforo, diasBadge, holguraBadge, barraAvance, dia, puede, puedeProyecto, aviso, fallo, modal, opciones, pedirTexto, esProfesional, ETIQ, accionesCabecera } from '../util.js';
+import { api, enviarConMotivo, estado, esc, ff, ffc, fh, pct, titulo, badge, semaforo, diasBadge, holguraBadge, barraAvance, dia, puede, puedeProyecto, aviso, fallo, modal, opciones, pedirTexto, esProfesional, alertaDelEquipo, alertasAltas, ETIQ, accionesCabecera } from '../util.js';
 import { abrirAsistente } from './asistente.js';
 import { soles } from './orden-servicio.js';
-import { abrirAcciones, verDocumento } from './acciones.js';
+import { abrirAcciones, botonAccionesMini, filaAccionesMini, conectarAccionesMini, pistaAvance } from './acciones.js';
 
 const ESTADOS = ['PENDIENTE', 'EN_CURSO', 'CONCLUIDA', 'SUSPENDIDA'];
 const CLASIF = ['ALINEADA', 'REASIGNADA', 'NUEVA', 'TRANSVERSAL'];
@@ -108,7 +108,7 @@ export async function vistaConsultor(el, [id], modo = '') {
   const porOS = k.tipo_documento === 'ORDEN_SERVICIO';
 
   // Alertas del profesional: botón en la cabecera (junto a «Corte al día») que abre la ventana con todas
-  const altas = d.alertas.filter((a) => a.prioridad === 'ALTA').length;
+  const altas = alertasAltas(d.alertas);
   accionesCabecera(`<button type="button" class="btn alertas-btn${altas ? ' con-altas' : ''}" id="b-alertas" title="Ver las alertas del profesional" aria-haspopup="dialog">${CAMPANA}<span>Alertas</span><span class="alertas-n${altas ? ' alta' : ''}" aria-label="${d.alertas.length} alerta${d.alertas.length === 1 ? '' : 's'}${altas ? `, ${altas} alta${altas === 1 ? '' : 's'}` : ''}">${d.alertas.length}</span></button>`);
 
   el.innerHTML = `
@@ -146,13 +146,7 @@ export async function vistaConsultor(el, [id], modo = '') {
         <button class="btn peq" id="b-simular">Simular</button>
         <button class="btn peq" id="b-adoptar" title="Convierte las fechas probables en las nuevas fechas del plan (reprogramación formal con motivo)">Adoptar fechas probables</button>
         <button class="btn peq prim" id="b-nueva">Agregar actividad</button>` : ''}</div></div>
-    ${p ? `<div class="cuerpo"><div class="datos">
-      <div class="dato"><small>Inicio del plan</small><b class="num">${ff(p.inicio_plan)}</b></div>
-      <div class="dato"><small>Fin del plan</small><b class="num">${ff(p.fin_plan)}</b></div>
-      <div class="dato"><small>Término probable</small><b class="num">${ff(p.fin_probable)} ${desvioPlan ? `<span class="badge ${desvioPlan > 0 ? 'b-rojo' : 'b-verde'}">${desvioPlan > 0 ? '+' : ''}${desvioPlan} d</span>` : ''}</b></div>
-      <div class="dato"><small>Avance real / esperado</small>${barraAvance(p.avance_ponderado, p.avance_esperado)}</div>
-      <div class="dato"><small>Actividades</small><b class="num">${p.numero_actividades}</b></div>
-    </div></div>` : ''}
+    ${p ? `<div class="cuerpo">${resumenPlan(d, desvioPlan)}</div>` : ''}
     <div class="cuerpo" style="border-top:1px solid var(--borde);padding-top:10px"><div class="leyenda">
       <span><i style="border:1.5px solid var(--borde-fuerte);background:var(--superficie-2)"></i>Plan formulado</span>
       <span><i style="background:var(--azul)"></i>Probable en plazo</span><span><i style="background:var(--rojo)"></i>Atrasada</span><span><i style="background:var(--verde)"></i>Concluida</span>
@@ -172,6 +166,37 @@ export async function vistaConsultor(el, [id], modo = '') {
   if (os) el.querySelector('#ficha-prof').insertAdjacentHTML('afterend', os);
   if (conPlan) pintarActividades(el.querySelector('#tabla-act'), d, editor);
   conectar(el, d, editor);
+}
+
+const ATRASO = ['ATRASADA', 'SIN_INICIAR_VENCIDA'];
+/**
+ * Resumen ejecutivo del plan: avance real frente a lo esperado, periodo, término probable y holgura frente a la
+ * vigencia (todo calculado por el servidor), y cuántas actividades hay en cada situación.
+ */
+function resumenPlan(d, desvioPlan) {
+  const p = d.pronostico; const v = d.vigencia || {};
+  const acts = d.actividades.filter((a) => !a.es_resumen && a.estado !== 'ANULADA');
+  const atr = acts.filter((a) => ATRASO.includes((a.pronostico || {}).situacion));
+  const conc = acts.filter((a) => a.estado === 'CONCLUIDA');
+  const curso = acts.filter((a) => a.estado === 'EN_CURSO' && !atr.includes(a));
+  const porIniciar = acts.filter((a) => !conc.includes(a) && !curso.includes(a) && !atr.includes(a));
+  const dif = Math.round((Number(p.avance_ponderado) - Number(p.avance_esperado)) * 10) / 10;
+  const pc = (n) => `${String(Math.round(Number(n) * 10) / 10).replace('.', ',')} %`; // coma decimal en los textos
+  const h = v.holgura_dias;
+  const claseH = v.semaforo === 'ROJO' || (h !== null && h !== undefined && h < 0) ? 'kpi-riesgo' : v.semaforo === 'AMBAR' ? 'kpi-alerta' : '';
+  const sit = (n, clase, uno, varios) => `<span class="sit ${clase}${n ? '' : ' cero'}"><b class="num">${n}</b>${n === 1 ? uno : varios}</span>`;
+  return `<div class="plan-kpis">
+      <div class="plan-kpi${dif < -0.05 ? ' kpi-alerta' : ''}"><small>Avance real / esperado</small><b class="num">${pc(p.avance_ponderado)}</b>${pistaAvance(p.avance_ponderado, p.avance_esperado, true)}
+        <span class="mut2">Esperado a la fecha: ${pc(p.avance_esperado)}${dif < -0.05 ? ` · ${String(-dif).replace('.', ',')} pp por debajo` : ' · al día'}</span></div>
+      <div class="plan-kpi"><small>Periodo del plan</small><b class="num kpi-periodo"><span>${ff(p.inicio_plan)}</span> <span class="mut2">–</span> <span>${ff(p.fin_plan)}</span></b><span class="mut2">${p.numero_actividades} actividades</span></div>
+      <div class="plan-kpi${desvioPlan > 0 ? ' kpi-riesgo' : ''}"><small>Término probable</small><b class="num">${ff(p.fin_probable)}</b>
+        <span class="mut2">${desvioPlan ? `<span class="badge ${desvioPlan > 0 ? 'b-rojo' : 'b-verde'}">${desvioPlan > 0 ? '+' : ''}${desvioPlan} d</span> frente al fin del plan` : 'Coincide con el fin del plan'}</span></div>
+      <div class="plan-kpi${claseH ? ` ${claseH}` : ''}"><small>Holgura frente a la vigencia</small><b class="num">${h === null || h === undefined ? '—' : `${h} día${Math.abs(h) === 1 ? '' : 's'}`}</b>
+        <span class="mut2">${v.fin_vigencia ? `Vigencia hasta ${ff(v.fin_vigencia)}` : 'Sin vigencia registrada'}</span></div>
+    </div>
+    <div class="situacion" aria-label="Actividades por situación">
+      ${sit(atr.length, 'sit-riesgo', 'atrasada', 'atrasadas')}${sit(curso.length, 'sit-curso', 'en curso', 'en curso')}${sit(porIniciar.length, '', 'por iniciar', 'por iniciar')}${sit(conc.length, 'sit-ok', 'concluida', 'concluidas')}
+    </div>`;
 }
 
 const ESTADO_OS = { REGISTRADA: ['Registrada, sin notificar', 'b-ambar'], EN_EJECUCION: ['En ejecución', 'b-azul'], CULMINADA: ['Culminada', 'b-verde'], RESUELTA: ['Resuelta', 'b-rojo'], ANULADA: ['Anulada', 'b-gris'] };
@@ -240,11 +265,15 @@ function pintarActividades(cont, d, editor) {
   const esc_ = escalaMes(mesGantt.ym);
   const { x, barra, relleno } = esc_;
   const centro = (f) => `left:${((dia(f) - esc_.d0 + 0.5) / esc_.n) * 100}%`; // las líneas van al centro del día
+  // rótulo sobre el cronograma; cerca de los bordes del mes se alinea hacia adentro para no salirse
+  const marca = (f, clase, texto) => { const pos = ((dia(f) - esc_.d0 + 0.5) / esc_.n) * 100; return `<span class="${clase}${pos < 15 ? ' a-izq' : pos > 85 ? ' a-der' : ''}" style="left:${pos}%">${esc(texto)}</span>`; };
   const denso = (cont.clientWidth || 1200) * 0.34 / esc_.n < 18; // poco ancho: se rotulan los días impares
   const fondo = esc_.dias.filter((x2) => x2.finde).map((x2) => `<div class="finde" style="left:${((x2.n - 1) / esc_.n) * 100}%;width:${100 / esc_.n}%"></div>`).join('');
-  const lineas = `${fondo}${esc_.dentro(d.corte) ? `<div class="linea corte" style="${centro(d.corte)}"></div>` : ''}${v.fin_vigencia && esc_.dentro(v.fin_vigencia) ? `<div class="linea vig" style="${centro(v.fin_vigencia)}"></div>` : ''}`;
+  const hoyCol = esc_.dentro(d.corte) ? `<div class="hoy-col" style="left:${((dia(d.corte) - esc_.d0) / esc_.n) * 100}%;width:${100 / esc_.n}%"></div>` : '';
+  const lineas = `${fondo}${hoyCol}${esc_.dentro(d.corte) ? `<div class="linea corte" style="${centro(d.corte)}"></div>` : ''}${v.fin_vigencia && esc_.dentro(v.fin_vigencia) ? `<div class="linea vig" style="${centro(v.fin_vigencia)}"></div>` : ''}`;
   const cabGantt = `<div class="gantt-mes"><button type="button" class="btn-icono peq" data-mes="-1" aria-label="Mes anterior">‹</button><b>${esc(esc_.titulo)}</b><button type="button" class="btn-icono peq" data-mes="1" aria-label="Mes siguiente">›</button>${mesGantt.ym !== String(d.corte).slice(0, 7) ? '<button type="button" class="btn peq" data-mes="0">Mes del corte</button>' : ''}</div>
-    <div class="gantt-cab dias">${fondo}${esc_.dias.map((x2) => (!denso || x2.n % 2 === 1 || x2.n === esc_.n) ? `<span class="${x2.fecha === String(d.corte).slice(0, 10) ? 'hoy' : ''}${x2.finde ? ' fin-semana' : ''}" style="left:${((x2.n - 0.5) / esc_.n) * 100}%">${x2.n}</span>` : '').join('')}</div>`;
+    <div class="gantt-marcas">${esc_.dentro(d.corte) ? marca(d.corte, 'm-hoy', `Corte ${ffc(d.corte)}`) : ''}${v.fin_vigencia && esc_.dentro(v.fin_vigencia) ? marca(v.fin_vigencia, 'm-vig', `Fin de vigencia ${ffc(v.fin_vigencia)}`) : ''}</div>
+    <div class="gantt-cab dias">${fondo}${hoyCol}${esc_.dias.map((x2) => (!denso || x2.n % 2 === 1 || x2.n === esc_.n) ? `<span class="${x2.fecha === String(d.corte).slice(0, 10) ? 'hoy' : ''}${x2.finde ? ' fin-semana' : ''}" style="left:${((x2.n - 0.5) / esc_.n) * 100}%">${x2.n}</span>` : '').join('')}</div>`;
   // fuera del mes: una marca al borde indica hacia dónde está la barra
   const fuera = (a, pr) => {
     const ini = pr.inicio_probable && pr.inicio_probable < a.inicio_plan ? pr.inicio_probable : a.inicio_plan;
@@ -276,35 +305,33 @@ function pintarActividades(cont, d, editor) {
     ${paginas.map((_, i) => `<button type="button" class="btn peq ${i + 1 === paginaActual.n ? 'prim' : ''}" data-pag="${i + 1}" aria-label="Página ${i + 1}" ${i + 1 === paginaActual.n ? 'aria-current="page"' : ''}>${i + 1}</button>`).join('')}
     <button type="button" class="btn peq" data-pag="${paginaActual.n + 1}" ${paginaActual.n === paginas.length ? 'disabled' : ''}>Siguiente</button></div></div>` : '';
 
-  cont.innerHTML = `<table><thead><tr><th>N.°</th><th>Actividad</th><th>Fechas</th><th>Avance</th><th>Estado</th><th>Término probable</th><th class="th-gantt" style="min-width:380px;width:34%">${cabGantt}</th><th></th></tr></thead>
+  cont.innerHTML = `<table><thead><tr><th>N.°</th><th>Actividad</th><th class="c-fechas">Fechas</th><th>Avance</th><th>Estado</th><th class="c-term">Término probable</th><th class="th-gantt c-gantt">${cabGantt}</th><th></th></tr></thead>
   <tbody>${enPagina.map((a) => {
     const pr = a.pronostico || {};
     const res = a.es_resumen;
     const anul = a.estado === 'ANULADA';
     const subs = a.subactividades || [];
     const conSubs = subs.length > 0;
-    const bloqueada = a.cierre_entregable === 'REGULARIZACION' && esProfesional(); // su entregable ya estaba presentado al aprobarse el plan
-    const editable = editor && !res && !anul && !conSubs; // con subactividades, el avance y el estado de la principal salen de ellas
+    const conf = a.cierre_conformidad; // su entregable tiene conformidad: concluida y cerrada para todos
+    const bloqueada = !!conf || (a.cierre_entregable === 'REGULARIZACION' && esProfesional()); // regularización: su entregable ya estaba presentado al aprobarse el plan
+    const editable = editor && !res && !anul && !conSubs && !bloqueada; // con subactividades, el avance y el estado de la principal salen de ellas
     // el Profesional no edita el plan en seguimiento: registra lo que hizo y su avance con «Acciones»
     const editaEstado = editor && !res && !anul && !conSubs && !bloqueada;
     const editaSub = editor && !anul && !bloqueada;
-    const notaCierre = a.cierre_entregable ? `<small class="mut2 estado-nota" title="${a.cierre_entregable === 'REGULARIZACION' ? 'El entregable ya estaba presentado cuando se aprobó el plan (regularización)' : 'Seguía pendiente cuando se presentó el entregable'}">por el Entregable ${a.hito_numero ?? ''}${a.cierre_entregable === 'REGULARIZACION' ? ' (regularización)' : ''}</small>` : '';
+    const notaCierre = conf ? `<small class="estado-nota nota-conforme" title="El equipo dio la conformidad al Entregable ${conf.numero}${conf.ref ? ` (${esc(conf.ref)})` : ''}: la actividad no se modifica">✓ Entregable ${conf.numero} conforme${conf.fecha ? ` el ${ffc(conf.fecha)}` : ''}</small>`
+      : a.cierre_entregable ? `<small class="mut2 estado-nota" title="${a.cierre_entregable === 'REGULARIZACION' ? 'El entregable ya estaba presentado cuando se aprobó el plan (regularización)' : 'Seguía pendiente cuando se presentó el entregable'}">por el Entregable ${a.hito_numero ?? ''}${a.cierre_entregable === 'REGULARIZACION' ? ' (regularización)' : ''}</small>` : '';
     const acciones = (d.acciones || {})[a.actividad_id] || [];
     const accAbierta = accAbiertas.has(a.actividad_id);
-    const filaAcc = acciones.length && accAbierta ? `<tr class="acc-desplegable" data-accde="${a.actividad_id}"><td></td><td colspan="7"><ol class="acc-mini">${acciones.map((x) => `<li>
-      <span class="num acc-mini-f">${ff(x.fecha)}</span>
-      <span class="acc-mini-t">${x.subactividad_indice !== null ? `<span class="mut2">${esc(x.numero)} · </span>` : ''}${esc(x.descripcion)}${x.comentario ? `<small class="mut2">Motivo de la baja: ${esc(x.comentario)}</small>` : ''}${x.evidencias.length ? `<span class="acc-mini-docs">${x.evidencias.map((e) => `<button type="button" class="enlace" data-doc="${e.documento_id}" data-acc="${a.actividad_id}">${esc(e.nombre)}</button>`).join('')}</span>` : ''}</span>
-      <span class="num acc-mini-av">${x.avance_anterior !== null ? `${String(x.avance_anterior).replace('.', ',')} % → ` : ''}<b>${String(x.avance).replace('.', ',')} %</b></span>
-      <span class="mut2 acc-mini-quien">${esc(x.registrado_por || '')}</span></li>`).join('')}</ol></td></tr>` : '';
-    const togAcc = acciones.length ? `<button type="button" class="btn peq acc-toggle" data-acctoggle="${a.actividad_id}" aria-expanded="${accAbierta}" title="Mostrar u ocultar las acciones registradas">${accAbierta ? '▾' : '▸'} ${acciones.length} accion${acciones.length === 1 ? '' : 'es'} registrada${acciones.length === 1 ? '' : 's'}</button>` : '';
+    const filaAcc = acciones.length && accAbierta ? filaAccionesMini(acciones, a.actividad_id, { antes: 1, columnas: 7, editable: enSeguimiento(d.plan) && (esProfesional() || editor) }) : '';
+    const togAcc = botonAccionesMini(acciones, a.actividad_id, accAbierta);
     const filasSub = subs.map((s) => `<tr class="act-sub-seg" data-subde="${a.actividad_id}" data-sub="${s.indice}">
       <td class="num mut2">${esc(a.numero)}.${s.indice + 1}</td>
       <td class="desc"><span class="sub-t">${esc(s.texto)}</span>${s.producto ? `<small>Evidencia: ${esc(s.producto)}</small>` : ''}</td>
       <td class="num" style="white-space:nowrap"><span class="mut2">Plan</span> ${ffc(s.inicio_plan)}–${ffc(s.fin_plan)}<br><span class="mut2">${s.dias} d háb.</span></td>
-      <td>${editaSub ? `<input class="en-linea num" type="number" min="0" max="100" step="5" value="${s.avance}" data-subavance aria-label="Avance % de la subactividad ${esc(a.numero)}.${s.indice + 1}">` : `<span class="num">${pct(s.avance)}</span>`}</td>
+      <td>${editaSub ? `<input class="en-linea num" type="number" min="0" max="100" step="5" value="${s.avance}" data-subavance aria-label="Avance % de la subactividad ${esc(a.numero)}.${s.indice + 1}">` : `<div class="av-celda">${pistaAvance(s.avance)}<span class="num">${pct(s.avance)}</span></div>`}</td>
       <td>${badge(s.estado)}</td>
-      <td class="mut2">—</td>
-      <td><div class="gantt">${lineas}
+      <td class="mut2 c-term">—</td>
+      <td class="c-gantt"><div class="gantt">${lineas}
         <div class="plan sub" style="${barra(s.inicio_plan, s.fin_plan)}" title="Plan: ${ff(s.inicio_plan)} – ${ff(s.fin_plan)} · avance ${pct(s.avance)}"><div class="lleno" style="width:${relleno(s.inicio_plan, s.fin_plan, s.avance)}%"></div></div></div></td>
       <td></td></tr>`).join('');
     return `${separador(a)}<tr class="${res ? 'resumen' : ''} ${anul ? 'anulada' : ''} ${conSubs ? 'con-subs' : ''}" data-act="${a.actividad_id}">
@@ -312,16 +339,16 @@ function pintarActividades(cont, d, editor) {
       <td class="desc">${conSubs ? `<button type="button" class="btn peq desplegar sub-toggle" data-subtoggle aria-expanded="${!subsCerradas.has(a.actividad_id) ? 'true' : 'false'}" title="Mostrar u ocultar las subactividades">${!subsCerradas.has(a.actividad_id) ? '▾' : '▸'}</button>` : ''}${esc(a.descripcion)}<small>${d.con_linea_base ? `${badge(a.clasificacion)} ` : ''}${a.edt_ref ? esc(a.edt_ref) : ''}${a.es_hito ? ' · hito' : ''}${conSubs ? ` · ${subs.length} subactividad${subs.length === 1 ? '' : 'es'}` : ''}${a.predecesoras.length ? ` · depende de ${a.predecesoras.map((p) => esc((acts.find((y) => y.actividad_id === p.predecesora_id) || {}).numero || p.predecesora_id)).join(', ')}` : ''}</small>${togAcc}</td>
       <td class="num" style="white-space:nowrap"><span class="mut2">Plan</span> ${ffc(a.inicio_plan)}–${ffc(a.fin_plan)}<br><span class="mut2">Real</span> ${a.inicio_real || a.fin_real ? `${a.inicio_real ? ffc(a.inicio_real) : '…'}–${a.fin_real ? ffc(a.fin_real) : '…'}` : '<span class="mut2">sin registro</span>'}</td>
       <td>${editable ? `<input class="en-linea num" type="number" min="0" max="100" step="5" value="${Number(a.avance)}" data-campo="avance" aria-label="Avance %">`
-        : conSubs && editor && !res && !anul ? `<input class="en-linea num estado-calculado" type="number" value="${Number(a.avance)}" disabled aria-label="Avance % (según sus subactividades)" title="El avance sale de sus subactividades">`
-        : `<span class="num">${pct(a.avance)}</span>`}</td>
+        : (conSubs || bloqueada) && editor && !res && !anul ? `<input class="en-linea num estado-calculado" type="number" value="${Number(a.avance)}" disabled aria-label="Avance %${bloqueada ? '' : ' (según sus subactividades)'}" title="${bloqueada ? 'Su entregable tiene conformidad: no se puede modificar' : 'El avance sale de sus subactividades'}">`
+        : `<div class="av-celda">${pistaAvance(a.avance, res ? null : pr.avance_esperado)}<span class="num">${pct(a.avance)}</span></div>`}</td>
       <td>${editaEstado ? `<select class="en-linea" data-campo="estado" aria-label="Estado">${opciones(ESTADOS.map((s) => [s, ETIQ[s][0]]), a.estado)}</select>${notaCierre}`
-        : (conSubs || bloqueada) && editor && !res && !anul ? `<select class="en-linea estado-calculado" disabled aria-label="Estado" title="${bloqueada ? 'Concluida por la presentación de su entregable: no se puede modificar' : 'El estado y el avance salen de sus subactividades'}">${opciones(ESTADOS.map((s) => [s, ETIQ[s][0]]), a.estado)}</select>${notaCierre || '<small class="mut2 estado-nota">según subactividades</small>'}`
+        : (conSubs || bloqueada) && editor && !res && !anul ? `<select class="en-linea estado-calculado" disabled aria-label="Estado" title="${conf ? 'Su entregable tiene conformidad: no se puede modificar' : bloqueada ? 'Concluida por la presentación de su entregable: no se puede modificar' : 'El estado y el avance salen de sus subactividades'}">${opciones(ESTADOS.map((s) => [s, ETIQ[s][0]]), a.estado)}</select>${notaCierre || '<small class="mut2 estado-nota">según subactividades</small>'}`
         : `${badge(a.estado)}${notaCierre}`}</td>
-      <td class="num">${pr.fin_probable ? `<b>${ff(pr.fin_probable)}</b><br>${pr.desvio_dias ? `<span class="badge ${pr.desvio_dias > 0 ? 'b-rojo' : 'b-verde'}">${pr.desvio_dias > 0 ? '+' : ''}${pr.desvio_dias} d</span>` : ''} ${pr.situacion && pr.situacion !== 'EN_PLAZO' && pr.situacion !== 'PROGRAMADA' ? badge(pr.situacion) : ''}` : '—'}</td>
-      <td><div class="gantt">${lineas}
+      <td class="num c-term">${pr.fin_probable ? `<b>${ff(pr.fin_probable)}</b><br>${pr.desvio_dias ? `<span class="badge ${pr.desvio_dias > 0 ? 'b-rojo' : 'b-verde'}">${pr.desvio_dias > 0 ? '+' : ''}${pr.desvio_dias} d</span>` : ''} ${pr.situacion && pr.situacion !== 'EN_PLAZO' && pr.situacion !== 'PROGRAMADA' ? badge(pr.situacion) : ''}` : '—'}</td>
+      <td class="c-gantt"><div class="gantt">${lineas}
         <div class="plan" style="${barra(a.inicio_plan, a.fin_plan)}" title="Plan: ${ff(a.inicio_plan)} – ${ff(a.fin_plan)}"></div>
         ${pr.inicio_probable ? `<div class="prob ${esc(pr.situacion)}" style="${barra(pr.inicio_probable, pr.fin_probable)}" title="Probable: ${ff(pr.inicio_probable)} – ${ff(pr.fin_probable)} · avance ${pct(a.avance)}"><div class="lleno" style="width:${relleno(pr.inicio_probable, pr.fin_probable, a.avance)}%"></div></div>` : ''}${fuera(a, pr)}</div></td>
-      <td>${!res && !anul ? `<div class="acc-botones">${esProfesional() ? '' : `<button class="btn peq" data-editar="${a.actividad_id}">${editor ? 'Editar' : 'Ver'}</button>`}${enSeguimiento(d.plan) ? `<button class="btn peq${esProfesional() && a.estado !== 'CONCLUIDA' && !bloqueada ? ' prim' : ''}" data-acciones="${a.actividad_id}" title="Acciones ejecutadas: registrar lo realizado, su avance y sus documentos">Acciones</button>` : ''}</div>` : ''}</td></tr>${filaAcc}${filasSub}`;
+      <td>${!res && !anul ? `<div class="acc-botones">${esProfesional() ? '' : `<button class="btn peq${editor && !bloqueada ? ' b-editar' : ''}" data-editar="${a.actividad_id}"${bloqueada ? ` title="${conf ? `El Entregable ${conf.numero} tiene conformidad: la actividad ya no se edita` : 'Concluida por su entregable: no se edita'}"` : ''}>${editor && !bloqueada ? 'Editar' : 'Ver'}</button>`}${enSeguimiento(d.plan) ? `<button class="btn peq${esProfesional() && a.estado !== 'CONCLUIDA' && !bloqueada ? ' prim' : ' b-acciones'}" data-acciones="${a.actividad_id}" title="Acciones ejecutadas: registrar lo realizado, su avance y sus documentos">Acciones</button>` : ''}</div>` : ''}</td></tr>${filaAcc}${filasSub}`;
   }).join('')}</tbody></table>${paginador}`;
   cont.querySelectorAll('tr.act-sub-seg').forEach((tr) => { tr.hidden = subsCerradas.has(Number(tr.dataset.subde)); });
   cont.querySelectorAll('[data-subtoggle]').forEach((b) => {
@@ -331,12 +358,7 @@ function pintarActividades(cont, d, editor) {
       pintarActividades(cont, d, editor);
     };
   });
-  cont.querySelectorAll('[data-acctoggle]').forEach((b) => {
-    b.onclick = () => { const id = Number(b.dataset.acctoggle); if (accAbiertas.has(id)) accAbiertas.delete(id); else accAbiertas.add(id); pintarActividades(cont, d, editor); };
-  });
-  cont.querySelectorAll('tr.acc-desplegable [data-doc]').forEach((b) => {
-    b.onclick = () => { const e = ((d.acciones || {})[b.dataset.acc] || []).flatMap((x) => x.evidencias).find((y) => y.documento_id === Number(b.dataset.doc)); if (e) verDocumento(e); };
-  });
+  conectarAccionesMini(cont, d.acciones, { alternar: (id) => { if (accAbiertas.has(id)) accAbiertas.delete(id); else accAbiertas.add(id); pintarActividades(cont, d, editor); }, alCerrar: () => window.sgfRefrescar && window.sgfRefrescar() });
   cont.querySelectorAll('[data-mes]').forEach((b) => { b.onclick = () => { const k = Number(b.dataset.mes); mesGantt.ym = k ? mover(mesGantt.ym, k) : String(d.corte).slice(0, 7); pintarActividades(cont, d, editor); }; });
   cont.querySelectorAll('[data-acciones]').forEach((b) => { b.onclick = () => abrirAcciones(Number(b.dataset.acciones), { alCerrar: () => window.sgfRefrescar && window.sgfRefrescar() }); });
   cont.querySelectorAll('[data-pag]').forEach((b) => { b.onclick = () => { paginaActual.n = Number(b.dataset.pag); pintarActividades(cont, d, editor); }; });
@@ -417,7 +439,7 @@ async function verAlertas(d) {
   const resumen = (lista) => ['ALTA', 'MEDIA', 'BAJA'].map((p) => [p, lista.filter((a) => a.prioridad === p).length]).filter(([, n]) => n)
     .map(([p, n]) => `${n} ${p === 'ALTA' ? 'alta' : p === 'MEDIA' ? 'media' : 'baja'}${n === 1 ? '' : 's'}`).join(' · ');
   const item = (a, i) => `<li class="alerta-item"><label><input type="checkbox" data-i="${i}" aria-label="Marcar como vista: ${esc(a.titulo)}"><span class="alerta-cuerpo">
-    <span class="alerta-cab">${badge(a.prioridad)}<b>${esc(a.titulo)}</b></span>${a.detalle ? `<span class="mut2">${esc(a.detalle)}</span>` : ''}<span class="alerta-accion">→ ${esc(a.accion)}</span></span></label></li>`;
+    <span class="alerta-cab">${badge(a.prioridad)}<b>${esc(a.titulo)}</b></span>${a.detalle ? `<span class="mut2">${esc(a.detalle)}</span>` : ''}${esProfesional() && alertaDelEquipo(a) ? '<span class="alerta-accion">→ La atiende el equipo del proyecto: usted ya presentó el entregable y no tiene nada pendiente.</span>' : `<span class="alerta-accion">→ ${esc(a.accion)}</span>`}</span></label></li>`;
   let lista = orden(d.alertas);
   const cerrada = modal({
     titulo: 'ALERTAS DEL PROFESIONAL', ancho: 560, botones: [], textoCerrar: 'Salir',
@@ -465,7 +487,7 @@ async function verAlertas(d) {
 /** Botón de la cabecera: número de alertas pendientes de revisar (en rojo si hay altas). */
 function actualizarBotonAlertas(d) {
   const b = document.getElementById('b-alertas'); if (!b) return;
-  const altas = d.alertas.filter((a) => a.prioridad === 'ALTA').length;
+  const altas = alertasAltas(d.alertas);
   b.classList.toggle('con-altas', !!altas);
   const n = b.querySelector('.alertas-n');
   n.textContent = d.alertas.length; n.classList.toggle('alta', !!altas);
@@ -477,7 +499,7 @@ function verPlanPdf(d) {
   const url = `/api/planes/${d.plan.plan_id}/pdf`;
   modal({
     titulo: `Plan aprobado · ${d.plan.nombre}`, ancho: 1100, botones: [],
-    contenido: `<iframe src="${url}#navpanes=0&view=Fit" title="Plan de trabajo aprobado (PDF)" style="width:100%;height:72vh;border:1px solid var(--borde);border-radius:8px;background:var(--superficie-2)"></iframe>
+    contenido: `<iframe src="${url}#navpanes=0&zoom=100" title="Plan de trabajo aprobado (PDF)" style="width:100%;height:72vh;border:1px solid var(--borde);border-radius:8px;background:var(--superficie-2)"></iframe>
       <div class="mut2">Si el visor no se muestra, <a href="${url}" target="_blank" rel="noopener">abra el PDF en una pestaña nueva</a>.</div>`,
   });
 }
@@ -513,15 +535,17 @@ async function editarActividad(a, d, editor) {
   const preds = new Map((a.predecesoras || []).map((p) => [p.predecesora_id, p.desfase_dias]));
   // en los planes formulados por hitos las actividades ya van una tras otra: no se muestran ni se cambian las predecesoras
   const sinPredecesoras = d.actividades.some((x) => x.hito_numero !== null && x.hito_numero !== undefined);
-  const dis = editor ? '' : 'disabled';
   const prof = esProfesional(); // solo puede cambiar el avance
-  const bloqueada = prof && a.cierre_entregable === 'REGULARIZACION'; // su entregable ya estaba presentado al aprobarse el plan
+  const conf = a.cierre_conformidad; // su entregable tiene conformidad: nadie la modifica
+  const bloqueada = !!conf || (prof && a.cierre_entregable === 'REGULARIZACION'); // regularización: su entregable ya estaba presentado al aprobarse el plan
+  if (bloqueada) editor = false;
+  const dis = editor ? '' : 'disabled';
   const disAvance = (editor || prof) && !bloqueada && !(a.subactividades || []).length ? '' : 'disabled'; // con subactividades el avance sale de ellas
   const r = await modal({
     titulo: nueva ? 'Agregar actividad al plan' : `Actividad ${a.numero}`,
     ancho: 820,
     contenido: `<div class="form">
-      ${a.cierre_entregable ? `<div class="alerta ancho"><span class="badge b-verde">Concluida</span><div class="d">${a.cierre_entregable === 'REGULARIZACION' ? `Quedó concluida porque el Entregable ${a.hito_numero ?? ''} ya estaba presentado cuando se aprobó el plan (regularización)${prof ? ': no se puede modificar' : ''}.` : `Quedó concluida al presentarse el Entregable ${a.hito_numero ?? ''}.`}</div></div>` : ''}
+      ${conf ? `<div class="alerta ancho"><span class="badge b-verde">Concluida</span><div class="d">El equipo dio la conformidad al Entregable ${conf.numero}${conf.fecha ? ` el ${ff(conf.fecha)}` : ''}${conf.ref ? ` (${esc(conf.ref)})` : ''}: esta actividad quedó concluida y ya no se modifica.</div></div>` : a.cierre_entregable ? `<div class="alerta ancho"><span class="badge b-verde">Concluida</span><div class="d">${a.cierre_entregable === 'REGULARIZACION' ? `Quedó concluida porque el Entregable ${a.hito_numero ?? ''} ya estaba presentado cuando se aprobó el plan (regularización)${prof ? ': no se puede modificar' : ''}.` : `Quedó concluida al presentarse el Entregable ${a.hito_numero ?? ''}.`}</div></div>` : ''}
       <div class="campo"><label>N.°</label><input name="numero" value="${esc(a.numero)}" ${dis}></div>
       ${d.con_linea_base ? `<div class="campo"><label>Clasificación</label><select name="clasificacion" ${dis}>${opciones(CLASIF.map((s) => [s, ETIQ[s][0]]), a.clasificacion)}</select></div>` : ''}
       ${d.con_linea_base ? `<div class="campo"><label>Entregable de línea base</label><select name="entregable_id" ${dis}><option value="">— Ninguno —</option>${opciones(d.linea_base.map((e) => [e.entregable_id, `${e.edt} ${e.nombre.slice(0, 60)}`]), a.entregable_id)}</select></div>` : ''}
@@ -548,7 +572,7 @@ async function editarActividad(a, d, editor) {
           <input type="number" class="en-linea" data-desfase="${o.actividad_id}" value="${preds.get(o.actividad_id) ?? 0}" ${dis}></div>`).join('') || '<span class="mut2">No hay otras actividades</span>'}</div></div>`}
       ${editor ? '<div class="campo ancho"><label>Motivo del cambio (obligatorio si cambia las fechas del plan)</label><input name="motivo" placeholder="Ej.: Reprogramación aprobada en reunión de seguimiento del 05/11"></div>' : ''}
     </div>`,
-    botones: bloqueada ? [{ texto: 'Cerrar', valor: null }] : prof ? [{ texto: 'Cancelar', valor: null }, { texto: 'Guardar avance', clase: 'prim', valor: 'avance' }] : editor ? [
+    botones: bloqueada ? [...(prof ? [] : [{ texto: 'Historial', valor: 'historial' }]), { texto: 'Cerrar', valor: null }] : prof ? [{ texto: 'Cancelar', valor: null }, { texto: 'Guardar avance', clase: 'prim', valor: 'avance' }] : editor ? [
       ...(nueva ? [] : [{ texto: 'Historial', valor: 'historial' }, { texto: 'Anular', clase: 'peligro', valor: 'anular' }]),
       { texto: 'Cancelar', valor: null }, { texto: 'Guardar', clase: 'prim', valor: 'guardar' },
     ] : [{ texto: 'Historial', valor: 'historial' }, { texto: 'Cerrar', valor: null }],

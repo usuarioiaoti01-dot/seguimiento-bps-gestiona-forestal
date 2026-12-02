@@ -35,10 +35,13 @@ function crearSupervision({ servicio, repo, almacen, contrataciones }) {
   // ================================================================ partes diarios
   /**
    * entrada: { consultor_id, fecha, descripcion, incidencias?, riesgos?, justificacion?, rectifica_parte_id?,
-   *            items: [{ actividad_id, subactividad_indice?, avance, estado?, comentario? }], evidencias: [token] }
+   *            motivo_rectificacion? (obligatorio al rectificar: queda en la bitácora), items: [{ actividad_id, subactividad_indice?, avance, estado?, comentario? }], evidencias: [token] }
    */
-  async function registrarParte(proyecto_id, entrada, ctx) {
+  async function registrarParte(proyecto_id, entrada, ctx, interno = {}) {
     const e = entrada || {};
+    // corrección de una acción (solo desde corregirAccion, nunca desde el cuerpo de la petición):
+    // { avance_anterior, aplicar, sin_tardio, fechas }
+    const corr = interno.correccion || null;
     const d = await servicio.datos(true);
     const proy = d.proyectos.find((p) => p.proyecto_id === Number(proyecto_id) && vivo(p));
     if (!proy) throw error(404, 'Proyecto no encontrado');
@@ -56,7 +59,7 @@ function crearSupervision({ servicio, repo, almacen, contrataciones }) {
     const cal = crearCalendario({ tipo: 'HABILES', feriados: (d.feriados || []).map((f) => f.fecha) });
     const habiles = Math.max(0, cal.duracion(aDia(e.fecha), aDia(hoy)) - 1);
     const justificacion = String(e.justificacion || '').trim();
-    if (habiles > atras && justificacion.length < 10) throw error(400, `El parte es de hace ${habiles} días hábiles (más de ${atras}): justifique el registro tardío (mínimo 10 caracteres)`, { requiereJustificacion: true });
+    if (habiles > atras && justificacion.length < 10 && !(corr && corr.sin_tardio)) throw error(400, `El parte es de hace ${habiles} días hábiles (más de ${atras}): justifique el registro tardío (mínimo 10 caracteres)`, { requiereJustificacion: true });
     const descripcion = String(e.descripcion || '').trim();
     if (descripcion.length < 10 || descripcion.length > 2000) throw error(400, 'Describa lo realizado (de 10 a 2000 caracteres)');
     for (const [kk, n] of [['incidencias', 'Las incidencias'], ['riesgos', 'Los riesgos']]) if (e[kk] && String(e[kk]).length > 1000) throw error(400, `${n} admiten hasta 1000 caracteres`);
@@ -65,6 +68,8 @@ function crearSupervision({ servicio, repo, almacen, contrataciones }) {
       [rectifica] = await repo.listarPartes({ consultor_id: c.consultor_id, limite: 1000 }).then((l) => l.filter((x) => x.parte_id === Number(e.rectifica_parte_id)));
       if (!rectifica) throw error(400, 'El parte que se rectifica no es de este profesional');
     }
+    const motivoRect = String(e.motivo_rectificacion || '').trim().slice(0, 300);
+    if (rectifica && !corr && motivoRect.length < 5) throw error(400, 'Indique el motivo de la rectificación (mínimo 5 caracteres)', { requiereMotivo: true });
 
     // Avance de actividades: solo del plan aprobado (el motor ignora los demás)
     const items = Array.isArray(e.items) ? e.items : [];
@@ -75,6 +80,7 @@ function crearSupervision({ servicio, repo, almacen, contrataciones }) {
       const a = d.actividades.find((x) => x.actividad_id === Number(it.actividad_id) && vivo(x));
       if (!a || a.plan_id !== plan.plan_id) throw error(400, 'Una de las actividades no pertenece al plan aprobado del profesional');
       if (a.es_resumen || a.estado === 'ANULADA') throw error(400, `La actividad ${a.numero} no admite avance directo`);
+      { const cf = servicio.conformidadDeActividad(d, a); if (cf) throw error(409, `Actividad ${a.numero}: ${servicio.textoConformidad(cf)}`); }
       const subs = servicio.subsDe(a);
       const idx = it.subactividad_indice === undefined || it.subactividad_indice === null || it.subactividad_indice === '' ? null : Number(it.subactividad_indice);
       if (subs.length && idx === null) throw error(400, `La actividad ${a.numero} tiene subactividades: el avance se reporta por subactividad`);
@@ -90,10 +96,12 @@ function crearSupervision({ servicio, repo, almacen, contrataciones }) {
       if (it.estado && !ESTADOS_REPORTABLES.includes(it.estado)) throw error(400, `Estado no válido para la actividad ${a.numero}`);
       if (!porActividad.has(a.actividad_id)) porActividad.set(a.actividad_id, { previa: a, subs: subs.map((s) => ({ ...s })), cambios: {} });
       const g = porActividad.get(a.actividad_id);
-      if (idx !== null) g.subs[idx].a = Math.round(avance * 100) / 100;
-      else g.cambios.avance = avance;
+      if (!corr || corr.aplicar) {
+        if (idx !== null) g.subs[idx].a = Math.round(avance * 100) / 100;
+        else g.cambios.avance = avance;
+      }
       if (it.estado) g.cambios.estado = it.estado;
-      filas.push({ actividad_id: a.actividad_id, subactividad_indice: idx, avance_anterior: actual, avance_reportado: Math.round(avance * 100) / 100, estado_reportado: it.estado || null, comentario: comentario || null });
+      filas.push({ actividad_id: a.actividad_id, subactividad_indice: idx, avance_anterior: corr ? corr.avance_anterior : actual, avance_reportado: Math.round(avance * 100) / 100, estado_reportado: it.estado || null, comentario: comentario || null });
     }
     // reglas de consistencia de la actividad (avance → estado y fechas reales), calculadas antes de escribir
     const cambiosPorActividad = [];
@@ -105,6 +113,7 @@ function crearSupervision({ servicio, repo, almacen, contrataciones }) {
       // (un parte con fecha anterior al inicio real registrado lo adelanta: se registró después, pero ocurrió antes)
       if (av > 0 && (!g.previa.inicio_real || e.fecha < String(g.previa.inicio_real).slice(0, 10))) cambios.inicio_real = e.fecha;
       if (av >= 100 && !g.previa.fin_real) cambios.fin_real = e.fecha;
+      if (corr && corr.fechas) Object.assign(cambios, corr.fechas); // la corrección recalcula las fechas que salían de la acción corregida
       const { cambios: finales } = servicio.consolidarActividad(g.previa, filtrarColumnas('actividad', cambios), hoy, null);
       delete finales.plan_id;
       cambiosPorActividad.push({ a: g.previa, cambios: finales });
@@ -113,7 +122,7 @@ function crearSupervision({ servicio, repo, almacen, contrataciones }) {
     if (evidencias.length > MAX_EVIDENCIAS) throw error(400, `Cada parte admite hasta ${MAX_EVIDENCIAS} evidencias`);
     const archivos = evidencias.map((t) => contrataciones.tomarTemporal(t, ctx, 'la evidencia', { soloPdf: false }));
 
-    const motivoBase = `Parte diario del ${ff(e.fecha)} de ${c.clave}${rectifica ? ` (rectifica el del ${ff(rectifica.fecha)})` : ''}`;
+    const motivoBase = `Parte diario del ${ff(e.fecha)} de ${c.clave}${rectifica ? ` (rectifica el N.° ${rectifica.parte_id} del ${ff(rectifica.fecha)}${corr && corr.motivo ? `: ${corr.motivo}` : motivoRect ? `: ${motivoRect}` : ''})` : ''}`;
     const base = { usuario: ctx.usuario, origen: ctx.origen || 'UI', consultor_id: c.consultor_id };
     const parte = await repo.transaccion(async (t) => {
       const p = await t.crear('parte_diario', filtrarColumnas('parte_diario', {
@@ -234,6 +243,8 @@ function crearSupervision({ servicio, repo, almacen, contrataciones }) {
     const ref = String(x.conformidad_ref || '').trim();
     if (ref.length < 5 || ref.length > 300) throw error(400, 'Indique el documento de conformidad (de 5 a 300 caracteres; p. ej. «Informe N.° 012-2026-OTI»)');
     exigirRevision(x.revision, e.revision, 'el entregable');
+    // las actividades de su hito que aún no estaban concluidas terminan con la conformidad (después quedan cerradas)
+    const cierres = servicio.cierresPorConformidad(d, c.consultor_id, e, x.fecha);
     // ¿Con esta conformidad culmina la OS? ¿Y el proyecto? (se decide con los datos leídos antes de escribir)
     const otros = (d.entregables_servicio || []).filter((y) => y.contrato_id === k.contrato_id && vivo(y) && y.entregable_servicio_id !== e.entregable_servicio_id);
     const culmina = otros.every((y) => ['CONFORME', 'ANULADO'].includes(y.estado));
@@ -244,12 +255,13 @@ function crearSupervision({ servicio, repo, almacen, contrataciones }) {
     const base = { usuario: ctx.usuario, origen: ctx.origen || 'UI', consultor_id: c.consultor_id };
     const r = await conDocumento(x.documento, { tipo: 'CONFORMIDAD', e, c, rotulo: 'el documento de conformidad', obligatorio: false, soloPdf: true }, ctx, () => repo.transaccion(async (t) => {
       const fila = await t.actualizar('entregable_servicio', e.entregable_servicio_id, { estado: 'CONFORME', fecha_conformidad: x.fecha, conformidad_ref: ref }, { ...base, revision: x.revision, motivo: `Conformidad del ${nombreE(e)}: ${ref}` });
+      for (const o of cierres) await t.actualizar('actividad', o.actividad_id, o.cambios, { revision: o.revision, usuario: ctx.usuario, origen: 'SISTEMA', consultor_id: c.consultor_id, motivo: o.motivo });
       if (culmina) {
         await t.actualizar('contrato', k.contrato_id, { estado_contratacion: 'CULMINADA', fecha_culminacion: x.fecha }, { ...base, motivo: `Orden de Servicio N.° ${k.numero} culminada: todos sus entregables tienen conformidad` });
         if (!otraAbierta && c.estado === 'ACTIVO') await t.actualizar('consultor', c.consultor_id, { estado: 'CULMINADO' }, { ...base, motivo: `Servicio culminado (Orden de Servicio N.° ${k.numero})` });
       }
       if (concluye) await t.actualizar('proyecto', proy.proyecto_id, { estado: 'CONCLUIDO' }, { ...base, consultor_id: null, origen: 'SISTEMA', motivo: 'Proyecto concluido: todas sus Órdenes de Servicio culminaron' });
-      return fila;
+      return { ...fila, actividades_concluidas: cierres.map((o) => o.numero) };
     }));
     await servicio.recalcularYGuardar(ctx.usuario, `Conformidad del ${nombreE(e)}`);
     return { ...r, os_culminada: culmina, proyecto_concluido: concluye };
@@ -271,20 +283,41 @@ function crearSupervision({ servicio, repo, almacen, contrataciones }) {
   /**
    * Acciones registradas de un profesional, agrupadas por actividad ({ actividad_id: [acción, …] }), de la más reciente
    * a la más antigua. Cada acción es un ítem de un parte diario: fecha, lo hecho, avance anterior → alcanzado y documentos.
+   * Una acción corregida se reemplaza por su corrección (otro parte que la rectifica: los partes no se modifican), que
+   * conserva los documentos de la original. Con `ctx`, cada acción dice si ese usuario la puede editar
+   * (`puede_editar`) y si su avance se puede cambiar (`edita_avance`: solo el último registro de la actividad o subactividad).
    */
-  async function accionesDeConsultor(proyecto_id, consultor_id) {
+  async function accionesDeConsultor(proyecto_id, consultor_id, ctx = null) {
     const partes = await listarPartes(proyecto_id, { consultor_id, limite: 1000 });
+    const porId = new Map(partes.map((p) => [p.parte_id, p]));
+    const raiz = (p) => { let x = p; const vistos = new Set(); while (x.rectifica_parte_id && porId.has(x.rectifica_parte_id) && !vistos.has(x.parte_id)) { vistos.add(x.parte_id); x = porId.get(x.rectifica_parte_id); } return x; };
+    const cadena = (p) => { const l = []; let x = p; const vistos = new Set(); while (x && !vistos.has(x.parte_id)) { vistos.add(x.parte_id); l.push(x); x = x.rectifica_parte_id ? porId.get(x.rectifica_parte_id) : null; } return l; };
+    const vigentes = partes.filter((p) => !p.rectificado_por.length); // las corregidas quedan solo en el historial
     const porActividad = {};
-    for (const p of partes) {
+    for (const p of vigentes) {
+      const r = raiz(p);
+      const evidencias = cadena(p).flatMap((x) => x.evidencias);
       for (const i of p.items) {
+        const corregida = !!p.rectifica_parte_id;
         (porActividad[i.actividad_id] = porActividad[i.actividad_id] || []).push({
           parte_id: p.parte_id, fecha: p.fecha, descripcion: p.descripcion, justificacion: p.justificacion || null, registrado_por: p.modificado_por, registrado_en: p.registrado_en,
-          subactividad_indice: i.subactividad_indice ?? null, numero: i.numero, avance_anterior: i.avance_anterior === null || i.avance_anterior === undefined ? null : Number(i.avance_anterior), avance: Number(i.avance_reportado), comentario: i.comentario || null,
-          evidencias: p.evidencias,
+          subactividad_indice: i.subactividad_indice ?? null, numero: i.numero, avance_anterior: i.avance_anterior === null || i.avance_anterior === undefined ? null : Number(i.avance_anterior), avance: Number(i.avance_reportado),
+          comentario: corregida ? null : i.comentario || null, corregida, motivo_correccion: corregida ? i.comentario || null : null, registrado_original_por: corregida ? r.modificado_por : null,
+          varias_actividades: p.items.length > 1, orden: r.parte_id, evidencias,
         });
       }
     }
-    for (const k of Object.keys(porActividad)) porActividad[k].sort((x, y) => String(y.fecha).slice(0, 10).localeCompare(String(x.fecha).slice(0, 10)) || y.parte_id - x.parte_id);
+    for (const lista of Object.values(porActividad)) {
+      // el avance vigente lo fija el último registro (en el orden en que se registraron; la corrección conserva el lugar de la original)
+      const ultimo = new Map();
+      for (const x of lista) { const k = String(x.subactividad_indice); if (!ultimo.has(k) || x.orden > ultimo.get(k).orden) ultimo.set(k, x); }
+      for (const x of lista) {
+        x.edita_avance = ultimo.get(String(x.subactividad_indice)) === x;
+        const autor = x.registrado_original_por || x.registrado_por;
+        x.puede_editar = !!ctx && !x.varias_actividades && (['ADMIN', 'JEFE_PROYECTO'].includes(ctx.rol) || (ctx.rol === 'PROFESIONAL' && autor === ctx.usuario));
+      }
+      lista.sort((x, y) => String(y.fecha).slice(0, 10).localeCompare(String(x.fecha).slice(0, 10)) || y.orden - x.orden);
+    }
     return porActividad;
   }
 
@@ -316,12 +349,14 @@ function crearSupervision({ servicio, repo, almacen, contrataciones }) {
       const ini = cal.siguienteLaborable(cursor); const fin = cal.finDesde(ini, s.d || 1); cursor = fin + 1;
       return { indice: i, texto: s.t, avance: Number(s.a) || 0, inicio_plan: aFecha(ini), fin_plan: aFecha(fin), ritmo: ritmo(cal, aFecha(ini), aFecha(fin), s.a, hoy) };
     });
-    const acciones = proy ? ((await accionesDeConsultor(proy.proyecto_id, c.consultor_id))[a.actividad_id] || []) : [];
+    const acciones = proy ? ((await accionesDeConsultor(proy.proyecto_id, c.consultor_id, ctx))[a.actividad_id] || []) : [];
     let motivo_no = null;
     if (!plan || SIN_SEGUIMIENTO.includes(plan.estado)) motivo_no = 'El plan de trabajo aún no está aprobado: las acciones se registran desde su aprobación';
     else if (a.es_resumen || a.estado === 'ANULADA') motivo_no = 'Esta actividad no admite registro de avance';
     else if (a.cierre_entregable === 'REGULARIZACION' && ctx.rol === 'PROFESIONAL') motivo_no = 'Concluida por la presentación de su entregable (regularización): no admite nuevos registros';
+    else if (servicio.conformidadDeActividad(d, a)) motivo_no = `${servicio.textoConformidad(servicio.conformidadDeActividad(d, a))}: no admite nuevos registros`;
     else if (!proy || proy.estado !== 'EN_EJECUCION') motivo_no = 'El proyecto no está en ejecución';
+    if (motivo_no) for (const x of acciones) x.puede_editar = false;
     return {
       actividad: { actividad_id: a.actividad_id, numero: a.numero, descripcion: a.descripcion, producto: a.producto || '', estado: a.estado, avance: Number(a.avance) || 0, inicio_plan: a.inicio_plan, fin_plan: a.fin_plan, inicio_real: a.inicio_real, fin_real: a.fin_real, hito_numero: a.hito_numero ?? null, revision: a.revision },
       ritmo: ritmo(cal, a.inicio_plan, a.fin_plan, a.avance, hoy), subactividades, acciones, hoy,
@@ -348,7 +383,61 @@ function crearSupervision({ servicio, repo, almacen, contrataciones }) {
     }, ctx);
   }
 
-  return { registrarParte, listarPartes, presentar, observar, conformidad, accionesDeActividad, accionesDeConsultor, registrarAccion };
+  /**
+   * Edita una acción ya registrada. Los partes son de solo inserción: la edición queda como otro parte que rectifica al
+   * original (rectifica_parte_id), con el motivo de la corrección; la original ya no se lista como acción, pero sigue en
+   * la base, en la bitácora y en Supervisión diaria. Se puede cambiar la fecha, lo realizado, el avance (solo en el último
+   * registro de la actividad o subactividad: es el que fija el avance vigente), agregar documentos y retirar los que tenía
+   * (baja lógica). El PROFESIONAL edita solo lo que él registró.
+   *   entrada: { motivo, fecha?, descripcion?, avance?, justificacion?, evidencias?: [token], quitar?: [documento_id] }
+   */
+  async function corregirAccion(actividad_id, parte_id, entrada, ctx) {
+    const e = entrada || {};
+    const info = await accionesDeActividad(actividad_id, ctx);
+    if (!info.puede_registrar) throw error(409, info.motivo_no);
+    const x = info.acciones.find((y) => y.parte_id === Number(parte_id));
+    if (!x) throw error(404, 'La acción no existe en esta actividad o ya fue corregida: recargue la ventana');
+    if (x.varias_actividades) throw error(409, 'Este registro es un parte diario con varias actividades: corríjalo en Supervisión diaria');
+    if (!x.puede_editar) throw error(403, 'Solo puede editar las acciones que usted registró');
+    const motivo = String(e.motivo || '').trim();
+    if (motivo.length < 5 || motivo.length > 500) throw error(400, 'Indique el motivo de la corrección (de 5 a 500 caracteres)', { requiereMotivo: true });
+    const dia = (s) => String(s || '').slice(0, 10);
+    const fecha = e.fecha ? String(e.fecha) : dia(x.fecha);
+    const avance = e.avance === undefined || e.avance === null || e.avance === '' ? x.avance : Number(e.avance);
+    if (!x.edita_avance && Math.abs(avance - x.avance) > 0.001) throw error(400, 'Solo se corrige el avance del último registro de la actividad (es el que fija su avance vigente); en este registro puede corregir la fecha, lo realizado y los documentos');
+    const quitar = [...new Set((Array.isArray(e.quitar) ? e.quitar : []).map(Number))];
+    for (const id of quitar) if (!x.evidencias.some((v) => v.documento_id === id)) throw error(400, 'Uno de los documentos que quiere retirar no es de esta acción');
+    const nuevos = Array.isArray(e.evidencias) ? e.evidencias.length : 0;
+    if (x.evidencias.length - quitar.length + nuevos > MAX_EVIDENCIAS) throw error(400, `Cada acción admite hasta ${MAX_EVIDENCIAS} documentos`);
+
+    // fechas reales que salían de la acción corregida: se recalculan con las demás acciones vigentes y la corregida
+    const a = info.actividad;
+    const otras = info.acciones.filter((y) => y.parte_id !== x.parte_id);
+    const fechas = {};
+    if (a.inicio_real && dia(a.inicio_real) === dia(x.fecha) && fecha > dia(x.fecha)) {
+      const candidatas = [...otras.filter((y) => y.avance > 0).map((y) => dia(y.fecha)), ...(avance > 0 ? [fecha] : [])].sort();
+      if (candidatas.length) fechas.inicio_real = candidatas[0];
+    }
+    if (a.fin_real && dia(a.fin_real) === dia(x.fecha) && x.avance >= 100 && avance >= 100 && fecha !== dia(x.fecha)) fechas.fin_real = fecha;
+
+    const { c, proy } = await contextoActividad(actividad_id, ctx);
+    const r = await registrarParte(proy.proyecto_id, {
+      consultor_id: c.consultor_id, fecha, descripcion: e.descripcion === undefined ? x.descripcion : e.descripcion,
+      justificacion: e.justificacion === undefined || e.justificacion === null || e.justificacion === '' ? x.justificacion : e.justificacion,
+      rectifica_parte_id: x.parte_id,
+      items: [{ actividad_id: Number(actividad_id), subactividad_indice: x.subactividad_indice, avance, comentario: motivo }],
+      evidencias: e.evidencias,
+    }, ctx, { correccion: { avance_anterior: x.avance_anterior, aplicar: x.edita_avance, sin_tardio: fecha >= dia(x.fecha), fechas, motivo } });
+    const retirados = [];
+    for (const id of quitar) {
+      const doc = x.evidencias.find((v) => v.documento_id === id);
+      await almacen.retirar(id, { ...ctx, motivo: `Retirado al corregir la acción del ${ff(x.fecha)} (parte N.° ${r.parte_id}): ${motivo}` });
+      retirados.push(doc.nombre);
+    }
+    return { ...r, retirados };
+  }
+
+  return { registrarParte, listarPartes, presentar, observar, conformidad, accionesDeActividad, accionesDeConsultor, registrarAccion, corregirAccion };
 }
 
 module.exports = { crearSupervision };

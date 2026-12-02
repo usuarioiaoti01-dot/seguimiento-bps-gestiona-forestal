@@ -81,9 +81,15 @@ function construirPortafolio(datos, estado, { equipos = {} } = {}) {
     const semaforo = TERMINADOS.includes(p.estado) || ['ANULADO'].includes(p.estado) ? 'GRIS'
       : peor([...activos.map((it) => it.semaforo_entregables || 'GRIS'), ...activos.map((it) => (it.vigencia && it.vigencia.semaforo) || 'GRIS')]);
 
-    // próximo entregable (incluye los vencidos sin presentar, que van primero)
-    const proximo = pendientes.filter((e) => e.fecha_limite).sort((a, b) => a.fecha_limite.localeCompare(b.fecha_limite))[0] || null;
+    // próximo entregable: el siguiente que le toca al profesional (por presentar u observado por subsanar; los vencidos
+    // van primero). Lo ya presentado no es suyo: espera la conformidad del equipo y se informa aparte.
+    const refProximo = (e) => (e.estado === 'OBSERVADO' && e.fecha_limite_subsanacion) || e.fecha_limite;
+    const proximo = pendientes.filter((e) => ['PENDIENTE', 'OBSERVADO'].includes(e.estado) && refProximo(e))
+      .sort((a, b) => refProximo(a).localeCompare(refProximo(b)))[0] || null;
     const itemDe = (e) => items.find((it) => (it.contratos || []).some((k) => k.contrato_id === e.contrato_id));
+    // conformidad pendiente (tarea del equipo): el presentado o subsanado más antiguo
+    const enRevision = entregables.filter((e) => EN_REVISION.includes(e.estado))
+      .sort((a, b) => String(a.fecha_subsanacion || a.fecha_presentacion || '').localeCompare(String(b.fecha_subsanacion || b.fecha_presentacion || '')));
 
     // supervisión: último parte del proyecto
     const ultimoParte = items.map((it) => it.ultimo_parte).filter(Boolean).sort().pop() || null;
@@ -119,7 +125,10 @@ function construirPortafolio(datos, estado, { equipos = {} } = {}) {
         por_vencer: pendientes.filter((e) => e.estado === 'PENDIENTE' && !e.vencido && e.semaforo === 'AMBAR').length,
         revision_vencida: entregables.filter((e) => e.revision_vencida).length, conformes: entregables.filter((e) => e.estado === 'CONFORME').length,
         en_revision: entregables.filter((e) => EN_REVISION.includes(e.estado)).length, observados: entregables.filter((e) => e.estado === 'OBSERVADO').length },
-      proximo_entregable: proximo && { numero: proximo.numero, nombre: proximo.nombre, fecha_limite: proximo.fecha_limite, dias: aDia(proximo.fecha_limite) - hoy, semaforo: proximo.semaforo, motivo: proximo.motivo, profesional: (itemDe(proximo) || { consultor: {} }).consultor.nombres || null },
+      proximo_entregable: proximo && { numero: proximo.numero, nombre: proximo.nombre, fecha_limite: refProximo(proximo), dias: aDia(refProximo(proximo)) - hoy, subsanacion: proximo.estado === 'OBSERVADO', semaforo: proximo.semaforo, motivo: proximo.motivo, profesional: (itemDe(proximo) || { consultor: {} }).consultor.nombres || null },
+      conformidad_pendiente: enRevision.length ? (() => { const e = enRevision[0]; return { cantidad: enRevision.length, vencidas: enRevision.filter((x) => x.revision_vencida).length,
+        numero: e.numero, nombre: e.nombre, fecha_presentacion: e.fecha_subsanacion || e.fecha_presentacion || null, dias_en_revision: e.dias_en_revision ?? null,
+        vencida: !!e.revision_vencida, profesional: (itemDe(e) || { consultor: {} }).consultor.nombres || null }; })() : null,
       vencen_15_dias: items.filter((it) => it.consultor.estado === 'ACTIVO' && it.vigencia && it.vigencia.dias_restantes !== null && it.vigencia.dias_restantes >= 0 && it.vigencia.dias_restantes <= umbralVigencia).length,
       ultimo_parte: ultimoParte, dias_sin_parte: diasSinParte, sin_parte: diasSinParte !== null && diasSinParte > umbralSinParte,
       alertas: { total: alertas.length, altas: alertas.filter((a) => a.prioridad === 'ALTA').length },

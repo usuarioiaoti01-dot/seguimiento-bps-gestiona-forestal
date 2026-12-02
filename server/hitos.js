@@ -110,4 +110,28 @@ function cierresPorEntregable({ actividades, plan, entregable, tipo, fecha }) {
   return out;
 }
 
-module.exports = { tituloHito, nombreSinPrefijo, claveHito, resumenHitos, faltantesHitos, cierresPorEntregable, PRESENTADOS, ORDINAL };
+/**
+ * Entregable al que aporta una actividad: el de su `entregable_servicio_id` o, si no, el de su hito (número del
+ * entregable) entre los de la contratación del plan (`contrato_id`; sin ella, el de la contratación más reciente).
+ * El HITO 0 (plan de trabajo) y las actividades sin hito no tienen entregable.
+ */
+function entregableDeActividad(a, entregables, contrato_id = null) {
+  const vivos = (entregables || []).filter((e) => e.activo !== 0 && e.activo !== false);
+  if (a.entregable_servicio_id) { const e = vivos.find((x) => x.entregable_servicio_id === Number(a.entregable_servicio_id)); if (e) return e; }
+  if (a.hito_numero === null || a.hito_numero === undefined || a.hito_numero === '' || Number(a.hito_numero) === 0) return null;
+  const n = Number(a.hito_numero);
+  const cands = vivos.filter((e) => Number(e.numero) === n && (!contrato_id || e.contrato_id === Number(contrato_id)));
+  return cands.sort((x, y) => y.contrato_id - x.contrato_id)[0] || null;
+}
+
+/**
+ * Actividad cerrada por la conformidad de su entregable: el equipo ya dio la conformidad al producto, así que la
+ * actividad queda concluida y nadie la modifica. Devuelve `{ numero, fecha, ref }` del entregable o null.
+ */
+function cierreConformidad(a, entregables, contrato_id = null) {
+  if (!a || a.es_resumen) return null;
+  const e = entregableDeActividad(a, entregables, contrato_id);
+  return e && e.estado === 'CONFORME' ? { entregable_servicio_id: e.entregable_servicio_id, numero: Number(e.numero), fecha: f10(e.fecha_conformidad), ref: e.conformidad_ref || null } : null;
+}
+
+module.exports = { tituloHito, nombreSinPrefijo, claveHito, resumenHitos, faltantesHitos, cierresPorEntregable, entregableDeActividad, cierreConformidad, PRESENTADOS, ORDINAL };

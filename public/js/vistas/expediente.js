@@ -2,6 +2,7 @@
 // respalda cada uno, su versión y quién lo subió. Los confidenciales solo los ve el Administrador y el equipo del proyecto.
 import { api, esc, fh, titulo, estado, opciones } from '../util.js';
 import { cargarProyectos } from './proyectos.js';
+import { verDocumento } from './acciones.js';
 
 const CLAVE = 'sgf_filtros_expediente';
 const tamano = (b) => (b >= 1048576 ? `${(b / 1048576).toFixed(1).replace('.', ',')} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
@@ -46,17 +47,30 @@ export async function vistaExpediente(el) {
     const vis = r.documentos.filter((d) => (f.historicos || d.vigente) && (!f.tipo || d.tipo === f.tipo) && (!f.profesional || String(d.consultor_id) === String(f.profesional))
       && (!t || `${d.nombre} ${d.pertenece_a} ${d.profesional || ''}`.toLowerCase().includes(t)));
     el.querySelector('#cuenta').textContent = `${vis.length} documento(s)`;
-    el.querySelector('#filas').innerHTML = vis.map((d) => `<tr class="${d.vigente ? '' : 'anulada'}">
+    // la observación y la conformidad van anidadas bajo su entregable presentado, si este se muestra
+    const conEntregable = new Set(vis.filter((d) => d.tipo === 'ENTREGABLE' && d.entidad === 'entregable_servicio').map((d) => d.entidad_id));
+    const anidada = (d) => d.del_entregable !== null && d.del_entregable !== undefined && conEntregable.has(d.del_entregable);
+    const NOMBRE_ANIDADO = { OBSERVACION: 'Observación', CONFORMIDAD: 'Conformidad' };
+    el.querySelector('#filas').innerHTML = vis.map((d) => `${anidada(d) ? `<tr class="exp-anidada${d.vigente ? '' : ' anulada'}">
+        <td><span class="exp-rama" aria-hidden="true">↳</span>${esc(NOMBRE_ANIDADO[d.tipo] || d.tipo_nombre)}${d.confidencial ? ' <span class="badge b-gris" title="Solo el Administrador y el equipo del proyecto">Confidencial</span>' : ''}</td>
+        <td class="desc mut2">${esc(NOMBRE_ANIDADO[d.tipo] || d.tipo_nombre)} del ${esc(((d.pertenece_a || '').match(/^Entregable \d+/) || ['entregable'])[0])}</td>
+        <td></td>` : `<tr class="${d.vigente ? '' : 'anulada'}${d.tipo === 'ENTREGABLE' && conEntregable.has(d.entidad_id) && vis.some((x) => anidada(x) && x.del_entregable === d.entidad_id) ? ' exp-padre' : ''}">
         <td>${esc(d.tipo_nombre)}${d.confidencial ? ' <span class="badge b-gris" title="Solo el Administrador y el equipo del proyecto">Confidencial</span>' : ''}</td>
         <td class="desc">${esc(d.pertenece_a)}</td>
-        <td>${d.profesional ? `${esc(d.profesional)} <span class="mut2">${esc(d.clave)}</span>` : '<span class="mut2">—</span>'}</td>
+        <td>${d.profesional ? `${esc(d.profesional)} <span class="mut2">${esc(d.clave)}</span>` : '<span class="mut2">—</span>'}</td>`}
         <td class="desc">${esc(d.nombre)}</td>
         <td class="num">${d.version}${d.vigente ? '' : ' <span class="mut2">(anterior)</span>'}</td>
         <td class="num">${d.subido_en ? fh(d.subido_en) : '—'}${d.subido_por ? `<br><span class="mut2">${esc(d.subido_por)}</span>` : ''}</td>
         <td class="num">${tamano(d.bytes)}</td>
-        <td style="white-space:nowrap"><a class="btn peq" href="/api/documentos/${d.documento_id}/archivo" target="_blank" rel="noopener">Ver</a> <a class="btn peq" href="/api/documentos/${d.documento_id}/archivo?descargar=1">Descargar</a></td>
+        <td style="white-space:nowrap"><button type="button" class="btn peq" data-ver="${d.documento_id}">Ver</button> <a class="btn peq" href="/api/documentos/${d.documento_id}/archivo?descargar=1">Descargar</a></td>
       </tr>`).join('') || '<tr><td colspan="8" class="vacio">No hay documentos con estos filtros.</td></tr>';
   };
+  // «Ver» abre el documento en el visor emergente (PDF al 100 %, imagen o Word como texto)
+  el.querySelector('#filas').addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-ver]'); if (!b) return;
+    const d = r.documentos.find((x) => x.documento_id === Number(b.dataset.ver));
+    if (d) verDocumento(d, { titulo: `${d.tipo_nombre}${d.profesional ? ` · ${d.profesional}` : ''}`, subtitulo: `${d.pertenece_a} · ${d.nombre}` });
+  });
   form.addEventListener('input', pintar);
   form.addEventListener('change', pintar);
   form.addEventListener('submit', (e) => e.preventDefault());

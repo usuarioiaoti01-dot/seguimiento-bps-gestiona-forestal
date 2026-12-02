@@ -136,7 +136,9 @@ function interpretar(filas, datos) {
   const porClave = (c) => consultores.find((x) => String(x.clave).toUpperCase() === String(c).trim().toUpperCase());
   const planDe = (consultor) => datos.planes.filter((p) => activo(p) && p.consultor_id === consultor.consultor_id).sort((a, b) => b.plan_id - a.plan_id)[0];
   const vistos = new Set();
-  const rechazar = (f, motivo) => rechazadas.push({ hoja: f.__hoja || null, fila: f.__fila || null, motivo });
+  // `extra.para_formular`: la fila es una actividad que el plan del profesional (`extra.clave`) aún no tiene; «Actualizar
+  // desde archivo» ofrece formularla con el asistente de formulación
+  const rechazar = (f, motivo, extra = {}) => rechazadas.push({ hoja: f.__hoja || null, fila: f.__fila || null, motivo, ...extra });
   const registrar = (f, c) => {
     const clave = `${c.entidad}:${c.registro_id ?? 'nuevo'}:${c.etiqueta}`;
     if (vistos.has(clave)) { rechazar(f, `Repetida en el documento: ${c.etiqueta} (se usa la primera fila)`); return; }
@@ -162,7 +164,7 @@ function interpretar(filas, datos) {
     const c = porClave(f.clave);
     if (!c) { rechazar(f, `No existe el profesional «${f.clave}»`); continue; }
     const plan = planDe(c);
-    if (!plan) { rechazar(f, `${c.clave} no tiene plan de trabajo`); continue; }
+    if (!plan) { rechazar(f, `${c.clave} no tiene plan de trabajo`, { clave: c.clave, para_formular: true }); continue; }
     if (vacio(f.numero)) { rechazar(f, 'Falta el N.° de la actividad'); continue; }
     const numero = String(f.numero).trim().replace(/\.0+$/, '');
     const v = {}; let error = null;
@@ -186,7 +188,7 @@ function interpretar(filas, datos) {
         diffs, campos: Object.fromEntries(diffs.map((d) => [d.campo, d.despues])), advertencias: reprograma ? ['Reprograma las fechas del plan'] : [] });
     } else {
       const faltan = ['descripcion', 'inicio_plan', 'fin_plan'].filter((k) => !v[k]);
-      if (faltan.length) { rechazar(f, `La actividad ${etiqueta} no existe y para crearla faltan: ${faltan.join(', ')}`); continue; }
+      if (faltan.length) { rechazar(f, `La actividad ${etiqueta} no existe y para crearla faltan: ${faltan.join(', ')}`, { clave: c.clave, para_formular: true }); continue; }
       if (v.fin_plan < v.inicio_plan) { rechazar(f, `${etiqueta}: el fin del plan es anterior al inicio`); continue; }
       registrar(f, { entidad: 'actividad', accion: 'CREAR', etiqueta, descripcion: v.descripcion, registro_id: null, plan_id: plan.plan_id, clave: c.clave,
         diffs: Object.entries(v).map(([campo, despues]) => ({ campo, antes: null, despues })), campos: { numero, clasificacion: 'NUEVA', ...v },

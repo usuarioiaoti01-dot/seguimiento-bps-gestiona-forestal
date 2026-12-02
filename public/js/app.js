@@ -1,5 +1,5 @@
 // Punto de entrada: sesión, estructura (menú lateral + cabecera, OTI Visual v2), enrutador y asistente.
-import { api, estado, esc, ff, aviso, fallo, ICONOS, modal, esProfesional, NOMBRE_PERFIL, semInfo, accionesCabecera } from './util.js';
+import { api, estado, esc, ff, ffc, aviso, fallo, ICONOS, modal, esProfesional, NOMBRE_PERFIL, semInfo, accionesCabecera } from './util.js';
 import { vistaTablero } from './vistas/tablero.js';
 import { vistaConsultor } from './vistas/consultor.js';
 import { vistaSeguimiento } from './vistas/seguimiento.js';
@@ -15,6 +15,7 @@ import { vistaPortafolio } from './vistas/portafolio.js';
 import { vistaExpediente } from './vistas/expediente.js';
 import { abrirAsistente } from './vistas/asistente.js';
 import { vistaAcciones } from './vistas/acciones.js';
+import { vistaInicioProfesional } from './vistas/inicio-profesional.js';
 
 const raiz = document.getElementById('app');
 export const NOMBRE_APP = 'Seguimiento de Proyectos OTI';
@@ -37,6 +38,7 @@ const RUTAS = [
   { patron: /^#\/bitacora$/, vista: vistaBitacora, menu: 'bitacora' },
   { patron: /^#\/bitacora\/(proyecto)$/, vista: vistaBitacora, menu: 'bitacora-proy' }, // la misma, filtrada por el proyecto elegido
   { patron: /^#\/configuracion$/, vista: vistaConfiguracion, menu: 'config' },
+  { patron: /^#\/inicio$/, vista: vistaInicioProfesional, menu: 'inicio' }, // inicio del profesional (antes de su proyecto en ejecución)
   { patron: /^#\/acciones$/, vista: vistaAcciones, menu: 'acciones' }, // el profesional registra las acciones ejecutadas de sus actividades
 ];
 
@@ -135,6 +137,39 @@ function glifoProyecto(id) {
   return `<span class="glifo g-${x.nivel}" aria-label="${esc(x.texto)}">${x.glifo}</span>`;
 }
 
+/**
+ * Tarjeta del proyecto desplegado en el menú (Administrador y Jefes): nombre, avance, semáforo, próximo entregable y
+ * alertas altas, del tablero general. Sin cifras del tablero, no se muestra.
+ */
+function resumenProyecto(p, f) {
+  if (!f) return '';
+  const x = f.terminado ? { nivel: 'ok', glifo: '✓', texto: 'Terminado' } : semInfo(f.semaforo);
+  const pe = f.proximo_entregable;
+  return `<a href="#/seguimiento" class="proy-tarj estatica" data-proy="${p.proyecto_id}" data-menu="seguimiento-tarj" title="Seguimiento de actividades del proyecto">
+    <span class="pt-nom">${esc(p.nombre)}</span>
+    ${f.avance !== null && f.avance !== undefined ? `<span class="pt-pista" role="img" aria-label="Avance ${coma(f.avance)} %"><i style="width:${acotar(f.avance)}%"></i></span>` : ''}
+    <span class="pt-pie"><span title="Avance del proyecto">${f.avance !== null && f.avance !== undefined ? `${coma(f.avance)} %` : 'Sin avance'}</span><span class="glifo-t g-${x.nivel}">${x.glifo} ${esc(x.texto)}</span></span>
+    ${pe ? `<span class="pt-sub">${pe.subsanacion ? 'Por subsanar' : 'Próximo'}: entregable ${pe.numero} · ${ffc(pe.fecha_limite)} (${pe.dias < 0 ? `<span class="n-risk">vencido hace ${-pe.dias} d</span>` : pe.dias === 0 ? 'hoy' : `${pe.dias} d`})</span>` : ''}
+    ${f.conformidad_pendiente ? `<span class="pt-sub">Por dar conformidad: ${f.conformidad_pendiente.cantidad}${f.conformidad_pendiente.vencidas ? ` (<span class="n-risk">${f.conformidad_pendiente.vencidas} fuera de plazo</span>)` : ''}</span>` : ''}
+    ${f.alertas && f.alertas.altas ? `<span class="pt-sub"><span class="n-risk">▲ ${f.alertas.altas} alerta${f.alertas.altas === 1 ? '' : 's'} alta${f.alertas.altas === 1 ? '' : 's'}</span></span>` : ''}</a>`;
+}
+/** Estado de cada etapa de la ruta de trabajo del proyecto (del tablero general). */
+function notaGrupo(g, f) {
+  if (!f) return '';
+  if (g === 'Contratación') {
+    if (f.os_sin_notificar) return `<small class="n-warn">● ${f.os_sin_notificar} OS sin notificar</small>`;
+    if (f.os_en_ejecucion) return `<small>${f.os_en_ejecucion} OS en ejecución</small>`;
+  }
+  if (g === 'Ejecución') {
+    const ent = f.entregables || {};
+    if (ent.vencidos) return `<small class="n-risk">▲ ${ent.vencidos} entregable${ent.vencidos === 1 ? '' : 's'} vencido${ent.vencidos === 1 ? '' : 's'}</small>`;
+    if (ent.observados) return `<small class="n-risk">▲ ${ent.observados} entregable${ent.observados === 1 ? '' : 's'} observado${ent.observados === 1 ? '' : 's'}</small>`;
+    if (f.sin_parte) return `<small class="n-warn">● Sin parte diario hace ${f.dias_sin_parte} d háb.</small>`;
+    if (f.ultimo_parte) return `<small>Último parte ${ffc(f.ultimo_parte)}</small>`;
+  }
+  return '';
+}
+
 /** Menú «Proyectos»: un ítem por proyecto; solo el activo se despliega con su submenú agrupado. */
 function pintarMenuProyectos() {
   const cont = document.getElementById('menu-proy');
@@ -145,8 +180,10 @@ function pintarMenuProyectos() {
     ${lista.map((p) => {
       const exp = abierto === p.proyecto_id;
       const grupos = GRUPOS_PROYECTO.map(([g, ops]) => [g, ops.filter(([, m]) => opcionesDe(p, m))]).filter(([, ops]) => ops.length);
-      return `<button type="button" class="proy-item" data-abrir="${p.proyecto_id}" aria-expanded="${exp}" title="${esc(p.codigo)} · ${esc(p.nombre)}">${exp ? ICONOS.abajo : ICONOS.derecha}${glifoProyecto(p.proyecto_id)}<b>${esc(p.codigo)}</b><span class="proy-nom">${esc(p.nombre)}</span></button>
-      ${exp ? `<div class="proy-sub">${grupos.map(([g, ops]) => `<div class="sub-grupo">${g}</div>${ops.map(([href, menu, texto]) => `<a href="${href}" class="sub2" data-menu="${menu}" data-proy="${p.proyecto_id}">${esc(textoOpcion(p, menu, texto))}</a>`).join('')}`).join('')}</div>` : ''}`;
+      const f = (estado.portafolio || {})[p.proyecto_id];
+      const conAvance = f && f.avance !== null && f.avance !== undefined;
+      return `<button type="button" class="proy-item" data-abrir="${p.proyecto_id}" aria-expanded="${exp}" title="${esc(p.codigo)} · ${esc(p.nombre)}">${exp ? ICONOS.abajo : ICONOS.derecha}${glifoProyecto(p.proyecto_id)}<span class="proy-txt"><span class="proy-lin"><b>${esc(p.codigo)}</b><span class="proy-nom">${esc(p.nombre)}</span></span>${conAvance && !exp ? `<span class="proy-pista" aria-hidden="true"><i style="width:${acotar(f.avance)}%"></i></span>` : ''}</span></button>
+      ${exp ? `<div class="proy-sub">${resumenProyecto(p, f)}${grupos.map(([g, ops], i) => `<div class="sub-grupo paso-grupo"><span class="ruta-n" aria-hidden="true">${i + 1}</span><span>${g}${notaGrupo(g, f)}</span></div>${ops.map(([href, menu, texto]) => `<a href="${href}" class="sub2" data-menu="${menu}" data-proy="${p.proyecto_id}">${esc(textoOpcion(p, menu, texto))}</a>`).join('')}`).join('')}</div>` : ''}`;
     }).join('') || '<span class="vacio-menu">Aún no hay proyectos</span>'}`;
   cont.querySelectorAll('[data-abrir]').forEach((b) => {
     b.onclick = () => { const id = Number(b.dataset.abrir); abierto = abierto === id ? null : id; pintarMenuProyectos(); };
@@ -178,6 +215,7 @@ async function cargarSemaforos() {
 }
 function guardarSemaforos(portafolio) {
   estado.semaforos = Object.fromEntries((portafolio.proyectos || []).map((p) => [p.proyecto_id, { semaforo: p.semaforo, terminado: p.terminado }]));
+  estado.portafolio = Object.fromEntries((portafolio.proyectos || []).map((p) => [p.proyecto_id, p])); // tarjeta y etapas del proyecto en el menú
   pintarMenuProyectos();
 }
 window.sgfGuardarSemaforos = guardarSemaforos;
@@ -199,13 +237,11 @@ function estructura() {
     <aside class="lateral ${leerVariante() === 'claro' ? 'claro' : ''}" id="lateral" aria-label="Menú principal">
       <div class="lat-logo">${LOGO}</div>
       <div class="lat-app"><b>${NOMBRE_APP}</b><small>${AREA_APP}</small></div>
-      ${esProfesional() ? `<nav class="menu" aria-label="Proyecto en ejecución">
-        <a href="#/consultor/${u.consultor_id}" data-menu="seguimiento" title="Proyecto en ejecución: seguimiento de mis actividades">${ICONOS.cuadricula}<span class="txt-menu">PROYECTO EN EJECUCIÓN</span></a>
-        <div class="proy-sub">
-          <a href="#/formular" class="sub2" data-menu="formular" title="Formular plan de trabajo">Formular plan de trabajo</a>
-          <a href="#/acciones" class="sub2" data-menu="acciones" title="Registrar acciones ejecutadas">Registrar acciones ejecutadas</a></div></nav>` : `
+      ${esProfesional() ? `<nav class="menu" aria-label="Inicio">
+        <a href="#/inicio" data-menu="inicio" title="Inicio: lo que toca hoy">${ICONOS.casa}<span class="txt-menu">Inicio</span></a></nav>
+      <nav class="menu menu-prof" aria-label="Mi proyecto y ruta de trabajo" id="menu-prof">${franjaProfesional(null)}</nav>` : `
       <nav class="menu" aria-label="Seguimiento">
-        <a href="#/" data-menu="portafolio" title="Tablero general">${ICONOS.cuadricula}<span class="txt-menu">Tablero general</span></a>
+        <a href="#/" data-menu="portafolio" title="Inicio: tablero general de los proyectos">${ICONOS.casa}<span class="txt-menu">Inicio<small>Tablero general</small></span></a>
         <a href="#/bitacora" data-menu="bitacora" title="Bitácora general">${ICONOS.libro}<span class="txt-menu">Bitácora general</span></a>
       </nav>
       <nav class="menu" aria-label="Proyectos" id="menu-proy"></nav>
@@ -267,12 +303,80 @@ function estructura() {
 }
 function cerrarCajon() { document.body.classList.remove('menu-abierto'); const b = document.getElementById('b-menu'); if (b) b.setAttribute('aria-expanded', 'false'); }
 
-const RUTAS_PROFESIONAL = ['#/formular', '#/acciones']; // además de su ficha
+// ---------------------------------------------------------------- franja izquierda del profesional (rediseño 02/12/2026)
+const PRESENTADOS = ['PRESENTADO', 'EN_REVISION', 'SUBSANADO', 'CONFORME', 'OBSERVADO'];
+const coma = (n) => String(Math.round(Number(n) * 10) / 10).replace('.', ',');
+const acotar = (n) => Math.min(100, Math.max(0, Number(n) || 0));
+const hoyLima = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Lima' });
+
+/** Texto y nivel del estado de la holgura (del semáforo de vigencia que calcula el servidor). */
+function estadoHolgura(v) {
+  const h = v.holgura_dias;
+  if (v.semaforo === 'ROJO') return ['risk', '▲', h !== null && h !== undefined && h < 0 ? `Excede la vigencia ${h * -1} d` : 'En riesgo'];
+  if (v.semaforo === 'AMBAR') return ['warn', '●', h !== null && h !== undefined ? `Holgura de ${h} d` : 'Requiere atención'];
+  if (v.semaforo === 'VERDE' || v.semaforo === 'AZUL') return ['ok', '✓', 'En plazo'];
+  return ['none', '–', 'Sin seguimiento'];
+}
+
+/**
+ * «Mi proyecto» (tarjeta con avance frente a lo esperado, días que quedan y holgura) y «Ruta de trabajo» (formular,
+ * registrar acciones, seguimiento) con el estado de cada paso. Sin datos (`d` nulo) pinta solo los enlaces.
+ */
+function franjaProfesional(d) {
+  const id = estado.usuario.consultor_id;
+  const paso = (n, href, menu, texto, nota = '', clase = '') => `<a href="${href}" class="ruta-paso ${clase}" data-menu="${menu}" title="${esc(texto)}"><span class="ruta-n" aria-hidden="true">${clase.includes('hecho') ? '✓' : n}</span><span class="ruta-t">${esc(texto)}${nota ? `<small>${nota}</small>` : ''}</span></a>`;
+  if (!d) {
+    return `<div class="ov">Mi proyecto</div><a href="#/consultor/${id}" class="proy-tarj" data-menu="seguimiento"><span class="pt-nom">Proyecto en ejecución</span><span class="pt-ir">Ingresar al proyecto →</span></a>
+      <div class="ov">Ruta de trabajo</div>${paso(1, '#/formular', 'formular', 'Formular plan de trabajo')}${paso(2, '#/acciones', 'acciones', 'Registrar acciones ejecutadas')}${paso(3, `#/consultor/${id}`, 'seguimiento', 'Seguimiento y entregables')}`;
+  }
+  const p = d.pronostico; const v = d.vigencia || {}; const k = d.contrato || {};
+  const [nivel, glifo, txtH] = estadoHolgura(v);
+  const dr = v.dias_restantes;
+  const ents = (d.entregables || []).filter((e) => e.contrato_id === k.contrato_id && e.estado !== 'ANULADO');
+  const observado = ents.find((e) => e.estado === 'OBSERVADO');
+  // paso 1: plan
+  const est = d.plan ? d.plan.estado : 'POR_REGISTRAR';
+  const enSeg = !!d.plan && !['POR_REGISTRAR', 'EN_FORMULACION', 'EN_REVISION_JEFE', 'EN_REVISION_ADMIN', 'OBSERVADO'].includes(est);
+  const devuelto = est === 'EN_FORMULACION' && d.plan && d.plan.observacion_revision;
+  const nota1 = est === 'APROBADO' ? `Aprobado ${d.plan.fecha_aprobacion ? ff(d.plan.fecha_aprobacion) : ''}` : devuelto ? '<span class="n-warn">● Devuelto: ajústelo</span>'
+    : est === 'OBSERVADO' ? '<span class="n-warn">● Observado</span>' : est.startsWith('EN_REVISION') ? 'En revisión' : enSeg ? 'En seguimiento' : '<span class="n-warn">● Por formular y enviar</span>';
+  // paso 2: acciones del día (hoy en Lima, no la fecha de corte)
+  const hoy = hoyLima();
+  const acciones = Object.values(d.acciones || {}).flat();
+  const enMarcha = d.actividades.filter((a) => !a.es_resumen && !['CONCLUIDA', 'ANULADA'].includes(a.estado) && (a.estado === 'EN_CURSO' || String(a.inicio_plan).slice(0, 10) <= hoy));
+  const nota2 = !enSeg ? 'Desde la aprobación del plan' : acciones.some((x) => String(x.fecha).slice(0, 10) === hoy) ? '<span class="n-ok">● Registrada hoy</span>'
+    : enMarcha.length ? '<span class="n-warn">● Pendiente hoy</span>' : 'Sin actividades en marcha';
+  // paso 3: entregables
+  const nota3 = observado ? `<span class="n-risk">▲ Entregable ${observado.numero} observado</span>` : ents.length ? `${ents.filter((e) => PRESENTADOS.includes(e.estado)).length} de ${ents.length} entregables presentados` : p ? `Avance ${coma(p.avance_ponderado)} %` : '';
+  return `<div class="ov">Mi proyecto</div>
+    <a href="#/consultor/${id}" class="proy-tarj" data-menu="seguimiento" title="Ingresar al proyecto en ejecución">
+      <span class="pt-nom">${esc((d.proyecto && d.proyecto.nombre) || 'Proyecto en ejecución')}</span>
+      <span class="pt-sub">${k.numero ? `${k.tipo_documento === 'ORDEN_SERVICIO' ? 'OS' : 'Contrato'} N.° ${esc(k.numero)}` : ''}${dr !== null && dr !== undefined ? ` · ${dr < 0 ? 'vencida' : dr === 0 ? 'vence hoy' : `vence en ${dr} d`}` : ''}</span>
+      ${p ? `<span class="pt-pista" role="img" aria-label="Avance ${coma(p.avance_ponderado)} %, esperado ${coma(p.avance_esperado)} %"><i style="width:${acotar(p.avance_ponderado)}%"></i><u style="left:${acotar(p.avance_esperado)}%"></u></span>
+      <span class="pt-pie"><span>${coma(p.avance_ponderado)} % avance</span><span class="glifo-t g-${nivel}">${glifo} ${esc(txtH)}</span></span>` : ''}
+      <span class="pt-ir">Ingresar al proyecto <span aria-hidden="true">→</span></span></a>
+    <div class="ov">Ruta de trabajo</div>
+    ${paso(1, '#/formular', 'formular', 'Formular plan de trabajo', nota1, est === 'APROBADO' ? 'hecho' : '')}
+    ${paso(2, '#/acciones', 'acciones', 'Registrar acciones ejecutadas', nota2)}
+    ${paso(3, `#/consultor/${id}`, 'seguimiento', 'Seguimiento y entregables', nota3)}`;
+}
+
+/** Lee la ficha del profesional (sin fecha de corte: la franja muestra el día de hoy) y repinta su franja. */
+async function cargarFranjaProfesional() {
+  if (!esProfesional() || !estado.usuario.consultor_id) return;
+  try {
+    const d = await api('GET', `/consultores/${estado.usuario.consultor_id}`);
+    const cont = document.getElementById('menu-prof');
+    if (cont) { cont.innerHTML = franjaProfesional(d); marcarMenu(rutaActual); }
+  } catch { /* la franja queda con solo los enlaces */ }
+}
+
+const RUTAS_PROFESIONAL = ['#/inicio', '#/formular', '#/acciones']; // además de su ficha; #/inicio es su entrada
 async function enrutar() {
   const hash = location.hash || '#/';
   if (esProfesional()) { // el Profesional solo ve su propia ficha (el servidor también lo exige)
     const propia = `#/consultor/${estado.usuario.consultor_id}`;
-    if (hash !== propia && !RUTAS_PROFESIONAL.includes(hash)) { location.hash = propia; return; }
+    if (hash !== propia && !RUTAS_PROFESIONAL.includes(hash)) { location.hash = '#/inicio'; return; }
   }
   const ruta0 = hash.split('?')[0]; // los filtros del tablero viajan en la URL (#/?situacion=…)
   const ruta = RUTAS.find((r) => r.patron.test(ruta0)) || RUTAS[0];
@@ -288,6 +392,7 @@ async function enrutar() {
     vista.innerHTML = `<div class="tarjeta"><div class="vacio">No se pudo cargar la vista: ${esc(err.message)}</div></div>`;
   }
   pintarCorte();
+  cargarFranjaProfesional();
 }
 window.sgfRefrescar = enrutar;
 
@@ -298,7 +403,7 @@ async function iniciar() {
   } catch { pantallaIngreso(); return; }
   if (estado.usuario.cambiarClave) { raiz.innerHTML = '<div class="ingreso"></div>'; await pantallaCambioClave(true); return; }
   estructura();
-  if (esProfesional() && location.hash !== `#/consultor/${estado.usuario.consultor_id}` && !RUTAS_PROFESIONAL.includes(location.hash)) { location.hash = `#/consultor/${estado.usuario.consultor_id}`; return; }
+  if (esProfesional() && location.hash !== `#/consultor/${estado.usuario.consultor_id}` && !RUTAS_PROFESIONAL.includes(location.hash)) { location.hash = '#/inicio'; return; }
   enrutar();
 }
 
