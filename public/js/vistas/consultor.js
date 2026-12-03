@@ -1,4 +1,4 @@
-import { api, enviarConMotivo, estado, esc, ff, ffc, fh, pct, titulo, badge, semaforo, diasBadge, holguraBadge, barraAvance, dia, puede, puedeProyecto, aviso, fallo, modal, opciones, pedirTexto, esProfesional, alertaDelEquipo, alertasAltas, ETIQ, accionesCabecera } from '../util.js';
+import { api, enviarConMotivo, estado, esc, ff, ffc, fh, pct, titulo, badge, semaforo, diasBadge, barraAvance, dia, puede, puedeProyecto, aviso, fallo, modal, opciones, pedirTexto, esProfesional, alertaDelEquipo, alertasAltas, ETIQ, accionesCabecera } from '../util.js';
 import { abrirAsistente } from './asistente.js';
 import { soles } from './orden-servicio.js';
 import { abrirAcciones, botonAccionesMini, filaAccionesMini, conectarAccionesMini, pistaAvance } from './acciones.js';
@@ -143,8 +143,6 @@ export async function vistaConsultor(el, [id], modo = '') {
       ${d.plan ? `<span class="mut2">${[badge(d.plan.estado), d.plan.fuente ? esc(d.plan.fuente) : '', d.plan.fecha_recepcion ? `recibido ${ff(d.plan.fecha_recepcion)}` : '', d.plan.fecha_aprobacion ? `aprobado el ${ff(d.plan.fecha_aprobacion)}` : '', `días ${d.plan.tipo_dias === 'HABILES' ? 'hábiles' : 'calendario'}`].filter(Boolean).join(' · ')}</span>` : ''}</div>
       <div class="acciones">${d.plan && d.plan_pdf?.existe ? '<button class="btn peq prim" id="b-pdf">Ver plan aprobado (PDF)</button>' : ''}${d.plan && editor ? `<button class="btn peq" id="b-pdf-adjuntar">${d.plan_pdf?.existe ? 'Reemplazar PDF' : 'Adjuntar plan (PDF)'}</button><input type="file" id="f-pdf" accept="application/pdf" hidden>` : ''}${d.plan && conLB ? '<button class="btn peq" id="b-lb">Línea base</button>' : ''}${d.plan && editor ? `
         <button class="btn peq" id="b-plan">Editar plan</button>
-        <button class="btn peq" id="b-simular">Simular</button>
-        <button class="btn peq" id="b-adoptar" title="Convierte las fechas probables en las nuevas fechas del plan (reprogramación formal con motivo)">Adoptar fechas probables</button>
         <button class="btn peq prim" id="b-nueva">Agregar actividad</button>` : ''}</div></div>
     ${p ? `<div class="cuerpo">${resumenPlan(d, desvioPlan)}</div>` : ''}
     <div class="cuerpo" style="border-top:1px solid var(--borde);padding-top:10px"><div class="leyenda">
@@ -155,11 +153,10 @@ export async function vistaConsultor(el, [id], modo = '') {
     <div class="cuerpo sin tabla-env" id="tabla-act"></div>
   </div>` : ''}
 
-  <div class="${conLB ? 'rejilla-2' : 'rejilla-1'}">
-    ${conLB ? `<div class="tarjeta"><div class="cab"><h2>Actas de control de cambios</h2>${editor ? '<button class="btn peq" id="b-cc">Registrar acta</button>' : ''}</div><div class="cuerpo sin">
+  ${conLB ? `<div class="rejilla-1">
+    <div class="tarjeta"><div class="cab"><h2>Actas de control de cambios</h2>${editor ? '<button class="btn peq" id="b-cc">Registrar acta</button>' : ''}</div><div class="cuerpo sin">
         ${d.controles_cambio.map((x) => `<div class="alerta" data-cc="${x.control_cambio_id}" style="cursor:pointer">${badge(x.estado)}<div class="t">${esc(x.titulo)}</div><div class="d">${ff(x.fecha)} · ${esc(x.documento_ref || '')}</div></div>`).join('') || '<div class="vacio">Sin actas</div>'}</div></div>
-    ` : ''}<div class="tarjeta"><div class="cab"><h2>Evolución del término probable</h2></div><div class="cuerpo">${evolucion(d.historial_pronostico)}</div></div>
-  </div>
+  </div>` : ''}
 `;
 
   const os = ordenServicio(d);
@@ -236,13 +233,6 @@ function ordenServicio(d) {
     </tbody></table></div>
     ${anteriores.length ? `<div class="cuerpo mut2">Órdenes de Servicio anteriores: ${anteriores.map((x) => `N.° ${esc(x.numero)} (${esc((ESTADO_OS[x.estado_contratacion] || [x.estado_contratacion])[0].toLowerCase())}${x.fecha_inicio ? `, ${ff(x.fecha_inicio)} – ${ff(x.fecha_culminacion || x.fecha_fin)}` : ''})`).join(' · ')}</div>` : ''}
   </div>`;
-}
-
-function evolucion(h) {
-  if (!h || !h.length) return '<span class="mut">Aún no hay recálculos guardados.</span>';
-  const ult = [];
-  for (const x of h) { if (!ult.length || ult[ult.length - 1].fin_probable !== x.fin_probable || ult[ult.length - 1].fecha_corte !== x.fecha_corte) ult.push(x); }
-  return `<table><thead><tr><th>Corte</th><th>Término probable</th><th>Holgura</th><th class="d">Avance</th></tr></thead><tbody>${ult.slice(-8).reverse().map((x) => `<tr><td class="num">${ff(x.fecha_corte)}</td><td class="num">${ff(x.fin_probable)}</td><td>${holguraBadge(x.holgura_dias)}</td><td class="d num">${pct(x.avance_ponderado)}</td></tr>`).join('')}</tbody></table>`;
 }
 
 export function diffHtml(json) {
@@ -414,14 +404,7 @@ function conectar(el, d, editor) {
   on('#b-cc', () => editarControlCambio(null, d, editor));
   on('#b-nueva', () => editarActividad(null, d, editor));
   on('#b-plan', () => editarPlan(d));
-  on('#b-simular', () => simular(d));
   on('#b-datos', () => editarConsultor(d));
-  on('#b-adoptar', async () => {
-    try {
-      const r = await enviarConMotivo('POST', `/planes/${d.plan.plan_id}/adoptar-pronostico`, {}, 'Reprogramación formal del plan');
-      aviso(`${r.actividades_reprogramadas} actividades reprogramadas`, 'exito'); refrescar();
-    } catch (err) { fallo(err); }
-  });
 }
 
 /** Todas las alertas del profesional (las dos altas de la tarjeta y el resto) en una ventana emergente. */
@@ -711,43 +694,6 @@ async function editarConsultor(d) {
   });
   if (r.valor !== 'ok') return;
   try { await api('PATCH', `/consultores/${c.consultor_id}`, { ...r.datos, revision: c.revision }); aviso('Datos actualizados', 'exito'); window.sgfRefrescar(); } catch (err) { fallo(err); }
-}
-
-async function simular(d) {
-  const acts = d.actividades.filter((a) => !a.es_resumen && a.estado !== 'ANULADA' && a.estado !== 'CONCLUIDA');
-  const r = await modal({
-    titulo: 'Simular escenario (no se guarda)',
-    ancho: 900,
-    contenido: `<p class="mut" style="margin:0">Modifique avance o fechas y vea el efecto en el término probable y la holgura. Nada se guarda.</p>
-    <div class="tabla-env" style="max-height:420px"><table><thead><tr><th>N.°</th><th>Actividad</th><th>Avance %</th><th>Inicio plan</th><th>Fin plan</th><th>Fin probable actual</th></tr></thead><tbody>
-    ${acts.map((a) => `<tr><td>${esc(a.numero)}</td><td class="desc">${esc(a.descripcion.slice(0, 90))}</td>
-      <td><input class="en-linea" type="number" min="0" max="100" data-s="avance" data-id="${a.actividad_id}" value="${Number(a.avance)}"></td>
-      <td><input class="en-linea" type="date" data-s="inicio_plan" data-id="${a.actividad_id}" value="${esc(a.inicio_plan)}"></td>
-      <td><input class="en-linea" type="date" data-s="fin_plan" data-id="${a.actividad_id}" value="${esc(a.fin_plan)}"></td>
-      <td class="num">${ff(a.pronostico && a.pronostico.fin_probable)}</td></tr>`).join('')}</tbody></table></div>`,
-    botones: [{ texto: 'Cerrar', valor: null }, { texto: 'Simular', clase: 'prim', valor: 'ok' }],
-  });
-  if (r.valor !== 'ok') return;
-  const cambios = {};
-  r.form.querySelectorAll('[data-s]').forEach((inp) => {
-    const a = acts.find((x) => x.actividad_id === Number(inp.dataset.id));
-    const orig = inp.dataset.s === 'avance' ? Number(a.avance) : a[inp.dataset.s];
-    const val = inp.dataset.s === 'avance' ? Number(inp.value) : inp.value;
-    if (String(val) !== String(orig)) { cambios[a.actividad_id] = cambios[a.actividad_id] || { actividad_id: a.actividad_id }; cambios[a.actividad_id][inp.dataset.s] = val; }
-  });
-  if (!Object.keys(cambios).length) { aviso('No modificó ningún valor'); return; }
-  try {
-    const s = await api('POST', '/simular', { cambios: Object.values(cambios), corte: estado.corte || undefined });
-    const i = s.impacto.find((x) => x.clave === d.consultor.clave);
-    await modal({
-      titulo: 'Resultado de la simulación',
-      contenido: i ? `<div class="datos">
-        <div class="dato"><small>Término probable</small><b class="num">${ff(i.fin_probable_antes)} → ${ff(i.fin_probable_despues)}</b></div>
-        <div class="dato"><small>Holgura</small><b>${holguraBadge(i.holgura_antes)} → ${holguraBadge(i.holgura_despues)}</b></div>
-        <div class="dato"><small>Semáforo</small><b>${badge(i.semaforo_antes)} → ${badge(i.semaforo_despues)}</b></div></div>
-        <table><thead><tr><th>N.°</th><th>Actividad</th><th>Fin probable</th></tr></thead><tbody>${i.actividades.map((x) => `<tr><td>${esc(x.numero)}</td><td class="desc">${esc(x.descripcion.slice(0, 80))}</td><td class="num">${ff(x.fin_probable_antes)} → <b>${ff(x.fin_probable_despues)}</b></td></tr>`).join('')}</tbody></table>` : '<p>Los cambios no alteran el término probable.</p>',
-    });
-  } catch (err) { fallo(err); }
 }
 
 export async function verHistorial(entidad, id, tituloModal) {

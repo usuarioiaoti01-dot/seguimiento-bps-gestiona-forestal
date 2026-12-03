@@ -25,7 +25,7 @@ const iniciales = (n) => String(n || '').split(/\s+/).filter(Boolean).slice(0, 2
 // profesional llevan una sola actividad, sin incidencias ni riesgos, y no las registra el usuario en sesión
 const esProf = (x) => (x.autor ? x.autor === 'PROFESIONAL'
   : x.modificado_por !== (estado.usuario && estado.usuario.correo) && x.items.length === 1 && !x.incidencias && !x.riesgos);
-const filtro = { prof: '', autor: '', fecha: '' }; // filtros de la bitácora (se conservan al volver a la vista)
+const filtro = { prof: '', autor: '', fecha: '', dias: 0 }; // filtros de la bitácora (se conservan al volver a la vista)
 
 async function subirEvidencia(archivo) {
   if (archivo.size > MAX_ARCHIVO) throw new Error(`${archivo.name}: supera el máximo de 15 MB`);
@@ -399,27 +399,54 @@ export async function vistaSupervision(el) {
   }
 
   // ---------------------------------------------------------------- bitácora de supervisión
+  // Compacta: una línea por registro (hora, autor, profesional, resumen, avance y señales) que se despliega para ver el
+  // detalle. Los partes rectificados no se listan aparte: van dentro de la corrección que los reemplaza. Se muestran los
+  // días más recientes y «Ver días anteriores» trae más.
+  const DIAS_POR_TANDA = 5;
+  const horaDe = (x) => { try { return new Date(x.registrado_en).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Lima' }); } catch { return ''; } };
+  const variacion = (i) => (i.avance_anterior === null || i.avance_anterior === undefined ? null : Math.round((Number(i.avance_reportado) - Number(i.avance_anterior)) * 100) / 100);
+  const cadenaOriginal = (x) => { const l = []; let y = x; const vistos = new Set(); while (y && y.rectifica_parte_id && !vistos.has(y.parte_id)) { vistos.add(y.parte_id); y = partes.find((z) => z.parte_id === y.rectifica_parte_id); if (y) l.push(y); } return l; };
+  const listaItems = (items) => `<ul class="sup-items">${items.map((i) => { const v = variacion(i);
+    return `<li><span class="num mut2">${esc(i.numero)}</span><span class="sup-item-t">${esc(i.descripcion || '')}${i.comentario ? `<small>${esc(i.comentario)}</small>` : ''}</span>${v === null ? '<span></span>' : `<span class="acc-var${v < 0 ? ' baja' : v === 0 ? ' cero' : ''}">${v > 0 ? '+' : ''}${coma(v)} pp</span>`}<b class="num">${coma(i.avance_reportado)} %</b></li>`; }).join('')}</ul>`;
+  const docs = (x) => (x.evidencias.length ? `<div class="acc-mini-docs">${x.evidencias.map((e) => `<button type="button" class="enlace acc-doc" data-evid="${e.documento_id}" data-parte="${x.parte_id}" title="Ver el documento">${esc(e.nombre)}</button>`).join('')}</div>` : '');
+
   const pintarHistorial = () => {
     const cont = el.querySelector('#historial');
-    const ver = partes.filter((x) => (!filtro.prof || String(x.consultor_id) === filtro.prof) && (!filtro.autor || (filtro.autor === 'PROFESIONAL') === esProf(x)) && (!filtro.fecha || f10(x.fecha) === filtro.fecha));
+    const coincide = (x) => (!filtro.prof || String(x.consultor_id) === filtro.prof) && (!filtro.autor || (filtro.autor === 'PROFESIONAL') === esProf(x)) && (!filtro.fecha || f10(x.fecha) === filtro.fecha);
+    const ver = partes.filter((x) => coincide(x) && !x.rectificado_por.length); // los rectificados van dentro de su corrección
+    const nRect = partes.filter((x) => coincide(x) && x.rectificado_por.length).length;
     const nEq = ver.filter((x) => !esProf(x)).length;
-    el.querySelector('#bit-resumen').innerHTML = `${plural(ver.length, 'registro')} · ${nEq} del equipo · ${ver.length - nEq} del profesional${filtro.fecha ? ` · <button type="button" class="chip-filtro" id="b-quitar-fecha" aria-label="Quitar el filtro de fecha">${rotuloDia(filtro.fecha)} ✕</button>` : ''}`;
-    const bq = el.querySelector('#b-quitar-fecha'); if (bq) bq.onclick = () => { filtro.fecha = ''; pintarHistorial(); pintarSeleccion(); };
+    el.querySelector('#bit-resumen').innerHTML = `${plural(ver.length, 'registro')} · ${nEq} del equipo · ${ver.length - nEq} del profesional${nRect ? ` · ${plural(nRect, 'rectificado', 'rectificados')} (dentro de su corrección)` : ''}${filtro.fecha ? ` · <button type="button" class="chip-filtro" id="b-quitar-fecha" aria-label="Quitar el filtro de fecha">${rotuloDia(filtro.fecha)} ✕</button>` : ''}`;
+    const bq = el.querySelector('#b-quitar-fecha'); if (bq) bq.onclick = () => { filtro.fecha = ''; filtro.dias = DIAS_POR_TANDA; pintarHistorial(); pintarSeleccion(); };
     if (!ver.length) { cont.innerHTML = `<div class="vacio">${partes.length ? 'No hay registros con estos filtros.' : 'Aún no hay partes registrados.'}</div>`; return; }
     const porDia = new Map();
     for (const x of ver) { const k = f10(x.fecha); if (!porDia.has(k)) porDia.set(k, []); porDia.get(k).push(x); }
-    const item = (x) => `<li class="sup-reg${esProf(x) ? ' de-prof' : ' de-equipo'}${x.rectificado_por.length ? ' rectificado' : ''}">
-      <div class="sup-reg-cab"><span class="badge ${esProf(x) ? 'b-azul' : 'b-verde'}">${esProf(x) ? 'Acción del profesional' : 'Supervisión del equipo'}</span><b>${esc(x.nombres || '')}</b>
-        <span class="mut2">Parte N.° ${x.parte_id} · ${esc(x.modificado_por)} · ${fh(x.registrado_en)}</span>
-        ${x.rectifica_parte_id ? `<span class="badge b-azul">Rectifica el N.° ${x.rectifica_parte_id}</span>` : ''}${x.rectificado_por.length ? `<span class="badge b-ambar">Rectificado por el N.° ${x.rectificado_por.join(', ')}</span>` : ''}
-        ${puedeEd ? `<button type="button" class="btn peq" data-rectificar="${x.parte_id}">Rectificar</button>` : ''}</div>
-      <div class="sup-reg-txt">${esc(x.descripcion)}</div>
-      ${x.incidencias ? `<div class="sup-nota"><b>Incidencia</b>${esc(x.incidencias)}</div>` : ''}${x.riesgos ? `<div class="sup-nota riesgo"><b>Riesgo</b>${esc(x.riesgos)}</div>` : ''}${x.justificacion ? `<div class="mut2">Registro tardío: ${esc(x.justificacion)}</div>` : ''}
-      ${x.items.length ? `<ul class="sup-items">${x.items.map((i) => { const v = i.avance_anterior === null || i.avance_anterior === undefined ? null : Math.round((Number(i.avance_reportado) - Number(i.avance_anterior)) * 100) / 100;
-        return `<li><span class="num mut2">${esc(i.numero)}</span><span class="sup-item-t">${esc(i.descripcion || '')}${i.comentario ? `<small>${esc(i.comentario)}</small>` : ''}</span>${v === null ? '' : `<span class="acc-var${v < 0 ? ' baja' : v === 0 ? ' cero' : ''}">${v > 0 ? '+' : ''}${coma(v)} pp</span>`}<b class="num">${coma(i.avance_reportado)} %</b></li>`; }).join('')}</ul>` : ''}
-      ${x.evidencias.length ? `<div class="acc-mini-docs">${x.evidencias.map((e) => `<button type="button" class="enlace acc-doc" data-evid="${e.documento_id}" data-parte="${x.parte_id}" title="Ver el documento">${esc(e.nombre)}</button>`).join('')}</div>` : ''}
-    </li>`;
-    cont.innerHTML = [...porDia.entries()].map(([f, xs]) => `<div class="sup-dia"><h3 class="sup-dia-t"><span>${rotuloDia(f)}</span>${ff(f)}${f === ref ? ' <span class="badge b-azul">Hoy</span>' : ''}<span class="mut2">${plural(xs.length, 'registro')}</span></h3><ol class="sup-linea">${xs.map(item).join('')}</ol></div>`).join('');
+    const dias = [...porDia.entries()];
+    const mostrar = filtro.dias || DIAS_POR_TANDA;
+    const item = (x) => {
+      const prof = esProf(x);
+      const originales = cadenaOriginal(x);
+      const chips = x.items.slice(0, 2).map((i) => { const v = variacion(i); return `<span class="sup-chip${v !== null && v < 0 ? ' baja' : ''}" title="${esc(i.descripcion || '')}">${esc(i.numero)} · ${coma(i.avance_reportado)} %</span>`; }).join('') + (x.items.length > 2 ? `<span class="sup-chip mas">+${x.items.length - 2}</span>` : '');
+      return `<li class="sup-reg2${prof ? ' de-prof' : ' de-equipo'}"><details>
+        <summary>
+          <span class="sup-hora num">${horaDe(x)}</span>
+          <span class="badge ${prof ? 'b-azul' : 'b-verde'}">${prof ? 'Profesional' : 'Equipo'}</span>
+          <b class="sup-nom" title="${esc(x.nombres || '')}">${esc(x.clave || x.nombres || '')}</b>
+          <span class="sup-res">${esc(x.descripcion)}</span>
+          <span class="sup-senales">${chips}${x.incidencias ? '<span class="sup-chip aviso" title="Tiene incidencias">Incidencia</span>' : ''}${x.riesgos ? '<span class="sup-chip riesgo" title="Tiene riesgos">Riesgo</span>' : ''}${x.evidencias.length ? `<span class="sup-chip doc" title="${plural(x.evidencias.length, 'evidencia')}">📎 ${x.evidencias.length}</span>` : ''}${x.rectifica_parte_id ? `<span class="sup-chip corr" title="Rectifica el parte N.° ${x.rectifica_parte_id}">Corrige N.° ${x.rectifica_parte_id}</span>` : ''}</span>
+        </summary>
+        <div class="sup-reg2-cuerpo">
+          <div class="sup-reg2-meta mut2">Parte N.° ${x.parte_id} · ${esc(x.nombres || '')} · registrado por ${esc(x.modificado_por)} el ${fh(x.registrado_en)}${puedeEd ? `<button type="button" class="btn peq" data-rectificar="${x.parte_id}">Rectificar</button>` : ''}</div>
+          <div class="sup-reg-txt">${esc(x.descripcion)}</div>
+          ${x.incidencias ? `<div class="sup-nota"><b>Incidencia</b>${esc(x.incidencias)}</div>` : ''}${x.riesgos ? `<div class="sup-nota riesgo"><b>Riesgo</b>${esc(x.riesgos)}</div>` : ''}${x.justificacion ? `<div class="mut2">Registro tardío: ${esc(x.justificacion)}</div>` : ''}
+          ${x.items.length ? listaItems(x.items) : ''}${docs(x)}
+          ${originales.map((o) => `<details class="sup-orig"><summary>Ver el parte N.° ${o.parte_id} que corrige <span class="mut2">(${esProf(o) ? 'profesional' : 'equipo'} · ${esc(o.modificado_por)} · ${fh(o.registrado_en)})</span></summary>
+            <div class="sup-reg-txt">${esc(o.descripcion)}</div>${o.items.length ? listaItems(o.items) : ''}${docs(o)}</details>`).join('')}
+        </div></details></li>`;
+    };
+    cont.innerHTML = dias.slice(0, mostrar).map(([f, xs]) => `<div class="sup-dia"><h3 class="sup-dia-t"><span>${rotuloDia(f)}</span>${ff(f)}${f === ref ? ' <span class="badge b-azul">Hoy</span>' : ''}<span class="mut2">${plural(xs.length, 'registro')}</span></h3><ol class="sup-linea">${xs.map(item).join('')}</ol></div>`).join('')
+      + (dias.length > mostrar ? `<div class="sup-mas-dias"><button type="button" class="btn peq" id="b-mas-dias">Ver días anteriores</button><span class="mut2">${plural(dias.length - mostrar, 'día más', 'días más')} con registros</span></div>` : '');
+    const bm = cont.querySelector('#b-mas-dias'); if (bm) bm.onclick = () => { filtro.dias = mostrar + DIAS_POR_TANDA; pintarHistorial(); };
     cont.querySelectorAll('[data-evid]').forEach((b) => {
       b.onclick = () => { const x = partes.find((y) => y.parte_id === Number(b.dataset.parte)); const e = x && x.evidencias.find((y) => y.documento_id === Number(b.dataset.evid)); if (e) verDocumento(e); };
     });
@@ -428,9 +455,9 @@ export async function vistaSupervision(el) {
     });
   };
   const pintarSeleccion = () => el.querySelectorAll('[data-celda]').forEach((b) => b.classList.toggle('sel', b.dataset.fecha === filtro.fecha && b.dataset.celda === filtro.prof));
-  el.querySelector('#filtro-prof').onchange = (e) => { filtro.prof = e.target.value; pintarHistorial(); pintarSeleccion(); };
+  el.querySelector('#filtro-prof').onchange = (e) => { filtro.prof = e.target.value; filtro.dias = 0; pintarHistorial(); pintarSeleccion(); };
   el.querySelectorAll('[data-autor]').forEach((b) => {
-    b.onclick = () => { filtro.autor = b.dataset.autor; el.querySelectorAll('[data-autor]').forEach((y) => y.setAttribute('aria-pressed', String(y === b))); pintarHistorial(); };
+    b.onclick = () => { filtro.autor = b.dataset.autor; filtro.dias = 0; el.querySelectorAll('[data-autor]').forEach((y) => y.setAttribute('aria-pressed', String(y === b))); pintarHistorial(); };
   });
   el.querySelectorAll('[data-celda]').forEach((b) => {
     b.onclick = () => {

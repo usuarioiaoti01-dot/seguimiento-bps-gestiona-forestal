@@ -1488,3 +1488,39 @@ a.banda-celda.ini-enlace:hover { background: var(--hover-nav); color: inherit; t
 /* incidencias y riesgos: dos columnas del mismo ancho que ocupan toda la fila */
 .sup-notas { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 @media (max-width: 640px) { .sup-notas { grid-template-columns: minmax(0, 1fr); } }
+
+/* Bitácora de supervisión compacta: una línea por registro, que se despliega para ver el detalle */
+.sup-linea { gap: 6px; }
+.sup-reg2 { position: relative; }
+.sup-reg2::before { content: ''; position: absolute; left: -19px; top: 13px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--progress); background: var(--progress); }
+.sup-reg2.de-prof::before { border-color: var(--today); background: var(--surface); }
+.sup-reg2 > details { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.sup-reg2 > details[open] { border-color: var(--line-strong); }
+.sup-reg2 > details > summary { list-style: none; cursor: pointer; display: grid; grid-template-columns: auto auto minmax(48px, auto) minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 7px 12px; min-height: 36px; border-radius: 10px; }
+.sup-reg2 > details > summary::-webkit-details-marker { display: none; }
+.sup-reg2 > details > summary:hover { background: var(--surface-band); }
+.sup-reg2 > details > summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.sup-hora { font-size: 12px; color: var(--ink-muted); min-width: 40px; }
+.sup-nom { font-size: 13px; white-space: nowrap; }
+.sup-res { font-size: 13px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.sup-senales { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.sup-chip { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; background: var(--neutral-fill); color: var(--ink); font-variant-numeric: tabular-nums; }
+.sup-chip.baja { background: var(--warn-fill); color: var(--warn-ink); }
+.sup-chip.mas { color: var(--ink-muted); }
+.sup-chip.aviso { background: var(--warn-fill); color: var(--warn-ink); }
+.sup-chip.riesgo { background: var(--risk-fill); color: var(--risk-ink); }
+.sup-chip.doc { background: var(--today-fill); color: var(--today); }
+.sup-chip.corr { background: var(--today-fill); color: var(--today); }
+.sup-reg2-cuerpo { display: grid; gap: 8px; padding: 4px 14px 12px; border-top: 1px solid var(--line); }
+.sup-reg2-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-top: 8px; font-size: 12px; }
+.sup-reg2-meta .btn { margin-left: auto; }
+.sup-orig { border: 1px dashed var(--line-strong); border-radius: 8px; padding: 6px 10px; background: var(--surface-sunk); display: grid; gap: 6px; }
+.sup-orig > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--today); }
+.sup-mas-dias { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+.sup-dia + .sup-dia { margin-top: 12px; }
+.sup-dia-t { margin-bottom: 6px; font-size: 14px; }
+@media (max-width: 700px) {
+  .sup-reg2 > details > summary { grid-template-columns: auto auto minmax(0, 1fr); }
+  .sup-res { grid-column: 1 / -1; white-space: normal; }
+  .sup-senales { grid-column: 1 / -1; justify-content: flex-start; }
+}
