@@ -70,7 +70,11 @@ async function crearApp() {
     try {
       const u = await repo.buscarUsuarioId(req.usuario.id);
       if (!u || !u.activo) { res.clearCookie(seg.COOKIE, { path: '/' }); req.usuario = null; return next(); }
-      Object.assign(req.usuario, { correo: u.correo, nombre: u.nombre, rol: u.rol, consultor_id: u.consultor_id ?? null, cambiar: !!u.debe_cambiar_clave });
+      // perfil elegido al ingresar (Director OTI o Administrador en la misma cuenta); sin elegir, actúa con el de la cuenta
+      const perfiles = seg.perfilesDe(u);
+      const elegido = perfiles.includes(req.usuario.perfil) ? req.usuario.perfil : null;
+      const perfil = elegido || u.rol;
+      Object.assign(req.usuario, { correo: u.correo, nombre: u.nombre, rol: seg.rolDePerfil(perfil), perfil, perfiles, perfilElegido: elegido, elegirPerfil: perfiles.length > 1 && !elegido, consultor_id: u.consultor_id ?? null, cambiar: !!u.debe_cambiar_clave });
       // proyectos de su equipo: un Jefe de Proyecto solo escribe en ellos (se leen en cada petición, como el perfil)
       req.usuario.proyectos = u.rol === 'JEFE_PROYECTO' ? await repo.proyectosDeUsuario(u.usuario_id) : [];
       next();
@@ -160,7 +164,8 @@ async function crearApp() {
     await repo.actualizarUsuario(u.usuario_id, { ultimo_acceso: new Date() });
     seg.emitirSesion(res, u);
     await repo.registrarBitacora({ usuario: u.correo, entidad: 'sesion', accion: 'ACCESO', origen: 'UI' });
-    return { usuario: { correo: u.correo, nombre: u.nombre, rol: u.rol, cambiarClave: !!u.debe_cambiar_clave } };
+    const perfiles = seg.perfilesDe(u);
+    return { usuario: { correo: u.correo, nombre: u.nombre, rol: u.rol, perfil: u.rol, perfiles, elegirPerfil: perfiles.length > 1, cambiarClave: !!u.debe_cambiar_clave } };
   }));
   app.post('/api/auth/salir', (req, res) => { res.clearCookie(seg.COOKIE, { path: '/' }); res.json({ ok: true }); });
 
@@ -198,17 +203,28 @@ async function crearApp() {
       return volver(err.codigo || 'google');
     }
   });
+  const datosSesion = (x) => ({ correo: x.correo, nombre: x.nombre, rol: x.rol, perfil: x.perfil, perfiles: x.perfiles, elegirPerfil: !!x.elegirPerfil, consultor_id: x.consultor_id ?? null, proyectos: x.proyectos || [], cambiarClave: !!x.cambiar });
   app.get('/api/auth/yo', (req, res) => {
     if (!req.usuario) return res.status(401).json({ error: 'Sesión no iniciada' });
-    res.json({ usuario: { correo: req.usuario.correo, nombre: req.usuario.nombre, rol: req.usuario.rol, consultor_id: req.usuario.consultor_id ?? null, proyectos: req.usuario.proyectos || [], cambiarClave: !!req.usuario.cambiar }, ia: !!config.ia.claveApi, modo: repo.tipo });
+    res.json({ usuario: datosSesion(req.usuario), ia: !!config.ia.claveApi, modo: repo.tipo });
   });
+  // Elegir el perfil con el que se accede (cuentas con más de uno: Director OTI y Administrador). Queda en la sesión.
+  const NOMBRE_PERFIL = { DIRECTOR_OTI: 'Director OTI', ADMIN: 'Administrador', JEFE_PROYECTO: 'Jefe de Proyecto', PROFESIONAL: 'Profesional' };
+  app.post('/api/auth/perfil', seg.requiere('LECTOR'), h(async (req, res) => {
+    const perfil = String((req.body || {}).perfil || '');
+    if (!req.usuario.perfiles.includes(perfil)) { res.status(400).json({ error: 'Su cuenta no tiene ese perfil' }); return; }
+    const u = await repo.buscarUsuarioId(req.usuario.id);
+    seg.emitirSesion(res, u, perfil);
+    await repo.registrarBitacora({ usuario: u.correo, entidad: 'sesion', accion: 'ACCESO', origen: 'UI', motivo: `Ingresó con el perfil ${NOMBRE_PERFIL[perfil]}` });
+    return { usuario: datosSesion({ ...req.usuario, rol: seg.rolDePerfil(perfil), perfil, elegirPerfil: false }) };
+  }));
   app.post('/api/auth/cambiar-clave', seg.requiere('LECTOR'), h(async (req, res) => {
     const { actual, nueva } = req.body || {};
     const u = await repo.buscarUsuarioId(req.usuario.id);
     if (!u || !(await seg.bcrypt.compare(String(actual || ''), u.clave_hash))) { res.status(400).json({ error: 'La clave actual no es correcta' }); return; }
     if (!seg.claveValida(nueva)) { res.status(400).json({ error: 'La nueva clave debe tener al menos 10 caracteres, con letras y números' }); return; }
     const act = await repo.actualizarUsuario(u.usuario_id, { clave_hash: await seg.bcrypt.hash(nueva, 11), debe_cambiar_clave: 0 });
-    seg.emitirSesion(res, { ...u, ...act, debe_cambiar_clave: 0 });
+    seg.emitirSesion(res, { ...u, ...act, debe_cambiar_clave: 0 }, req.usuario.perfilElegido);
     return { ok: true };
   }));
 
@@ -225,17 +241,21 @@ async function crearApp() {
     if ((await repo.listarUsuarios()).some((u) => u.consultor_id === id && u.usuario_id !== exceptoUsuarioId)) throw err400('Ese profesional ya tiene una cuenta', 409);
     return c;
   }
-  app.get('/api/usuarios', seg.requiere('ADMIN'), h(() => repo.listarUsuarios()));
+  // director_oti: 1 si la cuenta también ingresa como Director OTI (el administrador principal, siempre); principal: no se degrada
+  const conPerfiles = (u) => ({ ...u, director_oti: seg.perfilesDe(u).includes(seg.DIRECTOR_OTI) ? 1 : 0, principal: esAdminPrincipal(u.correo) });
+  app.get('/api/usuarios', seg.requiere('ADMIN'), h(async () => (await repo.listarUsuarios()).map(conPerfiles)));
   app.post('/api/usuarios', seg.requiere('ADMIN'), h(async (req) => {
     const { correo, rol, consultor_id } = req.body || {};
     if (!correoValido(correo) || !seg.PERFILES.includes(rol)) throw err400('Correo y perfil válidos son obligatorios');
     const c = await vinculo(rol, consultor_id);
     const nombre = String((req.body && req.body.nombre) || (c && c.nombres) || '').trim();
     if (!nombre) throw err400('El nombre es obligatorio');
+    if (req.body.director_oti && rol !== 'ADMIN') throw err400('Solo la cuenta de un Administrador puede tener también el perfil Director OTI');
+    const director_oti = rol === 'ADMIN' && req.body.director_oti ? 1 : 0;
     const temporal = seg.generarClaveTemporal();
-    const u = await repo.crearUsuario({ correo: correo.trim().toLowerCase(), nombre, rol, consultor_id: c ? c.consultor_id : null, clave_hash: await seg.bcrypt.hash(temporal, 11), debe_cambiar_clave: 1 });
-    await repo.registrarBitacora({ usuario: req.usuario.correo, entidad: 'usuario', entidad_id: u.usuario_id, accion: 'CREAR', cambios_json: { correo: u.correo, rol, consultor_id: u.consultor_id ?? null } });
-    return { usuario: u, clave_temporal: temporal };
+    const u = await repo.crearUsuario({ correo: correo.trim().toLowerCase(), nombre, rol, director_oti, consultor_id: c ? c.consultor_id : null, clave_hash: await seg.bcrypt.hash(temporal, 11), debe_cambiar_clave: 1 });
+    await repo.registrarBitacora({ usuario: req.usuario.correo, entidad: 'usuario', entidad_id: u.usuario_id, accion: 'CREAR', cambios_json: { correo: u.correo, rol, director_oti, consultor_id: u.consultor_id ?? null } });
+    return { usuario: conPerfiles(u), clave_temporal: temporal };
   }));
   // Alta de varias cuentas PROFESIONAL a la vez (una por consultor, con su correo). Se valida todo antes de crear nada.
   app.post('/api/usuarios/profesionales', seg.requiere('ADMIN'), h(async (req) => {
@@ -275,6 +295,17 @@ async function crearApp() {
       cambios.rol = b.rol;
     }
     const rolFinal = cambios.rol || destino.rol;
+    // perfil Director OTI: solo en cuentas de Administrador; el principal lo tiene siempre y la propia cuenta no se cambia
+    const dirActual = destino.director_oti === true || Number(destino.director_oti) === 1 ? 1 : 0;
+    if (b.director_oti !== undefined && !principal) {
+      const dir = b.director_oti ? 1 : 0;
+      if (dir && rolFinal !== 'ADMIN') throw err400('Solo la cuenta de un Administrador puede tener también el perfil Director OTI');
+      if (dir !== dirActual) {
+        if (propio) throw err400('No puede cambiar los perfiles de su propia cuenta');
+        cambios.director_oti = dir;
+      }
+    }
+    if (rolFinal !== 'ADMIN' && dirActual) cambios.director_oti = 0;
     if (b.activo !== undefined) {
       const activo = b.activo ? 1 : 0;
       if (!activo && (principal || propio)) throw err400('No puede desactivar al administrador principal ni su propia cuenta');
@@ -293,7 +324,7 @@ async function crearApp() {
     const { clave_hash: _h, ...sinClave } = destino;
     const u = Object.keys(cambios).length ? await repo.actualizarUsuario(id, cambios) : sinClave;
     await repo.registrarBitacora({ usuario: req.usuario.correo, entidad: 'usuario', entidad_id: id, accion: 'MODIFICAR', cambios_json: { correo: destino.correo, ...cambios, clave_hash: cambios.clave_hash ? '(restablecida)' : undefined } });
-    return { usuario: u, clave_temporal: temporal };
+    return { usuario: conPerfiles(u), clave_temporal: temporal };
   }));
 
   // ------------------------------------------------------------ consultas

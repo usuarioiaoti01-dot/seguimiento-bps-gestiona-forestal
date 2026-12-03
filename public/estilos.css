@@ -1524,3 +1524,23 @@ a.banda-celda.ini-enlace:hover { background: var(--hover-nav); color: inherit; t
   .sup-res { grid-column: 1 / -1; white-space: normal; }
   .sup-senales { grid-column: 1 / -1; justify-content: flex-start; }
 }
+
+/* Elegir el perfil al ingresar (Director OTI o Administrador, la misma cuenta) */
+.ingreso .tarjeta.elegir-perfil { width: min(460px, 100%); }
+.ep-cab h1 { margin: 0 0 4px; font-size: 20px; line-height: 28px; color: var(--ink); }
+.ep-cab p { margin: 0; }
+.ep-opciones { display: grid; gap: 10px; }
+.ep-op { display: grid; grid-template-columns: 44px 1fr auto; align-items: center; gap: 12px; width: 100%; padding: 14px; text-align: left;
+  font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-md); cursor: pointer;
+  transition: border-color .15s, background-color .15s; }
+.ep-op:hover { border-color: var(--brand); background: var(--brand-soft); }
+.ep-op:focus-visible { outline: none; box-shadow: var(--focus-ring); border-color: var(--today); }
+.ep-op:disabled { cursor: progress; opacity: .7; }
+.ep-glifo { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; font-weight: 800; font-size: 18px; color: var(--on-brand); background: var(--brand); }
+.ep-op[data-perfil="ADMIN"] .ep-glifo { background: var(--today); }
+.ep-txt { display: grid; gap: 2px; min-width: 0; }
+.ep-txt b { font-size: 15px; line-height: 22px; }
+.ep-txt small { font-size: 13px; line-height: 18px; color: var(--ink-muted); }
+.ep-flecha { font-size: 24px; color: var(--ink-muted); }
+.ep-op:hover .ep-flecha { color: var(--brand); }
+.ep-salir { justify-self: start; }

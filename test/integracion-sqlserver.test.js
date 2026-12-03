@@ -309,3 +309,27 @@ test('concurrencia en SQL Server: operaciones simultáneas terminan en 200 o 409
   const partes = await Promise.all(notificadas.map((o) => admin('POST', `/api/proyectos/${pid}/partes`, { consultor_id: o.consultor.consultor_id, fecha: HOY, descripcion: 'Parte registrado en paralelo con otros' })));
   assert.ok(partes.every((r) => r.estado === 200), JSON.stringify(partes.map((r) => [r.estado, r.cuerpo && r.cuerpo.error])));
 });
+
+test('perfil Director OTI (db/22) contra SQL Server: la marca se graba, se elige al ingresar y la restricción la impide fuera de un Administrador', opciones, async () => {
+  const admin = cliente();
+  assert.equal((await admin.entrar(ADMIN.correo, ADMIN.clave)).estado, 200);
+  const correo = `director.integracion.${SUFIJO.toLowerCase()}@prueba.local`;
+  const nu = await admin('POST', '/api/usuarios', { correo, nombre: 'Director de integración', rol: 'ADMIN', director_oti: 1 });
+  assert.equal(nu.estado, 200, JSON.stringify(nu.cuerpo));
+  assert.equal(nu.cuerpo.usuario.director_oti, 1);
+  const dir = cliente();
+  const ing = await dir.entrar(correo, nu.cuerpo.clave_temporal);
+  assert.deepEqual(ing.cuerpo.usuario.perfiles, ['DIRECTOR_OTI', 'ADMIN']);
+  assert.equal((await dir('POST', '/api/auth/perfil', { perfil: 'DIRECTOR_OTI' })).estado, 200);
+  const yo = (await dir('GET', '/api/auth/yo')).cuerpo.usuario;
+  assert.deepEqual([yo.perfil, yo.rol], ['DIRECTOR_OTI', 'ADMIN']);
+  // al dejar de ser Administrador pierde la marca (la restricción CK_usuario_director_oti no lo admitiría)
+  const deg = await admin('PATCH', `/api/usuarios/${nu.cuerpo.usuario.usuario_id}`, { rol: 'JEFE_PROYECTO' });
+  assert.equal(deg.estado, 200, JSON.stringify(deg.cuerpo));
+  assert.equal(deg.cuerpo.usuario.director_oti, 0);
+  const repo = await repoDirecto();
+  try {
+    await assert.rejects(repo.actualizarUsuario(nu.cuerpo.usuario.usuario_id, { director_oti: 1 }), /CK_usuario_director_oti/);
+    await repo.actualizarUsuario(nu.cuerpo.usuario.usuario_id, { activo: 0 }); // la cuenta de prueba queda desactivada
+  } finally { await repo.cerrar(); }
+});

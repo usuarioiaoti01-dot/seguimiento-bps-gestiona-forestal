@@ -286,7 +286,7 @@ function crearRepositorioMemoria({ semilla, archivo } = {}) {
     async crearUsuario(u) {
       if (db.usuarios.some((x) => x.correo.toLowerCase() === u.correo.toLowerCase())) throw Object.assign(new Error('Ya existe un usuario con ese correo'), { estado: 409 });
       if (u.consultor_id && db.usuarios.some((x) => x.consultor_id === u.consultor_id)) throw Object.assign(new Error('Ese profesional ya tiene una cuenta'), { estado: 409 });
-      const n = { usuario_id: sig(db.usuarios, 'usuario_id'), activo: 1, consultor_id: null, debe_cambiar_clave: 1, creado_en: new Date().toISOString(), ultimo_acceso: null, ...u };
+      const n = { usuario_id: sig(db.usuarios, 'usuario_id'), activo: 1, director_oti: 0, consultor_id: null, debe_cambiar_clave: 1, creado_en: new Date().toISOString(), ultimo_acceso: null, ...u };
       db.usuarios.push(n); guardar();
       const { clave_hash, ...sinClave } = n;
       return copia(sinClave);

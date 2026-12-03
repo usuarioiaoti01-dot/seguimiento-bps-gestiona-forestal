@@ -1,5 +1,5 @@
 // Punto de entrada: sesión, estructura (menú lateral + cabecera, OTI Visual v2), enrutador y asistente.
-import { api, estado, esc, ff, ffc, aviso, fallo, ICONOS, modal, esProfesional, NOMBRE_PERFIL, semInfo, accionesCabecera } from './util.js';
+import { api, estado, esc, ff, ffc, aviso, fallo, ICONOS, modal, esProfesional, NOMBRE_PERFIL, perfilActual, semInfo, accionesCabecera } from './util.js';
 import { vistaTablero } from './vistas/tablero.js';
 import { vistaConsultor } from './vistas/consultor.js';
 import { vistaSeguimiento } from './vistas/seguimiento.js';
@@ -46,13 +46,15 @@ const RUTAS = [
 // (Manual de Identidad Gráfica, numeral 1.5): al cambiar la foto, cambie también su autor.
 const FOTO_INGRESO = { archivo: 'fauna-mono-choro.jpg', alt: 'Mono choro en el bosque', credito: 'Álvaro García Alva' };
 
-function pantallaIngreso() {
-  raiz.innerHTML = `<div class="ingreso con-foto">
-    <figure class="ingreso-foto">
+const figuraIngreso = () => `<figure class="ingreso-foto">
       <img src="img/fotos/${FOTO_INGRESO.archivo}" alt="${FOTO_INGRESO.alt}">
       <div class="ingreso-lema"><b>Comprometidos con nuestros bosques y fauna silvestre</b><span>Servicio Nacional Forestal y de Fauna Silvestre</span></div>
       <figcaption class="ingreso-credito">Foto: ${FOTO_INGRESO.credito}</figcaption>
-    </figure>
+    </figure>`;
+
+function pantallaIngreso() {
+  raiz.innerHTML = `<div class="ingreso con-foto">
+    ${figuraIngreso()}
     <form class="tarjeta" id="f-ingreso">
     <div class="logo logo-ingreso"><div class="lat-logo">${LOGO}</div><div><b>${NOMBRE_APP}</b><small>${AREA_APP} – SERFOR</small></div></div>
     <div class="campo"><label for="correo">Correo electrónico</label><input id="correo" name="correo" type="email" autocomplete="username" required></div>
@@ -89,6 +91,44 @@ function pantallaIngreso() {
       iniciar();
     } catch (err) { fallo(err); }
   };
+}
+
+// Cuentas con más de un perfil (Director OTI y Administrador, el mismo correo): al ingresar se elige con cuál se accede.
+// Ambos tienen hoy los mismos permisos; el elegido se muestra en la tarjeta de la cuenta y queda en la bitácora.
+const PERFIL_INFO = {
+  DIRECTOR_OTI: { glifo: 'D', texto: 'Dirección de la Oficina de Tecnologías de la Información: conduce los proyectos, sigue su avance y aprueba los planes de trabajo.' },
+  ADMIN: { glifo: 'A', texto: 'Administración de la aplicación: usuarios, perfiles, proyectos y configuración.' },
+};
+const CLAVE_ULTIMO_PERFIL = 'sgf_ultimo_perfil';
+async function entrarConPerfil(perfil) {
+  const r = await api('POST', '/auth/perfil', { perfil });
+  try { localStorage.setItem(CLAVE_ULTIMO_PERFIL, perfil); } catch { /* sin almacenamiento */ }
+  estado.usuario = { ...estado.usuario, ...r.usuario };
+}
+function pantallaElegirPerfil() {
+  const u = estado.usuario;
+  let ultimo = ''; try { ultimo = localStorage.getItem(CLAVE_ULTIMO_PERFIL) || ''; } catch { /* sin almacenamiento */ }
+  raiz.innerHTML = `<div class="ingreso con-foto">
+    ${figuraIngreso()}
+    <div class="tarjeta elegir-perfil" role="group" aria-labelledby="t-perfil">
+      <div class="logo logo-ingreso"><div class="lat-logo">${LOGO}</div><div><b>${NOMBRE_APP}</b><small>${AREA_APP} – SERFOR</small></div></div>
+      <div class="ep-cab"><h1 id="t-perfil">¿Con qué perfil ingresa?</h1><p class="mut">${esc(u.nombre)}, su cuenta tiene ${u.perfiles.length} perfiles. Elija con cuál accederá en esta sesión.</p></div>
+      <div class="ep-opciones">${u.perfiles.map((p) => `<button type="button" class="ep-op" data-perfil="${p}">
+        <span class="ep-glifo" aria-hidden="true">${(PERFIL_INFO[p] || {}).glifo || '·'}</span>
+        <span class="ep-txt"><b>${esc(NOMBRE_PERFIL[p] || p)}${p === ultimo ? ' <span class="badge b-azul">Último usado</span>' : ''}</b><small>${esc((PERFIL_INFO[p] || {}).texto || '')}</small></span>
+        <span class="ep-flecha" aria-hidden="true">›</span></button>`).join('')}</div>
+      <p class="mut2" style="margin:0">Ambos perfiles tienen los mismos permisos. Puede cambiar de perfil desde el menú de su cuenta (⋮); el perfil elegido queda registrado en la bitácora.</p>
+      <button type="button" class="enlace ep-salir" id="b-salir-perfil">Cerrar sesión</button>
+    </div></div>`;
+  const ops = [...raiz.querySelectorAll('.ep-op')];
+  (ops.find((b) => b.dataset.perfil === ultimo) || ops[0])?.focus();
+  ops.forEach((b) => {
+    b.onclick = async () => {
+      ops.forEach((x) => { x.disabled = true; });
+      try { await entrarConPerfil(b.dataset.perfil); iniciar(); } catch (err) { ops.forEach((x) => { x.disabled = false; }); fallo(err); }
+    };
+  });
+  document.getElementById('b-salir-perfil').onclick = async () => { await api('POST', '/auth/salir').catch(() => {}); estado.usuario = null; pantallaIngreso(); };
 }
 
 async function pantallaCambioClave(obligatorio = true) {
@@ -252,9 +292,10 @@ function estructura() {
       <div class="lat-pie">
         ${estado.modo === 'memoria' ? '<div class="chip-demo">Modo demostración · datos en memoria</div>' : ''}
         <div class="usuario"><div class="usuario-ini" aria-hidden="true">${esc(iniciales(u.nombre))}</div>
-          <div class="usuario-txt"><b>${esc(u.nombre)}</b><small>${esc(NOMBRE_PERFIL[u.rol] || u.rol)}</small></div>
-          <button type="button" class="btn-icono" id="b-cuenta" aria-label="Opciones de cuenta: cambiar clave, cerrar sesión" aria-haspopup="menu" aria-expanded="false">${ICONOS.mas}</button>
+          <div class="usuario-txt"><b>${esc(u.nombre)}</b><small>${esc(NOMBRE_PERFIL[perfilActual()] || perfilActual())}</small></div>
+          <button type="button" class="btn-icono" id="b-cuenta" aria-label="Opciones de cuenta: ${(u.perfiles || []).length > 1 ? 'cambiar de perfil, ' : ''}cambiar clave, cerrar sesión" aria-haspopup="menu" aria-expanded="false">${ICONOS.mas}</button>
           <div class="menu-usuario" id="menu-usuario" role="menu" hidden><small>${esc(u.correo)}</small>
+            ${(u.perfiles || []).filter((p) => p !== perfilActual()).map((p) => `<button type="button" role="menuitem" data-cambiar-perfil="${p}">Ingresar como ${esc(NOMBRE_PERFIL[p] || p)}</button>`).join('')}
             <button type="button" role="menuitem" id="b-clave">Cambiar clave</button><button type="button" role="menuitem" id="b-variante">${leerVariante() === 'claro' ? 'Menú institucional (verde)' : 'Menú claro'}</button><button type="button" role="menuitem" id="b-salir">Cerrar sesión</button></div>
         </div>
       </div>
@@ -281,6 +322,12 @@ function estructura() {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!mu.hidden) { cerrarCuenta(); bc.focus(); } cerrarCajon(); } });
   document.getElementById('b-salir').onclick = async () => { await api('POST', '/auth/salir').catch(() => {}); location.hash = '#/'; location.reload(); };
   document.getElementById('b-clave').onclick = () => { cerrarCuenta(); pantallaCambioClave(false); };
+  mu.querySelectorAll('[data-cambiar-perfil]').forEach((b) => {
+    b.onclick = async () => {
+      cerrarCuenta();
+      try { await entrarConPerfil(b.dataset.cambiarPerfil); await iniciar(); aviso(`Ingresó con el perfil ${NOMBRE_PERFIL[b.dataset.cambiarPerfil]}`, 'exito'); } catch (err) { fallo(err); }
+    };
+  });
   document.getElementById('b-variante').onclick = (e) => {
     const nueva = leerVariante() === 'claro' ? 'institucional' : 'claro';
     try { localStorage.setItem('sgf_menu_variante', nueva); } catch { /* sin almacenamiento */ }
@@ -402,6 +449,7 @@ async function iniciar() {
     Object.assign(estado, { usuario: r.usuario, ia: r.ia, modo: r.modo });
   } catch { pantallaIngreso(); return; }
   if (estado.usuario.cambiarClave) { raiz.innerHTML = '<div class="ingreso"></div>'; await pantallaCambioClave(true); return; }
+  if (estado.usuario.elegirPerfil) { pantallaElegirPerfil(); return; }
   estructura();
   if (esProfesional() && location.hash !== `#/consultor/${estado.usuario.consultor_id}` && !RUTAS_PROFESIONAL.includes(location.hash)) { location.hash = '#/inicio'; return; }
   enrutar();

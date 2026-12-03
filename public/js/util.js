@@ -55,7 +55,9 @@ export const ALERTAS_DEL_EQUIPO = ['CONFORMIDAD_FUERA_DE_PLAZO'];
 export const alertaDelEquipo = (a) => ALERTAS_DEL_EQUIPO.includes(a.codigo);
 /** Alertas altas que cuentan para quien mira: al profesional no se le cuentan las que debe resolver el equipo. */
 export const alertasAltas = (alertas) => (alertas || []).filter((a) => a.prioridad === 'ALTA' && !(esProfesional() && alertaDelEquipo(a))).length;
-export const NOMBRE_PERFIL = { ADMIN: 'Administrador', JEFE_PROYECTO: 'Jefe de Proyecto', PROFESIONAL: 'Profesional' };
+export const NOMBRE_PERFIL = { DIRECTOR_OTI: 'Director OTI', ADMIN: 'Administrador', JEFE_PROYECTO: 'Jefe de Proyecto', PROFESIONAL: 'Profesional' };
+/** Perfil con el que se ingresó (el Director OTI actúa con los permisos del Administrador: `rol` es ADMIN). */
+export const perfilActual = () => estado.usuario?.perfil || estado.usuario?.rol;
 
 export const ETIQ = {
   ALINEADA: ['Alineada', 'b-verde'], REASIGNADA: ['Reasignada', 'b-azul'], NUEVA: ['Nueva', 'b-ambar'], TRANSVERSAL: ['Transversal', 'b-gris'],

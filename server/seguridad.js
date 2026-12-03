@@ -6,6 +6,11 @@
  * (solo su propia información; actualiza el estado y el avance de sus actividades).
  * Niveles para `requiere`: PROFESIONAL (1) < JEFE_PROYECTO (2) < ADMIN (3). LECTOR y EDITOR son alias de
  * nivel (1 y 2) que usan las rutas; no son perfiles de usuario. El alcance del PROFESIONAL lo acota server.js.
+ *
+ * Cuarto perfil, DIRECTOR_OTI (db/22): las mismas prerrogativas y permisos que el Administrador, en la misma cuenta.
+ * Una cuenta ADMIN con `director_oti = 1` (y siempre la del administrador principal, ADMIN_CORREO) tiene los dos
+ * perfiles y, al ingresar, elige con cuál accede; el elegido viaja en la sesión (`perfil`). Para los permisos, el
+ * Director OTI actúa con el rol ADMIN (`rolDePerfil`), así que ninguna regla de acceso cambia.
  */
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
@@ -14,6 +19,7 @@ const config = require('./config');
 
 const COOKIE = 'sgf_sesion';
 const PERFILES = ['ADMIN', 'JEFE_PROYECTO', 'PROFESIONAL'];
+const DIRECTOR_OTI = 'DIRECTOR_OTI';
 const NIVEL = { PROFESIONAL: 1, LECTOR: 1, JEFE_PROYECTO: 2, EDITOR: 2, ADMIN: 3 };
 
 let secreto = config.sesion.secreto;
@@ -28,8 +34,22 @@ const claveDerivada = (proposito) => crypto.createHmac('sha256', secreto).update
 const claveValida = (c) => typeof c === 'string' && c.length >= 10 && /[A-Za-z]/.test(c) && /\d/.test(c);
 const generarClaveTemporal = () => `${crypto.randomBytes(6).toString('base64url')}9a`;
 
-function emitirSesion(res, usuario) {
-  const token = jwt.sign({ id: usuario.usuario_id, correo: usuario.correo, nombre: usuario.nombre, rol: usuario.rol, cambiar: !!usuario.debe_cambiar_clave }, secreto, { expiresIn: `${config.sesion.horas}h` });
+const esAdminPrincipal = (correo) => !!config.admin.correo && String(correo || '').toLowerCase() === config.admin.correo.trim().toLowerCase();
+
+/** Perfiles con los que puede ingresar la cuenta: el suyo y, si es Administrador con la marca (o el principal), Director OTI. */
+function perfilesDe(u) {
+  if (!u) return [];
+  if (u.rol === 'ADMIN' && (u.director_oti === true || Number(u.director_oti) === 1 || esAdminPrincipal(u.correo))) return [DIRECTOR_OTI, 'ADMIN'];
+  return [u.rol];
+}
+/** Rol con el que se evalúan los permisos: el Director OTI tiene los del Administrador. */
+const rolDePerfil = (perfil) => (perfil === DIRECTOR_OTI ? 'ADMIN' : perfil);
+
+/** `perfil`: el perfil elegido; si la cuenta tiene uno solo, ese. Con varios y sin elegir, queda pendiente (null). */
+function emitirSesion(res, usuario, perfil = null) {
+  const perfiles = perfilesDe(usuario);
+  const elegido = perfiles.includes(perfil) ? perfil : (perfiles.length === 1 ? perfiles[0] : null);
+  const token = jwt.sign({ id: usuario.usuario_id, correo: usuario.correo, nombre: usuario.nombre, rol: usuario.rol, perfil: elegido, cambiar: !!usuario.debe_cambiar_clave }, secreto, { expiresIn: `${config.sesion.horas}h` });
   res.cookie(COOKIE, token, { httpOnly: true, sameSite: 'strict', secure: config.sesion.cookieSegura, maxAge: config.sesion.horas * 3600000, path: '/' });
 }
 
@@ -87,4 +107,4 @@ async function asegurarAdministrador(repo) {
   console.log(`[seguridad] Administrador inicial creado: ${correo}${generada ? ` · clave temporal: ${clave}` : ' (clave tomada de ADMIN_CLAVE_INICIAL)'} · se pedirá cambiarla al ingresar.`);
 }
 
-module.exports = { PERFILES, bcrypt, claveDerivada, emitirSesion, leerSesion, requiere, exigirCabeceraApp, limitarIngreso, asegurarAdministrador, claveValida, generarClaveTemporal, COOKIE };
+module.exports = { PERFILES, DIRECTOR_OTI, perfilesDe, rolDePerfil, esAdminPrincipal, bcrypt, claveDerivada, emitirSesion, leerSesion, requiere, exigirCabeceraApp, limitarIngreso, asegurarAdministrador, claveValida, generarClaveTemporal, COOKIE };

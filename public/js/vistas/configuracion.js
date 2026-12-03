@@ -26,11 +26,11 @@ export async function vistaConfiguracion(el) {
         <button class="btn peq" id="b-lote">Crear cuentas de profesionales</button><button class="btn peq prim" id="b-usr">Nuevo usuario</button></div></div>
       <div class="cuerpo sin tabla-env"><table><thead><tr><th>Nombre</th><th>Correo</th><th>Perfil</th><th>Estado</th><th>Último acceso</th><th></th></tr></thead><tbody>
       ${usuarios.map((u) => `<tr class="${u.activo ? '' : 'anulada'}"><td>${esc(u.nombre)}</td><td>${esc(u.correo)}</td>
-        <td>${esc(NOMBRE_PERFIL[u.rol] || u.rol)}${u.consultor_id ? ` <span class="mut2">${esc(claveDe[u.consultor_id] || '')}</span>` : ''}</td>
+        <td>${esc(NOMBRE_PERFIL[u.rol] || u.rol)}${u.director_oti ? ' <span class="badge b-verde" title="La misma cuenta ingresa también como Director OTI; al entrar elige el perfil">+ Director OTI</span>' : ''}${u.consultor_id ? ` <span class="mut2">${esc(claveDe[u.consultor_id] || '')}</span>` : ''}</td>
         <td>${u.activo ? 'Activo' : 'Inactivo'}${u.debe_cambiar_clave ? '<br><span class="mut2">clave temporal</span>' : ''}</td><td class="num mut2">${fh(u.ultimo_acceso)}</td>
         <td style="white-space:nowrap"><button class="btn peq" data-u="${u.usuario_id}">Editar</button> <button class="btn peq" data-reset="${u.usuario_id}">Restablecer clave</button>
           ${u.correo === estado.usuario.correo ? '' : `<button class="btn peq ${u.activo ? 'peligro' : ''}" data-act="${u.usuario_id}">${u.activo ? 'Desactivar' : 'Activar'}</button>`}</td></tr>`).join('')}</tbody></table></div>
-      <div class="cuerpo mut2"><b>Administrador:</b> acceso total, crea usuarios y modifica perfiles. <b>Jefe de Proyecto:</b> todo, menos crear usuarios y modificar perfiles. <b>Profesional:</b> solo su propia información; formula su plan hasta enviarlo y, en seguimiento, registra lo que hizo y su avance con «Acciones». Las cuentas no se eliminan: se desactivan.</div></div>` : ''}
+      <div class="cuerpo mut2"><b>Director OTI:</b> las mismas prerrogativas y permisos que el Administrador, en la misma cuenta de un Administrador; al ingresar se elige con qué perfil se accede (el administrador principal tiene siempre ambos). <b>Administrador:</b> acceso total, crea usuarios y modifica perfiles. <b>Jefe de Proyecto:</b> todo, menos crear usuarios y modificar perfiles. <b>Profesional:</b> solo su propia información; formula su plan hasta enviarlo y, en seguimiento, registra lo que hizo y su avance con «Acciones». Las cuentas no se eliminan: se desactivan.</div></div>` : ''}
     <div class="tarjeta"><div class="cab"><h2>Consumo del asistente de IA</h2><span class="mut2">${estado.ia ? 'Activo' : 'Sin ANTHROPIC_API_KEY'}</span></div>
       <div class="cuerpo sin tabla-env"><table><thead><tr><th>Día</th><th class="d">Respuestas</th><th class="d">Tokens de entrada</th><th class="d">Tokens de salida</th></tr></thead><tbody>
       ${uso.map((x) => `<tr><td class="num">${ff(x.dia)}</td><td class="d num">${x.respuestas}</td><td class="d num">${Number(x.tokens_entrada).toLocaleString('es-PE')}</td><td class="d num">${Number(x.tokens_salida).toLocaleString('es-PE')}</td></tr>`).join('') || '<tr><td colspan="4" class="vacio">Sin consumo registrado</td></tr>'}</tbody></table></div>
@@ -208,6 +208,7 @@ async function editarUsuario(u, consultores, usuarios) {
       <div class="campo ancho"><label>Correo electrónico (cualquier dominio)</label><input name="correo" type="email" value="${esc(u ? u.correo : '')}" ${nuevo ? '' : 'disabled'}></div>
       <div class="campo ancho"><label>Nombre</label><input name="nombre" value="${esc(u ? u.nombre : '')}"></div>
       <div class="campo"><label>Perfil</label><select name="rol" ${propia ? 'disabled' : ''}>${opciones([['PROFESIONAL', 'Profesional'], ['JEFE_PROYECTO', 'Jefe de Proyecto'], ['ADMIN', 'Administrador']], u ? u.rol : 'PROFESIONAL')}</select></div>
+      <div class="campo ancho" id="c-dir"><label class="caja-car"><input type="checkbox" name="director_oti" ${u && u.director_oti ? 'checked' : ''} ${propia || (u && u.principal) ? 'disabled' : ''}><span><b>También ingresa como Director OTI</b><small>${u && u.principal ? 'El administrador principal tiene siempre los dos perfiles.' : 'Mismo correo y mismos permisos que el Administrador; al ingresar elige con qué perfil accede.'}</small></span></label></div>
       <div class="campo" id="c-prof"><label>Profesional al que pertenece</label><select name="consultor_id"><option value="">— Seleccione —</option>${opciones(libres.map((c) => [c.consultor_id, `${c.nombres} (${c.clave})`]), u && u.consultor_id)}</select></div>
       ${nuevo ? '' : `<div class="campo"><label>Estado</label><select name="activo" ${propia ? 'disabled' : ''}>${opciones([[1, 'Activo'], [0, 'Inactivo']], u.activo ? 1 : 0)}</select></div>`}</div>
       ${nuevo ? '<p class="mut2" style="margin:0">Se generará una clave temporal que se mostrará una sola vez; se pedirá cambiarla en el primer ingreso.</p>' : ''}`,
@@ -215,16 +216,18 @@ async function editarUsuario(u, consultores, usuarios) {
   });
   const velo = document.querySelector('.velo');
   const selRol = velo.querySelector('[name="rol"]');
-  const mostrarProf = () => { velo.querySelector('#c-prof').style.display = selRol.value === 'PROFESIONAL' ? '' : 'none'; };
+  const mostrarProf = () => { velo.querySelector('#c-prof').style.display = selRol.value === 'PROFESIONAL' ? '' : 'none'; velo.querySelector('#c-dir').style.display = selRol.value === 'ADMIN' ? '' : 'none'; };
   selRol.onchange = mostrarProf; mostrarProf();
   const r = await p;
   if (r.valor !== 'ok') return;
   try {
     const rol = propia ? u.rol : r.datos.rol;
     const consultor_id = rol === 'PROFESIONAL' ? Number(r.datos.consultor_id) || null : null;
+    // perfil Director OTI: solo para cuentas de Administrador; la propia y la del principal no se cambian aquí
+    const dir = propia || (u && u.principal) ? {} : { director_oti: rol === 'ADMIN' ? r.datos.director_oti : 0 };
     let res;
-    if (nuevo) res = await api('POST', '/usuarios', { correo: r.datos.correo, nombre: r.datos.nombre, rol, consultor_id });
-    else res = await api('PATCH', `/usuarios/${u.usuario_id}`, { nombre: r.datos.nombre, rol, consultor_id, ...(propia ? {} : { activo: Number(r.datos.activo) }) });
+    if (nuevo) res = await api('POST', '/usuarios', { correo: r.datos.correo, nombre: r.datos.nombre, rol, consultor_id, ...dir });
+    else res = await api('PATCH', `/usuarios/${u.usuario_id}`, { nombre: r.datos.nombre, rol, consultor_id, ...dir, ...(propia ? {} : { activo: Number(r.datos.activo) }) });
     if (res.clave_temporal) await mostrarClaves('Clave temporal', [{ nombre: res.usuario.nombre, correo: res.usuario.correo, clave_temporal: res.clave_temporal }]);
     aviso('Usuario guardado', 'exito'); window.sgfRefrescar();
   } catch (err) { fallo(err); }
