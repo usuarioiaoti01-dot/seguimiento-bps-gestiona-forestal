@@ -62,6 +62,11 @@ async function crearApp() {
     });
     next();
   });
+  // Las respuestas de la API no se guardan en caché ni se revalidan (sin ETag): detrás del proxy de IIS una consulta
+  // condicional recibía «304» aunque la aplicación respondiera otra cosa, y el navegador reutilizaba la respuesta vieja
+  // (p. ej. /api/auth/yo seguía pidiendo elegir el perfil ya elegido). También evita dejar datos confidenciales en caché.
+  app.set('etag', false);
+  app.use('/api', (req, res, next) => { res.set({ 'Cache-Control': 'no-store', Pragma: 'no-cache' }); next(); });
   app.use(seg.leerSesion);
   // El perfil, el vínculo con el profesional y el estado de la cuenta se leen de la base en cada petición:
   // desactivar una cuenta, cambiar su perfil o restablecer su clave surte efecto de inmediato.

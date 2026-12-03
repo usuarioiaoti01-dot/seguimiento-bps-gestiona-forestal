@@ -65,6 +65,11 @@ test('el administrador principal elige el perfil al ingresar; el Director OTI ti
   assert.deepEqual(ing.cuerpo.usuario.perfiles, ['DIRECTOR_OTI', 'ADMIN']);
   assert.equal(ing.cuerpo.usuario.elegirPerfil, true);
 
+  // la sesión no se guarda en caché ni se revalida (detrás de IIS un «304» devolvía la respuesta anterior a la elección)
+  const cab = await fetch(`${base}/api/auth/yo`);
+  assert.equal(cab.headers.get('cache-control'), 'no-store');
+  assert.equal(cab.headers.get('etag'), null);
+
   let yo = (await principal('GET', '/api/auth/yo')).cuerpo.usuario;
   assert.equal(yo.elegirPerfil, true, 'tras cambiar la clave sigue pendiente elegir el perfil');
   assert.equal(yo.rol, 'ADMIN');

@@ -12,6 +12,7 @@ export async function api(metodo, ruta, cuerpo) {
     headers: { 'Content-Type': 'application/json', 'X-SGF': '1' },
     body: cuerpo === undefined ? undefined : JSON.stringify(cuerpo),
     credentials: 'same-origin',
+    cache: 'no-store', // sin caché ni revalidación: el proxy de IIS podía devolver «304» con una respuesta vieja
   });
   let datos = null;
   try { datos = await r.json(); } catch { /* sin cuerpo */ }
