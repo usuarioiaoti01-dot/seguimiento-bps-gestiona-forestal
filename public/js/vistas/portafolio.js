@@ -126,6 +126,11 @@ function acciones(d, r) {
     if (p.entregables.por_vencer > 0 && pe && pe.dias >= 0) lista.push({ sev: 'warn', orden: pe.dias, titulo: `${p.entregables.por_vencer} entregable(s) ${pe.dias === 0 ? 'vence(n) hoy' : `vence(n) en ${pe.dias} d`} y aún no se presenta(n)`, sub: `«${pe.numero}. ${pe.nombre}» · ${p.codigo} · ${pe.profesional || ''} · ${ff(pe.fecha_limite)}`, boton: { texto: 'Ver', tema: 'por_vencer' } });
     if (p.vencen_15_dias > 0) lista.push({ sev: 'warn', orden: 15, titulo: `${p.codigo} · ${p.vencen_15_dias} vigencia(s) por vencer`, sub: `${p.nombre} · orden de servicio o adenda que termina en los próximos días`, boton: { texto: 'Ver', tema: 'vigencia' } });
     if (p.sin_parte) lista.push({ sev: 'warn', orden: 20, titulo: `${p.codigo} sin supervisión ${p.ultimo_parte ? `desde ${ff(p.ultimo_parte)}` : 'registrada'}`, sub: `${p.dias_sin_parte} día(s) hábil(es) sin parte diario`, boton: { texto: 'Ver', tema: 'sin_parte' } });
+    // planes de trabajo: el Director OTI aprueba lo que el Jefe de Proyecto le remite; el Jefe revisa lo que envían sus profesionales
+    const pr = p.planes_por_revisar || {};
+    const quienes = (l) => `${l.slice(0, 3).map((x) => x.profesional).join(', ')}${l.length > 3 ? ` y ${l.length - 3} más` : ''}${l[0].desde ? ` · desde el ${ff(l[0].desde)}` : ''}`;
+    if (admin && pr.director && pr.director.length) lista.push({ sev: 'warn', orden: 5, titulo: `${p.codigo} · ${pr.director.length} plan(es) de trabajo esperan su aprobación`, sub: `Remitido(s) por el Jefe de Proyecto · ${quienes(pr.director)}`, boton: { texto: 'Revisar', ir: `#/formular/${pr.director[0].consultor_id}`, proy: p.proyecto_id, primario: true } });
+    if (!admin && p.mio && pr.jefe && pr.jefe.length) lista.push({ sev: 'warn', orden: 5, titulo: `${p.codigo} · ${pr.jefe.length} plan(es) de trabajo esperan su revisión`, sub: `Enviado(s) por el profesional u observado(s) por el Director OTI · ${quienes(pr.jefe)}`, boton: { texto: 'Revisar', ir: `#/formular/${pr.jefe[0].consultor_id}`, proy: p.proyecto_id, primario: true } });
     if (!p.responsable) lista.push({ sev: 'warn', orden: 30, titulo: `${p.codigo} sin responsable asignado`, sub: `${p.profesionales ? `${p.profesionales_activos}/${p.profesionales} profesionales activos · ` : ''}${p.avance === null || p.avance === undefined ? 'sin avance calculado' : `${pct(p.avance)} de avance registrado`}`, boton: admin ? { texto: 'Asignar', ir: '#/proyectos' } : { texto: 'Ver', tema: 'sin_resp' } });
   }
   if (r.os_sin_notificar > 0) lista.push({ sev: 'warn', orden: 10, titulo: `${r.os_sin_notificar} orden(es) de servicio registrada(s) sin notificar`, sub: 'El plazo no empieza hasta notificarla al profesional', boton: { texto: 'Notificar', ir: '#/proyectos', primario: true } });
@@ -134,7 +139,9 @@ function acciones(d, r) {
 function atencion(d, r, todas = false) {
   const lista = acciones(d, r);
   const sinResp = d.proyectos.filter((p) => p.en_curso && !p.responsable).length;
-  const controles = [['entregables vencidos', r.entregables_vencidos], ['conformidades', r.conformidades_fuera_de_plazo], ['entregables por vencer', r.entregables_por_vencer], ['notificaciones', r.os_sin_notificar], ['vigencias', r.vencen_15_dias], ['partes diarios', r.sin_parte], ['responsables', sinResp]];
+  const admin = estado.usuario && estado.usuario.rol === 'ADMIN';
+  const planes = d.proyectos.filter((p) => p.en_curso && (admin || p.mio)).reduce((n, p) => n + (((p.planes_por_revisar || {})[admin ? 'director' : 'jefe']) || []).length, 0);
+  const controles = [[admin ? 'planes por aprobar' : 'planes por revisar', planes], ['entregables vencidos', r.entregables_vencidos], ['conformidades', r.conformidades_fuera_de_plazo], ['entregables por vencer', r.entregables_por_vencer], ['notificaciones', r.os_sin_notificar], ['vigencias', r.vencen_15_dias], ['partes diarios', r.sin_parte], ['responsables', sinResp]];
   const enCero = controles.filter(([, n]) => !n).map(([t]) => t);
   const visibles = todas ? lista : lista.slice(0, 6);
   return `<section class="tarjeta tg-tarjeta aparecer" style="--i:1" aria-labelledby="t-aten" id="c-aten">

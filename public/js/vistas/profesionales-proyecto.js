@@ -1,4 +1,4 @@
-import { api, esc, ff, modal, aviso, fallo, puedeProyecto } from '../util.js';
+import { api, esc, ff, modal, aviso, fallo, puedeProyecto, puede } from '../util.js';
 import { PRESENTADOS, avanceEntregables } from '../vigencia-adaptador.js';
 import { registrarOrdenServicio, registrarNotificacion, ampliarPlazo, resolverOS, anularOS, verEntregables, SEMAFORO_ENT, ESTADO_OS, soles, nombreEntregable } from './orden-servicio.js';
 
@@ -97,7 +97,7 @@ function tarjetasOS(p, lista) {
     const acciones = [
       c.contrato_id ? `<button class="btn peq b-suave" type="button" data-entregables="${c.consultor_id}">Entregables</button>` : '',
       puedeEd && sinNotificar ? `<button class="btn peq prim" type="button" data-notificar="${c.consultor_id}">Registrar notificación</button>` : '',
-      puedeEd && enEjecucion ? `<button class="btn peq b-suave" type="button" data-ampliar="${c.consultor_id}">Ampliar plazo</button><button class="btn peq b-aviso" type="button" data-notificar="${c.consultor_id}" title="Corregir la fecha de notificación (exige motivo)">Corregir notificación</button><button class="btn peq b-peligro" type="button" data-resolver="${c.consultor_id}" title="Terminar la OS antes de completar sus entregables">Resolver</button>` : '',
+      puedeEd && enEjecucion ? `<button class="btn peq b-suave" type="button" data-ampliar="${c.consultor_id}">Ampliar plazo</button><button class="btn peq b-aviso" type="button" data-notificar="${c.consultor_id}" title="Corregir la fecha de notificación (exige motivo)">Corregir notificación</button>${puede('ADMIN') ? `<button class="btn peq b-peligro" type="button" data-resolver="${c.consultor_id}" title="Terminar la OS antes de completar sus entregables (decisión del Director OTI)">Resolver</button>` : ''}` : '',
       puedeEd && sinNotificar ? `<button class="btn peq b-peligro" type="button" data-anular="${c.consultor_id}" title="Anular la OS que no llegó a notificarse">Anular</button>` : '',
       puedeEd && !sinNotificar ? `<button class="btn peq contorno" type="button" data-nueva-os="${c.consultor_id}" title="Otra Orden de Servicio para este profesional">${MAS}Nueva OS</button>` : '',
     ].join('');

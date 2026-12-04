@@ -114,7 +114,7 @@ export function verPlanPdf({ plan_id, titulo, aprobado = false }) {
   modal({
     titulo, ancho: 1400, botones: [], cerrarTexto: true,
     // el visor ocupa el alto de la ventana y abre el documento al 100 % (zoom=100): se lee a su tamaño real
-    contenido: `<div class="mut2" style="margin-bottom:8px">${aprobado ? 'Plan Aprobado' : 'Plan de trabajo remitido al Administrador para su aprobación'}</div>
+    contenido: `<div class="mut2" style="margin-bottom:8px">${aprobado ? 'Plan Aprobado' : 'Plan de trabajo remitido al Director OTI para su aprobación'}</div>
       <iframe src="${url}#navpanes=0&zoom=100" title="${esc(titulo)}" class="visor-pdf"></iframe>
       <div class="acciones"><span class="mut2">Si el visor no se muestra, <a href="${url}" target="_blank" rel="noopener">abra el PDF en una pestaña nueva</a>.</span></div>`,
   });

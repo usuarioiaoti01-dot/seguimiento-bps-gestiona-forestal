@@ -145,7 +145,7 @@ async function crearApp() {
   const proyectos = crearProyectos({ servicio, almacen, contrataciones, leerDocumento: leerArchivo, extraerConIA: config.ia.claveApi ? (a, modo = 'proyecto') => agente.extraerDocumento({ ...a, modo }) : null });
   const lectorEntregables = crearLectorEntregables({ servicio, contrataciones, leerDocumento: leerArchivo, extraerConIA: config.ia.claveApi ? (a, modo) => agente.extraerDocumento({ ...a, modo }) : null });
   const cierre = crearCierre({ servicio, repo, almacen, contrataciones });
-  // El monto de la Orden de Servicio es confidencial (D4): solo el Administrador y el equipo del proyecto lo ven
+  // El monto de la Orden de Servicio es confidencial (D4): solo el Director OTI y el equipo del proyecto lo ven
   const verMonto = async (req, consultorId) => permisos.puedeVerConfidencial(req.usuario, consultorId ? await proyectoDeConsultor(consultorId) : null);
   const sinMonto = (k) => { if (k) delete k.monto; return k; };
   const motivoDe = (req) => { let m = ''; try { m = decodeURIComponent(req.get('X-Motivo') || '').trim(); } catch { /* cabecera mal codificada */ } return m; };
@@ -447,7 +447,7 @@ async function crearApp() {
   // PDF del plan aprobado: lo genera solo el Administrador y queda como el PDF del plan (versión anterior conservada)
   app.post('/api/formulacion/:id/pdf', seg.requiere('ADMIN'), h(async (req) => {
     const g = await formulacion.generarPdf(req.params.id, ctxF(req));
-    await planesPdf.guardar(g.plan_id, g.buffer, { usuario: req.usuario.correo, motivo: 'PDF del plan de trabajo aprobado generado por el Administrador', origen: 'UI', consultor_id: g.consultor_id, nombre: `plan-trabajo-${g.plan_id}.pdf` });
+    await planesPdf.guardar(g.plan_id, g.buffer, { usuario: req.usuario.correo, motivo: 'PDF del plan de trabajo aprobado generado por el Director OTI', origen: 'UI', consultor_id: g.consultor_id, nombre: `plan-trabajo-${g.plan_id}.pdf` });
     return { ok: true, plan_id: g.plan_id, ...planesPdf.info(g.plan_id) };
   }));
   // Revisión del plan: aprobarlo u observarlo (con observación y plazo para subsanar). Exige el PDF del plan.
@@ -573,7 +573,7 @@ async function crearApp() {
     try {
       const f = almacen.buscar(req.params.id);
       if (!f) throw Object.assign(new Error('Documento no encontrado'), { estado: 404 });
-      if (f.confidencial && !permisos.puedeVerConfidencial(req.usuario, f.proyecto_id)) throw Object.assign(new Error('Documento confidencial: solo lo ven el Administrador y el equipo del proyecto'), { estado: 403 });
+      if (f.confidencial && !permisos.puedeVerConfidencial(req.usuario, f.proyecto_id)) throw Object.assign(new Error('Documento confidencial: solo lo ven el Director OTI y el equipo del proyecto'), { estado: 403 });
       const archivo = almacen.rutaAbsoluta(f);
       if (!archivo) throw Object.assign(new Error('Ubicación del documento no válida'), { estado: 404 });
       const enLinea = /^(application\/pdf|image\/)/.test(f.tipo_mime) && req.query.descargar !== '1';
@@ -585,7 +585,7 @@ async function crearApp() {
   app.get('/api/documentos/:id(\\d+)/contenido', (req, res, next) => (req.usuario && req.usuario.rol === 'PROFESIONAL' ? next() : seg.requiere('EDITOR')(req, res, next)), h(async (req) => {
     const f = almacen.buscar(req.params.id);
     if (!f) throw Object.assign(new Error('Documento no encontrado'), { estado: 404 });
-    if (f.confidencial && !permisos.puedeVerConfidencial(req.usuario, f.proyecto_id)) throw Object.assign(new Error('Documento confidencial: solo lo ven el Administrador y el equipo del proyecto'), { estado: 403 });
+    if (f.confidencial && !permisos.puedeVerConfidencial(req.usuario, f.proyecto_id)) throw Object.assign(new Error('Documento confidencial: solo lo ven el Director OTI y el equipo del proyecto'), { estado: 403 });
     if (!/\.docx$/i.test(f.nombre_original) && !/wordprocessingml/.test(f.tipo_mime)) throw Object.assign(new Error('Solo se extrae el texto de documentos Word'), { estado: 400 });
     const archivo = almacen.rutaAbsoluta(f);
     if (!archivo || !fs.existsSync(archivo)) throw Object.assign(new Error('El archivo no está en disco'), { estado: 404 });
@@ -641,9 +641,9 @@ async function crearApp() {
   // Lectura del TDR con IA para precargar el registro (no escribe nada; el usuario revisa y confirma)
   app.post('/api/contrataciones/leer-tdr', seg.requiere('EDITOR'), h((req) => contrataciones.leerTdr((req.body || {}).documento, ctx(req))));
   // Lee la OS y el TDR (los del proyecto o PDF temporales) y propone los datos del registro; no escribe. La OS es
-  // confidencial: solo el Administrador y el equipo del proyecto la leen (y reciben el monto que declara).
+  // confidencial: solo el Director OTI y el equipo del proyecto la leen (y reciben el monto que declara).
   app.post('/api/proyectos/:id/contrataciones/leer-documentos', seg.requiere('EDITOR'), h((req) => {
-    if (!permisos.puedeVerConfidencial(req.usuario, Number(req.params.id))) throw Object.assign(new Error('Solo el Administrador y el equipo del proyecto leen su Orden de Servicio'), { estado: 403 });
+    if (!permisos.puedeVerConfidencial(req.usuario, Number(req.params.id))) throw Object.assign(new Error('Solo el Director OTI y el equipo del proyecto leen su Orden de Servicio'), { estado: 403 });
     return proyectos.leerOrdenServicio(req.params.id, (req.body || {}).documentos, ctx(req));
   }));
   app.post('/api/proyectos/:id/contrataciones', seg.requiere('EDITOR'), h(async (req) => {
@@ -733,11 +733,12 @@ async function crearApp() {
   app.post('/api/entregables/:id/presentar', seg.requiere('EDITOR'), h((req) => supervision.presentar(req.params.id, req.body || {}, ctx(req))));
   app.post('/api/entregables/:id/observar', seg.requiere('EDITOR'), h((req) => supervision.observar(req.params.id, req.body || {}, ctx(req))));
   app.post('/api/entregables/:id/conformidad', seg.requiere('EDITOR'), h((req) => supervision.conformidad(req.params.id, req.body || {}, ctx(req))));
-  // término anticipado de una OS y cierre formal del proyecto (Etapa 5)
-  app.post('/api/contratos/:id/resolver', seg.requiere('EDITOR'), h((req) => contrataciones.resolver(req.params.id, req.body || {}, ctx(req))));
+  // término anticipado de una OS y cierre formal del proyecto (Etapa 5): son decisiones sobre el proyecto y las toma el
+  // Director OTI; el equipo consulta los requisitos del cierre para informarle
+  app.post('/api/contratos/:id/resolver', seg.requiere('ADMIN'), h((req) => contrataciones.resolver(req.params.id, req.body || {}, ctx(req))));
   app.post('/api/contratos/:id/anular', seg.requiere('EDITOR'), h((req) => contrataciones.anular(req.params.id, req.body || {}, ctx(req))));
   app.get('/api/proyectos/:id/cierre', seg.requiere('EDITOR'), h((req) => cierre.evaluar(req.params.id)));
-  app.post('/api/proyectos/:id/cierre', seg.requiere('EDITOR'), h((req) => cierre.cerrar(req.params.id, req.body || {}, ctx(req))));
+  app.post('/api/proyectos/:id/cierre', seg.requiere('ADMIN'), h((req) => cierre.cerrar(req.params.id, req.body || {}, ctx(req))));
   app.post('/api/contratos/:id/ampliacion', seg.requiere('EDITOR'), h((req) => contrataciones.ampliarPlazo(req.params.id, req.body || {}, ctx(req))));
   // PDF de la Orden de Servicio (o contrato) y de los Términos de Referencia de cada profesional: contrato_id
   const contratoDe = async (id) => {
@@ -758,8 +759,8 @@ async function crearApp() {
     app.get(`/api/contratos/:id/${ruta}`, seg.requiere('LECTOR'), (req, res, next) => {
       contratoDe(req.params.id).then(async (k) => {
         if (!coleccion.info(k.contrato_id).existe) throw Object.assign(new Error('Aún no se adjuntó este documento'), { estado: 404 });
-        // la Orden de Servicio / contrato es confidencial: solo el Administrador y el equipo del proyecto (D4, C10)
-        if (ruta === 'documento' && !permisos.puedeVerConfidencial(req.usuario, await proyectoDeConsultor(k.consultor_id))) throw Object.assign(new Error('Documento confidencial: solo lo ven el Administrador y el equipo del proyecto'), { estado: 403 });
+        // la Orden de Servicio / contrato es confidencial: solo el Director OTI y el equipo del proyecto (D4, C10)
+        if (ruta === 'documento' && !permisos.puedeVerConfidencial(req.usuario, await proyectoDeConsultor(k.consultor_id))) throw Object.assign(new Error('Documento confidencial: solo lo ven el Director OTI y el equipo del proyecto'), { estado: 403 });
         res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${ruta}-${k.contrato_id}.pdf"`, 'Cache-Control': 'private, no-store', 'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "default-src 'self'; frame-ancestors 'self'" });
         res.sendFile(coleccion.ruta(k.contrato_id), (err) => { if (err && !res.headersSent) next(err); });
       }).catch(next);
@@ -773,7 +774,7 @@ async function crearApp() {
   app.patch('/api/proyectos/:id', seg.requiere('ADMIN'), h((req) => proyectos.actualizar(req.params.id, req.body, ctx(req))));
   const RUTAS_ENTIDAD = { proyectos: 'proyecto', adendas: 'adenda', contratos: 'contrato', planes: 'plan_trabajo', 'linea-base': 'linea_base_entregable', 'controles-cambio': 'control_cambio', consultores: 'consultor' };
   for (const [ruta, entidad] of Object.entries(RUTAS_ENTIDAD)) {
-    const nivel = entidad === 'proyecto' ? 'ADMIN' : 'EDITOR'; // los proyectos los crea y modifica solo la Dirección OTI (Administrador)
+    const nivel = entidad === 'proyecto' ? 'ADMIN' : 'EDITOR'; // los proyectos los crea y modifica solo el Director OTI
     if (entidad === 'proyecto') continue; // rutas propias, arriba
     app.patch(`/api/${ruta}/:id`, seg.requiere(nivel), h((req) => servicio.actualizarEntidad(entidad, req.params.id, req.body, ctx(req))));
     if (entidad !== 'consultor' && entidad !== 'linea_base_entregable' && entidad !== 'contrato') {
@@ -813,19 +814,19 @@ async function crearApp() {
     return reporteCorreo.enviar(b.prueba ? { mes: b.mes, soloA: req.usuario.correo } : { mes: b.mes, usuario: req.usuario.correo, origen: 'UI' });
   }));
 
-  // ------------------------------------------------------------ configuración (ADMIN)
-  app.put('/api/parametros/:codigo', seg.requiere('JEFE_PROYECTO'), h(async (req) => {
+  // ------------------------------------------------------------ configuración global (Director OTI / Administrador): rige todos los proyectos
+  app.put('/api/parametros/:codigo', seg.requiere('ADMIN'), h(async (req) => {
     const r = await repo.guardarParametro(req.params.codigo, req.body.valor ?? '', req.usuario.correo);
     await servicio.recalcularYGuardar(req.usuario.correo, `Parámetro ${req.params.codigo} actualizado`);
     return r;
   }));
-  app.post('/api/feriados', seg.requiere('JEFE_PROYECTO'), h(async (req) => {
+  app.post('/api/feriados', seg.requiere('ADMIN'), h(async (req) => {
     const { fecha, descripcion, tipo } = req.body || {};
     if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha || '') || !descripcion) throw Object.assign(new Error('Fecha (AAAA-MM-DD) y descripción son obligatorias'), { estado: 400 });
     await repo.guardarFeriado({ fecha, descripcion, tipo: tipo === 'NO_LABORABLE' ? 'NO_LABORABLE' : 'FERIADO' }, req.usuario.correo);
     await servicio.recalcularYGuardar(req.usuario.correo, 'Calendario actualizado');
   }));
-  app.delete('/api/feriados/:fecha', seg.requiere('JEFE_PROYECTO'), h(async (req) => {
+  app.delete('/api/feriados/:fecha', seg.requiere('ADMIN'), h(async (req) => {
     await repo.eliminarFeriado(req.params.fecha, req.usuario.correo);
     await servicio.recalcularYGuardar(req.usuario.correo, 'Calendario actualizado');
   }));

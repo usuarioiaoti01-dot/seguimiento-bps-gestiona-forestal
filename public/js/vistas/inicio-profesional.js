@@ -15,7 +15,7 @@ const acotar = (n) => Math.min(100, Math.max(0, Number(n) || 0));
 const PRESENTADOS = ['PRESENTADO', 'EN_REVISION', 'SUBSANADO', 'CONFORME', 'OBSERVADO'];
 const ESTADO_PLAN = {
   POR_REGISTRAR: 'Por formular', EN_FORMULACION: 'En formulación', EN_REVISION_JEFE: 'En revisión del Jefe de Proyecto',
-  EN_REVISION_ADMIN: 'En revisión del Administrador', OBSERVADO: 'Observado por el Administrador', APROBADO: 'Aprobado', RECIBIDO: 'Recibido',
+  EN_REVISION_ADMIN: 'En revisión del Director OTI', OBSERVADO: 'Observado por el Director OTI', APROBADO: 'Aprobado', RECIBIDO: 'Recibido',
 };
 
 /** Saludo según la hora de Lima. */

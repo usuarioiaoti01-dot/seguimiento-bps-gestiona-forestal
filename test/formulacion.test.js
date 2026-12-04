@@ -133,6 +133,15 @@ test('Formular plan de trabajo: reinicio, etapas, permisos, plazos de la adenda 
   await f.transicion(id, 'APROBAR_JEFE', '', jefe);
   assert.equal((await servicio.estado()).indicadores.actividades, 0, 'sin aprobar no hay seguimiento');
 
+  // El Director OTI (rol ADMIN) puede modificar y completar el plan que espera su aprobación; el Jefe ya no
+  assert.equal((await f.detalle(id, admin)).permisos.puedeEditar, true, 'en su revisión, el Director OTI edita el plan');
+  assert.equal((await f.detalle(id, jefe)).permisos.puedeEditar, false, 'remitido, el Jefe de Proyecto ya no lo edita');
+  await rechaza(f.agregarActividad(id, { ...act, descripcion: 'Actividad del Jefe fuera de etapa' }, jefe), 409);
+  await f.modificarActividad(aj.actividad_id, { ...act, descripcion: 'Pruebas de integración y de aceptación', producto: 'Informe de pruebas' }, admin);
+  const ad = await f.agregarActividad(id, { ...act, descripcion: 'Transferencia de conocimiento', producto: 'Acta de transferencia' }, admin);
+  assert.equal(ad.agregada_por, 'ADMIN', 'la actividad que agrega el Director OTI queda marcada');
+  await f.quitarActividad(ad.actividad_id, admin);
+
   // Aprobación final: antes se ofrecen las dos opciones de fechas (conservar las del plan o contarlas desde la aprobación)
   const previo = await f.detalle(id, admin);
   const op = previo.aprobacion_fechas;

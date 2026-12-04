@@ -587,7 +587,7 @@ function crearServicio(repo) {
     const u = await repo.buscarUsuarioId(Number((entrada || {}).usuario_id));
     if (!u) throw error(400, 'Seleccione la cuenta del Jefe de Proyecto');
     if (!u.activo) throw error(409, 'La cuenta está desactivada');
-    if (u.rol !== 'JEFE_PROYECTO') throw error(400, 'Solo las cuentas con perfil Jefe de Proyecto forman el equipo de un proyecto (el Administrador ya escribe en todos)');
+    if (u.rol !== 'JEFE_PROYECTO') throw error(400, 'Solo las cuentas con perfil Jefe de Proyecto forman el equipo de un proyecto (el Director OTI ya escribe en todos)');
     if ((d.miembros || []).some((m) => m.proyecto_id === proyecto.proyecto_id && m.usuario_id === u.usuario_id && m.activo !== 0)) throw error(409, `${u.nombre} ya es parte del equipo de ${proyecto.codigo}`);
     const responsable = (entrada || {}).es_responsable ? 1 : 0;
     const r = await repo.transaccion(async (t) => {

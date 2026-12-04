@@ -1,5 +1,5 @@
 // Expediente del proyecto (§8 de PLAN_DE_MEJORAS.md): todos sus documentos del almacén, agrupados por tipo, con lo que
-// respalda cada uno, su versión y quién lo subió. Los confidenciales solo los ve el Administrador y el equipo del proyecto.
+// respalda cada uno, su versión y quién lo subió. Los confidenciales solo los ve el Director OTI y el equipo del proyecto.
 import { api, esc, fh, titulo, estado, opciones } from '../util.js';
 import { cargarProyectos } from './proyectos.js';
 import { verDocumento } from './acciones.js';
@@ -34,7 +34,7 @@ export async function vistaExpediente(el) {
         <input type="search" name="texto" value="${esc(f.texto)}" placeholder="Buscar archivo o a qué pertenece" aria-label="Buscar">
         <label class="chk"><input type="checkbox" name="historicos" ${f.historicos ? 'checked' : ''}> Ver versiones anteriores</label>
       </form>
-      ${r.confidenciales_ocultos ? `<div class="cuerpo mut2">${r.confidenciales_ocultos} documento(s) confidencial(es) —Orden de Servicio, notificación o resolución— solo los ven el Administrador y el equipo del proyecto.</div>` : ''}
+      ${r.confidenciales_ocultos ? `<div class="cuerpo mut2">${r.confidenciales_ocultos} documento(s) confidencial(es) —Orden de Servicio, notificación o resolución— solo los ven el Director OTI y el equipo del proyecto.</div>` : ''}
       <div class="cuerpo sin tabla-env"><table class="tabla-exp"><thead><tr><th>Tipo</th><th>Pertenece a</th><th>Profesional</th><th>Archivo</th><th>Versión</th><th>Subido</th><th>Tamaño</th><th></th></tr></thead><tbody id="filas"></tbody></table></div>
     </div>`;
 
@@ -52,10 +52,10 @@ export async function vistaExpediente(el) {
     const anidada = (d) => d.del_entregable !== null && d.del_entregable !== undefined && conEntregable.has(d.del_entregable);
     const NOMBRE_ANIDADO = { OBSERVACION: 'Observación', CONFORMIDAD: 'Conformidad' };
     el.querySelector('#filas').innerHTML = vis.map((d) => `${anidada(d) ? `<tr class="exp-anidada${d.vigente ? '' : ' anulada'}">
-        <td><span class="exp-rama" aria-hidden="true">↳</span>${esc(NOMBRE_ANIDADO[d.tipo] || d.tipo_nombre)}${d.confidencial ? ' <span class="badge b-gris" title="Solo el Administrador y el equipo del proyecto">Confidencial</span>' : ''}</td>
+        <td><span class="exp-rama" aria-hidden="true">↳</span>${esc(NOMBRE_ANIDADO[d.tipo] || d.tipo_nombre)}${d.confidencial ? ' <span class="badge b-gris" title="Solo el Director OTI y el equipo del proyecto">Confidencial</span>' : ''}</td>
         <td class="desc mut2">${esc(NOMBRE_ANIDADO[d.tipo] || d.tipo_nombre)} del ${esc(((d.pertenece_a || '').match(/^Entregable \d+/) || ['entregable'])[0])}</td>
         <td></td>` : `<tr class="${d.vigente ? '' : 'anulada'}${d.tipo === 'ENTREGABLE' && conEntregable.has(d.entidad_id) && vis.some((x) => anidada(x) && x.del_entregable === d.entidad_id) ? ' exp-padre' : ''}">
-        <td>${esc(d.tipo_nombre)}${d.confidencial ? ' <span class="badge b-gris" title="Solo el Administrador y el equipo del proyecto">Confidencial</span>' : ''}</td>
+        <td>${esc(d.tipo_nombre)}${d.confidencial ? ' <span class="badge b-gris" title="Solo el Director OTI y el equipo del proyecto">Confidencial</span>' : ''}</td>
         <td class="desc">${esc(d.pertenece_a)}</td>
         <td>${d.profesional ? `${esc(d.profesional)} <span class="mut2">${esc(d.clave)}</span>` : '<span class="mut2">—</span>'}</td>`}
         <td class="desc">${esc(d.nombre)}</td>

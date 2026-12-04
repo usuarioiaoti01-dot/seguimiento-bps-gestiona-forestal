@@ -13,12 +13,17 @@
  * API, asistente de IA, carga de documentos, Actualizar Desde Archivo y formulación.
  * Sin alcance (arranque, recálculo diario, herramientas, pruebas que llaman al servicio) no se restringe.
  *
- * Matriz (§7 del plan):
+ * Matriz (§7 del plan; funciones de cada perfil decididas el 04/12/2026). ADMIN = Director OTI y Administrador
+ * (la misma cuenta): registra los proyectos, ve toda la información y modifica o agrega cualquier dato.
  *   acción                                         ADMIN  JEFE_PROYECTO        PROFESIONAL
  *   ver tablero y cualquier proyecto                 ✔     ✔ todos              ✘ (solo su ficha)
  *   crear/editar proyectos y su equipo               ✔     ✘                    ✘
- *   escribir en un proyecto (profesionales, OS,      ✔     ✔ solo sus proyectos  avance/estado de sus actividades
- *     adendas, planes, actividades, documentos)
+ *   cerrar un proyecto, resolver una OS              ✔     ✘ (informa)          ✘
+ *   configuración global (parámetros, feriados)      ✔     ✘                    ✘
+ *   escribir en un proyecto (profesionales, OS,      ✔     ✔ solo sus proyectos  su plan (hasta enviarlo) y sus
+ *     adendas, planes, actividades, documentos,                                 acciones ejecutadas
+ *     supervisión, entregables)
+ *   aprobar el plan de trabajo (etapa final)         ✔     ✘ (lo remite)        ✘
  *   documentos confidenciales (OS, notificación)     ✔     ✔ solo sus proyectos  ✘
  *   cuentas, perfiles y datos personales             ✔     ✘                    ✘
  */
@@ -26,7 +31,7 @@ const { AsyncLocalStorage } = require('async_hooks');
 
 const { ENTIDADES } = require('./datos/entidades');
 const als = new AsyncLocalStorage();
-const MENSAJE = 'Solo puede modificar los proyectos de su equipo. Pida al Administrador que lo incluya en el equipo de este proyecto.';
+const MENSAJE = 'Solo puede modificar los proyectos de su equipo. Pida al Director OTI que lo incluya en el equipo de este proyecto.';
 const denegar = (msg = MENSAJE) => Object.assign(new Error(msg), { estado: 403 });
 
 /** Alcance de una petición autenticada. */
@@ -115,11 +120,8 @@ function envolverRepositorio(repo, { proyectoDeConsultor, datos = null }) {
     // notificar su primera Orden de Servicio). Lo marca el servidor con origen SISTEMA; el usuario no puede pedirlo.
     const automatico = entidad === 'proyecto' && id !== null && opts.origen === 'SISTEMA' && cambios && Object.keys(cambios).every((k) => k === 'estado');
     if (automatico) { if (!a.proyectos.includes(Number(id))) throw denegar(); return; }
-    // Cierre formal (cierre.js): el equipo del proyecto lo cierra con su informe y sus lecciones aprendidas
-    const cierre = entidad === 'proyecto' && id !== null && opts.operacion === 'CIERRE' && cambios && cambios.estado === 'CERRADO'
-      && Object.keys(cambios).every((k) => ['estado', 'fecha_cierre', 'lecciones_aprendidas'].includes(k));
-    if (cierre) { if (!a.proyectos.includes(Number(id))) throw denegar(); return; }
-    if (entidad === 'proyecto_miembro' || entidad === 'proyecto') throw denegar('Solo el Administrador modifica proyectos y define sus equipos');
+    // El cierre formal del proyecto (cierre.js) lo hace solo el Director OTI: la ruta lo exige y aquí cae en la regla general
+    if (entidad === 'proyecto_miembro' || entidad === 'proyecto') throw denegar('Solo el Director OTI registra y modifica proyectos y define sus equipos');
     if (entidad === 'alerta_vista') return; // preferencia personal (alertas quitadas de la propia lista): no modifica el proyecto
     if (!ENTIDADES[entidad]) throw denegar('Entidad sin alcance definido');
     const proyectos = new Set();

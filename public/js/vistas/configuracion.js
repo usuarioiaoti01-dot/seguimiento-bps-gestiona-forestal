@@ -3,7 +3,7 @@ import { api, esc, ff, fh, titulo, badge, puede, aviso, fallo, modal, opciones, 
 export async function vistaConfiguracion(el) {
   titulo('Configuración', 'Parámetros del pronóstico, calendario de feriados, usuarios y consumo del asistente');
   const admin = puede('ADMIN'); // Administrador: usuarios y perfiles
-  const jefe = puede('EDITOR'); // Jefe de Proyecto y Administrador: parámetros, feriados y consumo de IA
+  const jefe = puede('EDITOR'); // Jefe de Proyecto y Director OTI / Administrador: consumo de IA e historial de planes (consulta)
   const { parametros, feriados, corte_vigente: corte } = await api('GET', '/parametros');
   const [usuarios, uso, e, revisiones] = await Promise.all([admin ? api('GET', '/usuarios') : [], jefe ? api('GET', '/ia/uso') : [], admin ? api('GET', '/estado') : { consultores: [] }, jefe ? api('GET', '/formulacion/historial') : []]);
   const consultores = e.consultores;
@@ -12,10 +12,10 @@ export async function vistaConfiguracion(el) {
   <div class="rejilla-2">
     <div class="tarjeta"><div class="cab"><h2>Parámetros del pronóstico</h2><span class="mut2">Corte vigente: ${ff(corte)}</span></div>
       <div class="cuerpo sin tabla-env"><table><thead><tr><th>Parámetro</th><th>Valor</th><th>Descripción</th><th></th></tr></thead><tbody>
-      ${parametros.map((p) => `<tr><td class="num"><b>${esc(p.codigo)}</b></td><td>${esc(p.valor || '(vacío)')}</td><td class="mut2 desc">${esc(p.descripcion || '')}</td><td>${jefe ? `<button class="btn peq" data-p="${esc(p.codigo)}">Cambiar</button>` : ''}</td></tr>`).join('')}</tbody></table></div></div>
-    <div class="tarjeta"><div class="cab"><h2>Feriados y días no laborables</h2>${jefe ? '<button class="btn peq" id="b-fer">Agregar</button>' : ''}</div>
+      ${parametros.map((p) => `<tr><td class="num"><b>${esc(p.codigo)}</b></td><td>${esc(p.valor || '(vacío)')}</td><td class="mut2 desc">${esc(p.descripcion || '')}</td><td>${admin ? `<button class="btn peq" data-p="${esc(p.codigo)}">Cambiar</button>` : ''}</td></tr>`).join('')}</tbody></table></div></div>
+    <div class="tarjeta"><div class="cab"><h2>Feriados y días no laborables</h2>${admin ? '<button class="btn peq" id="b-fer">Agregar</button>' : ''}</div>
       <div class="cuerpo sin tabla-env" style="max-height:380px;overflow:auto"><table><thead><tr><th>Fecha</th><th>Descripción</th><th>Tipo</th><th></th></tr></thead><tbody>
-      ${feriados.map((f) => `<tr><td class="num">${ff(f.fecha)}</td><td>${esc(f.descripcion)}</td><td class="mut2">${esc(f.tipo)}</td><td>${jefe ? `<button class="btn peq peligro" data-f="${esc(f.fecha)}">Quitar</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
+      ${feriados.map((f) => `<tr><td class="num">${ff(f.fecha)}</td><td>${esc(f.descripcion)}</td><td class="mut2">${esc(f.tipo)}</td><td>${admin ? `<button class="btn peq peligro" data-f="${esc(f.fecha)}">Quitar</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
       <div class="cuerpo mut2">Solo se usan en planes configurados en días hábiles. Verifique cada año los feriados y los días no laborables que declare el Poder Ejecutivo para el sector público.</div></div>
   </div>
   ${jefe ? `<div class="tarjeta"><div class="cab"><h2>Historial de revisión de planes de trabajo</h2><span class="mut2">Etapas, responsables y comentarios</span></div>
@@ -30,7 +30,7 @@ export async function vistaConfiguracion(el) {
         <td>${u.activo ? 'Activo' : 'Inactivo'}${u.debe_cambiar_clave ? '<br><span class="mut2">clave temporal</span>' : ''}</td><td class="num mut2">${fh(u.ultimo_acceso)}</td>
         <td style="white-space:nowrap"><button class="btn peq" data-u="${u.usuario_id}">Editar</button> <button class="btn peq" data-reset="${u.usuario_id}">Restablecer clave</button>
           ${u.correo === estado.usuario.correo ? '' : `<button class="btn peq ${u.activo ? 'peligro' : ''}" data-act="${u.usuario_id}">${u.activo ? 'Desactivar' : 'Activar'}</button>`}</td></tr>`).join('')}</tbody></table></div>
-      <div class="cuerpo mut2"><b>Director OTI:</b> las mismas prerrogativas y permisos que el Administrador, en la misma cuenta de un Administrador; al ingresar se elige con qué perfil se accede (el administrador principal tiene siempre ambos). <b>Administrador:</b> acceso total, crea usuarios y modifica perfiles. <b>Jefe de Proyecto:</b> todo, menos crear usuarios y modificar perfiles. <b>Profesional:</b> solo su propia información; formula su plan hasta enviarlo y, en seguimiento, registra lo que hizo y su avance con «Acciones». Las cuentas no se eliminan: se desactivan.</div></div>` : ''}
+      <div class="cuerpo mut2"><b>Director OTI:</b> registra los proyectos y define sus equipos, ve toda la información, modifica o agrega cualquier dato, da la aprobación final de los planes de trabajo, cierra proyectos y resuelve Órdenes de Servicio. <b>Administrador:</b> los mismos permisos en la misma cuenta, más la administración del sistema (cuentas, perfiles, parámetros, feriados y correos); al ingresar se elige con qué perfil se accede (el administrador principal tiene siempre ambos). <b>Jefe de Proyecto:</b> supervisa a los profesionales de los proyectos de su equipo (registra profesionales y Órdenes de Servicio, revisa y remite los planes al Director OTI, registra la supervisión diaria y da la conformidad de los entregables) e informa al Director OTI; consulta los demás proyectos. <b>Profesional:</b> solo su propia información; formula su plan hasta enviarlo y, en seguimiento, registra lo que hizo y su avance con «Acciones». Las cuentas no se eliminan: se desactivan.</div></div>` : ''}
     <div class="tarjeta"><div class="cab"><h2>Consumo del asistente de IA</h2><span class="mut2">${estado.ia ? 'Activo' : 'Sin ANTHROPIC_API_KEY'}</span></div>
       <div class="cuerpo sin tabla-env"><table><thead><tr><th>Día</th><th class="d">Respuestas</th><th class="d">Tokens de entrada</th><th class="d">Tokens de salida</th></tr></thead><tbody>
       ${uso.map((x) => `<tr><td class="num">${ff(x.dia)}</td><td class="d num">${x.respuestas}</td><td class="d num">${Number(x.tokens_entrada).toLocaleString('es-PE')}</td><td class="d num">${Number(x.tokens_salida).toLocaleString('es-PE')}</td></tr>`).join('') || '<tr><td colspan="4" class="vacio">Sin consumo registrado</td></tr>'}</tbody></table></div>

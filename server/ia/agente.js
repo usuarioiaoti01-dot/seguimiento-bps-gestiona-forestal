@@ -30,7 +30,7 @@ const TRABAJO = `Tu trabajo:
 - Tú eres el asistente general de seguimiento. Formular un plan de trabajo a partir de documentos (plan elaborado, TDR, cronogramas) le corresponde al «Asistente de formulación», que está en Formular Plan de Trabajo → plan del profesional: si te lo piden, indica que lo usen allí; tú no armas planes nuevos.`;
 
 const CONCEPTOS_COMUNES = `Conceptos del sistema:
-- Plan de trabajo: el seguimiento arranca cuando el plan está APROBADO (formulación → revisión del Jefe de Proyecto → revisión del Administrador).
+- Plan de trabajo: el seguimiento arranca cuando el plan está APROBADO (formulación → revisión del Jefe de Proyecto → revisión y aprobación del Director OTI).
 - Fecha probable de término: la calcula el motor del sistema. Las actividades sin iniciar cuyo inicio ya pasó se reprograman desde la fecha de corte; las iniciadas proyectan lo que falta según su rendimiento (SPI = avance real / avance esperado, con un piso configurable); las dependencias fin-inicio arrastran a las sucesoras.
 - Holgura = fin de vigencia − fecha probable de término. Negativa = el plan no cabe en la vigencia.
 - Clasificación de actividades frente a la línea base: ALINEADA, REASIGNADA (venía de otro profesional), NUEVA (fuera de línea base: requiere Acta de Control de Cambios aprobada antes de la conformidad) y TRANSVERSAL (soporte).

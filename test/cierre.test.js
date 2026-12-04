@@ -20,7 +20,7 @@ const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
 const HOY = hoyLima();
 const haceDias = (n) => aFecha(aDia(HOY) - n);
 
-test('anular y resolver Órdenes de Servicio; el proyecto concluye y el equipo lo cierra con su informe', async (t) => {
+test('anular y resolver Órdenes de Servicio; el proyecto concluye y el Director OTI lo cierra con su informe', async (t) => {
   const { app } = await crearApp();
   let servidor;
   await new Promise((ok) => { servidor = app.listen(0, ok); });
@@ -50,7 +50,7 @@ test('anular y resolver Órdenes de Servicio; el proyecto concluye y el equipo l
   // OS registrada que no llega a notificarse: se anula
   const a = await registrar('ANU', 'Profesional Anulado', 'OS-ANU-1');
   let k = (await entregablesDe(a.contrato.contrato_id)).contrato;
-  assert.equal((await ana.c('POST', `/api/contratos/${k.contrato_id}/resolver`, { fecha: HOY, documento_ref: 'Carta 1', motivo: 'No corresponde aún', revision: k.revision })).estado, 409, 'sin notificar no se resuelve: se anula');
+  assert.equal((await admin('POST', `/api/contratos/${k.contrato_id}/resolver`, { fecha: HOY, documento_ref: 'Carta 1', motivo: 'No corresponde aún', revision: k.revision })).estado, 409, 'sin notificar no se resuelve: se anula');
   assert.equal((await ana.c('POST', `/api/contratos/${k.contrato_id}/anular`, { motivo: 'corto', revision: k.revision })).estado, 400);
   assert.equal((await beto.c('POST', `/api/contratos/${k.contrato_id}/anular`, { motivo: 'El profesional desistió del servicio', revision: k.revision })).estado, 403);
   assert.equal((await ana.c('POST', `/api/contratos/${k.contrato_id}/anular`, { motivo: 'El profesional desistió del servicio', revision: k.revision })).estado, 200);
@@ -67,7 +67,10 @@ test('anular y resolver Órdenes de Servicio; el proyecto concluye y el equipo l
   assert.ok(ev.requisitos.some((r) => r.codigo === 'OS_ABIERTAS' && !r.cumple));
   k = (await entregablesDe(b.contrato.contrato_id)).contrato;
   assert.equal((await ana.c('POST', `/api/contratos/${k.contrato_id}/anular`, { motivo: 'No corresponde anular esta orden', revision: k.revision })).estado, 409, 'en ejecución no se anula: se resuelve');
-  const res = await ana.c('POST', `/api/contratos/${k.contrato_id}/resolver`, { fecha: HOY, documento_ref: 'Carta N.° 077-2026-MIDAGRI-SERFOR-OGA', motivo: 'Incumplimiento del plazo del primer entregable', documento: await ana.c.pdf(), revision: k.revision });
+  // resolver la OS (término anticipado) es decisión del Director OTI: el Jefe de Proyecto informa, no resuelve
+  const resolucion = { fecha: HOY, documento_ref: 'Carta N.° 077-2026-MIDAGRI-SERFOR-OGA', motivo: 'Incumplimiento del plazo del primer entregable', revision: k.revision };
+  assert.equal((await ana.c('POST', `/api/contratos/${k.contrato_id}/resolver`, { ...resolucion, documento: await ana.c.pdf() })).estado, 403);
+  const res = await admin('POST', `/api/contratos/${k.contrato_id}/resolver`, { ...resolucion, documento: await admin.pdf() });
   assert.equal(res.estado, 200, JSON.stringify(res.cuerpo));
   assert.equal(res.cuerpo.proyecto_concluido, true, 'era la última OS abierta');
   const ent = await entregablesDe(b.contrato.contrato_id);
@@ -76,18 +79,19 @@ test('anular y resolver Órdenes de Servicio; el proyecto concluye y el equipo l
   assert.equal(lista.find((x) => x.clave === 'RES').estado, 'CULMINADO');
   assert.equal((await admin('GET', '/api/proyectos')).cuerpo.find((x) => x.proyecto_id === pid).estado, 'CONCLUIDO');
 
-  // cierre formal: el equipo cierra con su informe; un Jefe ajeno no puede
+  // cierre formal: el equipo consulta los requisitos e informa; solo el Director OTI cierra, con su informe
   ev = (await ana.c('GET', `/api/proyectos/${pid}/cierre`)).cuerpo;
   assert.equal(ev.puede_cerrar, true, JSON.stringify(ev.requisitos));
   const datos = { lecciones_aprendidas: 'Conviene exigir el plan de trabajo en la primera semana y revisar los avances con partes diarios.', revision: ev.proyecto.revision };
   assert.equal((await beto.c('POST', `/api/proyectos/${pid}/cierre`, { ...datos, informe: await beto.c.pdf() })).estado, 403);
-  assert.equal((await ana.c('POST', `/api/proyectos/${pid}/cierre`, { ...datos, revision: 999, informe: await ana.c.pdf() })).estado, 409, 'concurrencia optimista');
-  const c = await ana.c('POST', `/api/proyectos/${pid}/cierre`, { ...datos, informe: await ana.c.pdf() });
+  assert.equal((await ana.c('POST', `/api/proyectos/${pid}/cierre`, { ...datos, informe: await ana.c.pdf() })).estado, 403, 'el Jefe del equipo tampoco: informa al Director OTI');
+  assert.equal((await admin('POST', `/api/proyectos/${pid}/cierre`, { ...datos, revision: 999, informe: await admin.pdf() })).estado, 409, 'concurrencia optimista');
+  const c = await admin('POST', `/api/proyectos/${pid}/cierre`, { ...datos, informe: await admin.pdf() });
   assert.equal(c.estado, 200, JSON.stringify(c.cuerpo));
   ev = (await ana.c('GET', `/api/proyectos/${pid}/cierre`)).cuerpo;
   assert.equal(ev.proyecto.estado, 'CERRADO'); assert.equal(ev.proyecto.fecha_cierre, HOY); assert.ok(ev.informe);
   assert.match(ev.proyecto.lecciones_aprendidas, /partes diarios/);
-  assert.equal((await ana.c('POST', `/api/proyectos/${pid}/cierre`, { ...datos, revision: ev.proyecto.revision, informe: await ana.c.pdf() })).estado, 409, 'ya cerrado');
+  assert.equal((await admin('POST', `/api/proyectos/${pid}/cierre`, { ...datos, revision: ev.proyecto.revision, informe: await admin.pdf() })).estado, 409, 'ya cerrado');
   const port = (await admin('GET', '/api/portafolio')).cuerpo.proyectos.find((x) => x.proyecto_id === pid);
   assert.equal(port.terminado, true);
   const bit = (await admin('GET', '/api/bitacora?entidad=proyecto')).cuerpo;

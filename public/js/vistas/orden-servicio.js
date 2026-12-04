@@ -87,7 +87,7 @@ export async function registrarOrdenServicio(p, consultor = null, previo = {}, s
   const entregables = previo.entregables && previo.entregables.length ? previo.entregables : ENTREGABLES_INICIALES;
   const zona = ([tipo, nombre]) => `<div class="zona-caja"><label class="zona" data-zona="${tipo}"><input type="file" name="__${tipo}" accept="application/pdf,.pdf" aria-label="${esc(nombre)} (PDF)">
       <span class="zona-ico">${ICONOS.adendas}</span>
-      <span class="zona-txt"><b>${esc(nombre)}</b><small>${tipo === 'ORDEN_SERVICIO' ? 'PDF · confidencial: la ven el Administrador y el equipo' : 'PDF, hasta 15 MB'}</small><span class="zona-arch" data-arch></span></span></label>
+      <span class="zona-txt"><b>${esc(nombre)}</b><small>${tipo === 'ORDEN_SERVICIO' ? 'PDF · confidencial: la ven el Director OTI y el equipo' : 'PDF, hasta 15 MB'}</small><span class="zona-arch" data-arch></span></span></label>
       ${st.docsProy.some((d) => d.tipo === tipo) ? `<button type="button" class="btn peq fantasma zona-proy" data-usar-proy="${tipo}" hidden>Usar ${tipo === 'TDR' ? 'los' : 'la'} del proyecto</button>` : ''}</div>`;
   const espera = modal({
     titulo: consultor ? `Nueva Orden de Servicio · ${consultor.nombres}` : `Registrar Orden de Servicio en ${p.codigo}`, ancho: 900,

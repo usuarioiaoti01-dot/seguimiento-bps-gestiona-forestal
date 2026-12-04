@@ -48,7 +48,7 @@ async function asistirFormulacion(f) {
       contenido: `<p style="margin:0"><b>${esc(f.nombres)}</b> · ${badge(est || 'POR_REGISTRAR')}</p>
         <p class="mut" style="margin:8px 0 0">${aprobado
     ? 'El plan de trabajo está aprobado y quedó fijo: el asistente de formulación no le agrega actividades. Si el documento trae actividades nuevas que corresponde incorporar, use «Cargar documento» en Seguimiento Actividades, que las muestra en vista previa antes de aplicarlas (exigirán su Acta de Control de Cambios cuando el proyecto tenga línea base).'
-    : est === 'EN_REVISION_ADMIN' ? 'El plan está en revisión del Administrador y no admite cambios. Si hacen falta estas actividades, el Administrador puede observarlo para que vuelva al Jefe de Proyecto.'
+    : est === 'EN_REVISION_ADMIN' ? 'El plan está en revisión del Director OTI: solo el Director OTI puede agregarle actividades. Si hacen falta, también puede observarlo para que vuelva al Jefe de Proyecto.'
       : 'Con su perfil, el plan no admite cambios en su etapa actual (o el proyecto no es de su equipo).'}</p>`,
     });
     return;

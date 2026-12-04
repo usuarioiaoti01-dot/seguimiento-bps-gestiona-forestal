@@ -67,7 +67,7 @@ function formProyecto(p, areas, mods, previo) {
     const act = docs.find((d) => d.tipo === tipo);
     return `<label class="zona" data-zona="${tipo}"><input type="file" name="__${tipo}" accept="application/pdf,.pdf" aria-label="${esc(nombre)} (PDF)">
       <span class="zona-ico">${ICONOS.adendas}</span>
-      <span class="zona-txt"><b>${esc(nombre)}</b><small>${tipo === 'ORDEN_SERVICIO' ? 'PDF · confidencial: la ven el Administrador y el equipo' : 'PDF, hasta 15 MB'}</small>
+      <span class="zona-txt"><b>${esc(nombre)}</b><small>${tipo === 'ORDEN_SERVICIO' ? 'PDF · confidencial: la ven el Director OTI y el equipo' : 'PDF, hasta 15 MB'}</small>
         <span class="zona-arch" data-arch data-vacio="${act ? `Vigente: ${esc(act.nombre_original || 'documento confidencial')} · elija otro para reemplazarlo` : 'Arrastre el PDF aquí o pulse para elegirlo'}">${act ? `Vigente: ${esc(act.nombre_original || 'documento confidencial')} · elija otro para reemplazarlo` : 'Arrastre el PDF aquí o pulse para elegirlo'}</span></span></label>`;
   };
   const cuenta = (n, max) => `<span class="contador" data-contador="${n}">${String(v[n] || '').length} / ${max}</span>`;
@@ -320,7 +320,7 @@ function cifraPeriodo(p) {
 
 function enlaceDocumento(d) {
   const nombre = d.tipo === 'TDR' ? 'TDR' : 'Orden de Servicio';
-  if (d.oculto) return `<span class="pry-doc oculto" title="Documento confidencial: lo ven el Administrador y el equipo del proyecto">${ICONOS.adendas} ${nombre} · confidencial</span>`;
+  if (d.oculto) return `<span class="pry-doc oculto" title="Documento confidencial: lo ven el Director OTI y el equipo del proyecto">${ICONOS.adendas} ${nombre} · confidencial</span>`;
   return `<a class="pry-doc" href="/api/documentos/${d.documento_id}/archivo" target="_blank" rel="noopener" title="${esc(d.nombre_original || nombre)}">${ICONOS.adendas} ${nombre}${d.version > 1 ? ` · v${d.version}` : ''}</a>`;
 }
 
@@ -334,7 +334,7 @@ function fichaProyecto(p) {
     `<button class="btn peq" data-equipo="${p.proyecto_id}" type="button">Equipo</button>`,
     `<button class="btn peq" data-exp="${p.proyecto_id}" type="button">Expediente</button>`,
     puede('ADMIN') ? `<button class="btn peq" data-editar="${p.proyecto_id}" type="button">${ICONOS.editar} Editar</button>` : '',
-    (puede('ADMIN') || p.escribe) && !['CERRADO', 'ANULADO'].includes(p.estado) ? `<button class="btn peq fantasma pry-cerrar" data-cerrar="${p.proyecto_id}" type="button">Cerrar proyecto</button>` : '',
+    puede('ADMIN') && !['CERRADO', 'ANULADO'].includes(p.estado) ? `<button class="btn peq fantasma pry-cerrar" data-cerrar="${p.proyecto_id}" type="button">Cerrar proyecto</button>` : '',
   ].filter(Boolean).join('');
   const sinEquipo = !(p.equipo || []).length;
   return `<article class="pry" data-id="${p.proyecto_id}" aria-labelledby="pry-nom-${p.proyecto_id}">
@@ -362,7 +362,7 @@ function fichaProyecto(p) {
         <div><dt>Unidad usuaria</dt><dd>${esc(p.unidad_usuaria || '—')}</dd></div>
         <div><dt>Financiador</dt><dd>${esc(p.financiador || '—')}</dd></div>
         <div><dt>Gestión del proyecto</dt><dd>${esc(p.area_tecnica || '—')}</dd></div>
-        <div><dt>Equipo del proyecto</dt><dd>${sinEquipo ? '<span class="pry-alerta">Sin equipo: solo el Administrador puede modificar este proyecto</span>' : p.equipo.map((m) => `<span class="ins ${m.es_responsable ? 'ins-ok' : 'ins-none'}">${m.es_responsable ? '✓ ' : ''}${esc(m.nombre)}</span>`).join('')}</dd></div>
+        <div><dt>Equipo del proyecto</dt><dd>${sinEquipo ? '<span class="pry-alerta">Sin equipo: solo el Director OTI puede modificar este proyecto</span>' : p.equipo.map((m) => `<span class="ins ${m.es_responsable ? 'ins-ok' : 'ins-none'}">${m.es_responsable ? '✓ ' : ''}${esc(m.nombre)}</span>`).join('')}</dd></div>
         <div><dt>Características</dt><dd>${caracteristicas(p).map((x) => `<span class="ins ins-none">${esc(x)}</span>`).join('')}</dd></div>
       </dl>
     </div>
@@ -377,7 +377,7 @@ export async function vistaProyectos(el) {
     accionesCabecera(puede('ADMIN') ? `<button class="btn prim" id="b-nuevo-proy" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> Registrar proyecto</button>` : '');
     el.innerHTML = lista.length ? `<div class="pry-lista">${lista.map(fichaProyecto).join('')}</div>`
       : `<div class="tarjeta pry-vacio">${ICONOS.adendas}<h2>Aún no hay proyectos</h2><p class="mut">Registre el primero con su Orden de Servicio y sus Términos de Referencia: el sistema lee los documentos y propone el plazo, el nombre, el objetivo y la descripción.</p>
-        ${puede('ADMIN') ? '<button class="btn prim" type="button" data-nuevo>Registrar el primer proyecto</button>' : '<p class="mut2">Los proyectos los registra el Administrador (Dirección OTI).</p>'}</div>`;
+        ${puede('ADMIN') ? '<button class="btn prim" type="button" data-nuevo>Registrar el primer proyecto</button>' : '<p class="mut2">Los proyectos los registra el Director OTI.</p>'}</div>`;
     // «Ver más» solo cuando la descripción no cabe en cinco líneas
     el.querySelectorAll('.pry-desc').forEach((d) => {
       const b = d.parentElement.querySelector('.pry-mas');
@@ -440,7 +440,7 @@ async function cerrarProyecto(id) {
 
 /**
  * Equipo del proyecto (db/15): Jefes de Proyecto del Equipo de Desarrollo que registran y supervisan el proyecto.
- * Todos lo consultan; solo el Administrador agrega, quita o cambia al responsable (el servidor lo vuelve a validar).
+ * Todos lo consultan; solo el Director OTI agrega, quita o cambia al responsable (el servidor lo vuelve a validar).
  */
 async function editarEquipo(id) {
   const p = (estado.proyectos || []).find((x) => x.proyecto_id === Number(id)) || { codigo: '' };
@@ -457,7 +457,7 @@ async function editarEquipo(id) {
       titulo: `Equipo del proyecto ${p.codigo}`, ancho: 720,
       contenido: `<p class="mut" style="margin:0">Los miembros del equipo registran los avances, los documentos y las aprobaciones de este proyecto. Los demás Jefes de Proyecto solo lo consultan; el Administrador puede modificar todos.</p>
         <table><thead><tr>${admin ? '<th></th>' : ''}<th>Jefe de Proyecto</th><th>Rol en el proyecto</th><th>Desde</th></tr></thead>
-        <tbody>${filas || `<tr><td colspan="${admin ? 4 : 3}" class="vacio">Sin equipo asignado: solo el Administrador puede modificar este proyecto.</td></tr>`}</tbody></table>
+        <tbody>${filas || `<tr><td colspan="${admin ? 4 : 3}" class="vacio">Sin equipo asignado: solo el Director OTI puede modificar este proyecto.</td></tr>`}</tbody></table>
         ${admin ? `<div class="form"><div class="campo ancho"><label>Agregar al equipo (cuentas con perfil Jefe de Proyecto)</label><select name="usuario_id"><option value="">— Seleccione —</option>${opciones(usuarios.map((u) => [u.usuario_id, `${u.nombre} · ${u.correo}`]))}</select>
           ${usuarios.length ? '' : '<small class="mut2">No hay otras cuentas activas con perfil Jefe de Proyecto. Créelas en Configuración.</small>'}</div>
           <label class="caja-car"><input type="checkbox" name="es_responsable"><span><b>Agregar como responsable</b><small>Reemplaza al responsable actual</small></span></label></div>` : ''}`,

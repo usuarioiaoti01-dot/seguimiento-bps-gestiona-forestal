@@ -4,7 +4,7 @@ import { pistaAvance } from './acciones.js';
 import { abrirAsistentePlan } from './asistente-plan.js';
 import { nombreEntregable } from './orden-servicio.js';
 
-const ETAPAS = ['Formulación', 'Revisión del Jefe de Proyecto', 'Revisión del Administrador', 'Plan aprobado'];
+const ETAPAS = ['Formulación', 'Revisión del Jefe de Proyecto', 'Revisión del Director OTI', 'Plan aprobado'];
 const ETAPA_DE = { POR_REGISTRAR: 0, EN_FORMULACION: 0, EN_REVISION_JEFE: 1, OBSERVADO: 1, EN_REVISION_ADMIN: 2, APROBADO: 3 };
 const subDe = (a) => a.subactividades || [];
 const ORDINAL = ['', 'PRIMER', 'SEGUNDO', 'TERCER', 'CUARTO', 'QUINTO', 'SEXTO', 'SÉPTIMO', 'OCTAVO', 'NOVENO', 'DÉCIMO'];
@@ -37,7 +37,7 @@ const conHitos = (d, fila) => {
     return cabHito(h, oculto) + d.actividades.filter((a) => claveHito(a) === h.numero).map((a) => fila(a).replace('<tbody class="grupo', `<tbody data-hito="${k}" class="${oculto ? 'oculto-hito ' : ''}grupo`)).join(''); }).join('');
 };
 const docsDe = (a) => (a.documentos || []).map((x) => `<a class="doc-pdf" href="/api/formulacion/actividades/${a.actividad_id}/documentos/${x.n}" target="_blank" rel="noopener" title="${esc(x.nombre)}">${esc(x.nombre)}</a>`).join(''); // [{ texto, dias, producto, inicio_plan, fin_plan }]
-const PENDIENTE_DE = { POR_REGISTRAR: 'Profesional', EN_FORMULACION: 'Profesional', EN_REVISION_JEFE: 'Jefe de Proyecto', OBSERVADO: 'Jefe de Proyecto', EN_REVISION_ADMIN: 'Administrador', APROBADO: '—' };
+const PENDIENTE_DE = { POR_REGISTRAR: 'Profesional', EN_FORMULACION: 'Profesional', EN_REVISION_JEFE: 'Jefe de Proyecto', OBSERVADO: 'Jefe de Proyecto', EN_REVISION_ADMIN: 'Director OTI', APROBADO: '—' };
 
 /** Fecha de referencia: la de corte elegida o el día de hoy en Lima (aaaa-mm-dd). */
 const hoyRef = () => estado.corte || new Date().toLocaleDateString('en-CA', { timeZone: 'America/Lima' });
@@ -112,7 +112,7 @@ function estadoEnvio(estadoPlan, p) {
   return `${badge(estadoPlan)}${p.fecha_envio ? ` <span class="mut2">Enviado por el profesional el ${ff(p.fecha_envio)}</span>` : ''}`;
 }
 
-/** Formular Plan de Trabajo: el profesional entra a su plan; el Jefe de Proyecto y el Administrador ven la lista. */
+/** Formular Plan de Trabajo: el profesional entra a su plan; el Jefe de Proyecto y el Director OTI ven la lista. */
 export async function vistaFormular(el, [id]) {
   if (esProfesional()) return formulario(el, estado.usuario.consultor_id);
   if (id) return formulario(el, Number(id));
@@ -144,12 +144,13 @@ async function formulario(el, consultorId) {
     const dis = ed ? '' : 'disabled';
     const aviso1 = (() => {
       if (!per) return '<div class="alerta"><div class="t">Sin adenda vigente</div><div class="d">El plazo del plan lo fija la adenda vigente del profesional; registre la adenda para poder formular el plan.</div></div>';
-      if (perm.estado === 'OBSERVADO' && p.observacion_revision) return `<div class="alerta"><span class="badge b-rojo">Observado</span><div class="t">Observación del Administrador</div><div class="d">${esc(p.observacion_revision)}</div><div class="a">→ ${perm.puedeAprobarJefe ? 'Corrija el plan y vuelva a aprobarlo para el Administrador.' : 'Pendiente de la corrección del Jefe de Proyecto.'}</div></div>`;
+      if (perm.estado === 'OBSERVADO' && p.observacion_revision) return `<div class="alerta"><span class="badge b-rojo">Observado</span><div class="t">Observación del Director OTI</div><div class="d">${esc(p.observacion_revision)}</div><div class="a">→ ${perm.puedeAprobarJefe ? 'Corrija el plan y vuelva a aprobarlo para el Director OTI.' : 'Pendiente de la corrección del Jefe de Proyecto.'}</div></div>`;
       if (['POR_REGISTRAR', 'EN_FORMULACION'].includes(perm.estado) && p && p.observacion_revision) return `<div class="alerta"><span class="badge b-ambar">Devuelto</span><div class="t">El Jefe de Proyecto devolvió el plan para su modificación o complemento</div><div class="d">${esc(p.observacion_revision)}</div><div class="a">→ ${ed ? 'Haga los ajustes y vuelva a enviarlo para revisión y aprobación.' : 'Pendiente de los ajustes del profesional.'}</div></div>`;
       if (perm.estado === 'APROBADO') return `<div class="alerta"><span class="badge b-verde">Aprobado</span><div class="t">Plan aprobado el ${ff(p.fecha_aprobacion)}</div><div class="d">El plan quedó fijo y el seguimiento de fechas y actividades está en marcha.</div><div class="a">→ <a href="#/consultor/${d.consultor.consultor_id}">Ver en Seguimiento Actividades</a></div></div>`;
-      if (!ed) return `<div class="alerta"><div class="t">Plan fijo</div><div class="d">${perm.estado === 'EN_REVISION_JEFE' ? 'Enviado para revisión del Jefe de Proyecto: no admite cambios mientras está en revisión. Solo podrá modificarlo si el Jefe de Proyecto se lo devuelve para que lo modifique o complemente.' : 'En revisión del Administrador: no admite cambios.'}</div></div>`;
-      if (perm.estado === 'EN_REVISION_JEFE' && perm.puedeDevolver) return '<div class="alerta"><div class="t">Revisión del Jefe de Proyecto</div><div class="d">Puede modificar las actividades y aprobar el plan para pasarlo a revisión del Administrador, o devolverlo al profesional para que lo modifique o complemente.</div></div>';
-      if (perm.estado === 'EN_REVISION_JEFE') return '<div class="alerta"><div class="t">Revisión del Jefe de Proyecto</div><div class="d">Puede modificar las actividades; al terminar, apruebe el plan para pasarlo a revisión del Administrador.</div></div>';
+      if (!ed) return `<div class="alerta"><div class="t">Plan fijo</div><div class="d">${perm.estado === 'EN_REVISION_JEFE' ? 'Enviado para revisión del Jefe de Proyecto: no admite cambios mientras está en revisión. Solo podrá modificarlo si el Jefe de Proyecto se lo devuelve para que lo modifique o complemente.' : 'En revisión del Director OTI: no admite cambios.'}</div></div>`;
+      if (perm.estado === 'EN_REVISION_JEFE' && perm.puedeDevolver) return '<div class="alerta"><div class="t">Revisión del Jefe de Proyecto</div><div class="d">Puede modificar las actividades y aprobar el plan para pasarlo a revisión del Director OTI, o devolverlo al profesional para que lo modifique o complemente.</div></div>';
+      if (perm.estado === 'EN_REVISION_JEFE') return '<div class="alerta"><div class="t">Revisión del Jefe de Proyecto</div><div class="d">Puede modificar las actividades; al terminar, apruebe el plan para pasarlo a revisión del Director OTI.</div></div>';
+      if (perm.estado === 'EN_REVISION_ADMIN' && perm.puedeRevisarAdmin) return '<div class="alerta"><div class="t">Revisión del Director OTI</div><div class="d">El Jefe de Proyecto remitió el plan para su aprobación. Puede modificar o completar las actividades y aprobarlo, u observarlo para que vuelva al Jefe de Proyecto.</div></div>';
       return '';
     })();
     el.innerHTML = `
@@ -180,7 +181,7 @@ ${lineaHitos(d)}
       <div class="cuerpo sin"><table class="tabla-plan">
         <thead><tr><th class="c-tog"></th><th class="c-num">N.°</th><th class="c-act">Actividad</th><th class="c-prod">Producto / evidencia verificable</th><th class="c-doc">Documentos</th><th class="c-fecha">Inicio</th><th class="c-fecha">Fin</th><th class="c-dias d">Días háb.</th><th class="c-acc"><span class="solo-lector">Acciones</span></th></tr></thead>
         ${conHitos(d, (a) => `<tbody class="grupo${a.agregada_por ? ' de-jefe' : ''}" data-id="${a.actividad_id}"><tr class="act-cab"><td>${subDe(a).length ? '<button type="button" class="btn peq desplegar" data-desplegar aria-expanded="true" title="Mostrar u ocultar las subactividades">▾</button>' : ''}</td><td class="num"><b>${esc(a.numero)}</b></td>
-          <td class="desc"><b style="white-space:pre-wrap">${esc(a.descripcion)}</b>${a.agregada_por ? `<div><span class="marca-jefe">Agregada por ${a.agregada_por === 'ADMIN' ? 'el Administrador' : 'el Jefe de Proyecto'}</span></div>` : ''}<div class="en-act fechas-en-act mut2">${ff(a.inicio_plan)} – ${ff(a.fin_plan)}</div>${(a.documentos || []).length ? `<div class="en-act doc-en-act">${docsDe(a)}</div>` : ''}</td>
+          <td class="desc"><b style="white-space:pre-wrap">${esc(a.descripcion)}</b>${a.agregada_por ? `<div><span class="marca-jefe">Agregada por ${a.agregada_por === 'ADMIN' ? 'el Director OTI' : 'el Jefe de Proyecto'}</span></div>` : ''}<div class="en-act fechas-en-act mut2">${ff(a.inicio_plan)} – ${ff(a.fin_plan)}</div>${(a.documentos || []).length ? `<div class="en-act doc-en-act">${docsDe(a)}</div>` : ''}</td>
           <td class="desc" style="white-space:pre-wrap">${subDe(a).length ? '' : esc(a.producto || '')}</td>
           <td class="c-doc">${docsDe(a) || '<span class="mut2">—</span>'}</td>
           <td class="num c-fecha"><b>${ff(a.inicio_plan)}</b></td><td class="num c-fecha"><b>${ff(a.fin_plan)}</b></td><td class="d num"><b>${a.dias_habiles}</b></td>
@@ -283,9 +284,9 @@ ${lineaHitos(d)}
   };
 
   /**
-   * Aprobación del Administrador: antes de aprobar pregunta qué fechas tendrá el plan. Por defecto se conservan las del
+   * Aprobación del Director OTI: antes de aprobar pregunta qué fechas tendrá el plan. Por defecto se conservan las del
    * plan formulado (desde el inicio del periodo de los documentos: regularización); contarlas desde la aprobación solo
-   * si el Administrador lo elige expresamente y el plan sigue cabiendo en el periodo.
+   * si el Director OTI lo elige expresamente y el plan sigue cabiendo en el periodo.
    */
   const aprobarPlan = async () => {
     const o = d.aprobacion_fechas;
@@ -323,7 +324,7 @@ ${lineaHitos(d)}
     if (requerido && !(r.datos.comentario || '').trim()) { aviso(accion === 'DEVOLVER' ? 'Indique qué debe modificar o complementar el profesional' : 'Escriba el comentario de la observación', 'error'); return decidir(accion, { titulo: t, texto, boton, comentario, requerido, clase }); }
     try {
       d = await api('POST', `/formulacion/${consultorId}/transicion`, { accion, comentario: r.datos.comentario });
-      aviso({ DEVOLVER: 'Plan devuelto al profesional para que lo modifique o complemente', ENVIAR: 'Plan enviado para revisión y aprobación', APROBAR_JEFE: 'Plan aprobado; el PDF fue generado y remitido al Administrador', OBSERVAR: 'Observación registrada; el plan vuelve al Jefe de Proyecto', APROBAR: 'Plan aprobado: inicia el seguimiento' }[accion], 'exito');
+      aviso({ DEVOLVER: 'Plan devuelto al profesional para que lo modifique o complemente', ENVIAR: 'Plan enviado para revisión y aprobación', APROBAR_JEFE: 'Plan aprobado; el PDF fue generado y remitido al Director OTI', OBSERVAR: 'Observación registrada; el plan vuelve al Jefe de Proyecto', APROBAR: 'Plan aprobado: inicia el seguimiento' }[accion], 'exito');
       pintar();
       if (accion === 'APROBAR') window.sgfRefrescar && window.sgfRefrescar();
     } catch (err) { fallo(err); await recargar(); }
@@ -422,7 +423,7 @@ ${lineaHitos(d)}
     });
     on('#b-enviar', () => decidir('ENVIAR', { titulo: 'Enviar para revisión y aprobación', texto: 'Una vez enviado, el plan quedará fijo y no podrá modificarlo. Pasará al Jefe de Proyecto. ¿Desea enviarlo?', boton: 'Enviar plan' }));
     on('#b-devolver', () => decidir('DEVOLVER', { titulo: 'Devolver el plan al profesional', texto: 'El plan volverá al profesional para que lo modifique o complemente; podrá editarlo y deberá enviarlo otra vez. Indique qué debe ajustar.', boton: 'Devolver al profesional', comentario: true, requerido: true }));
-    on('#b-aprobar-jefe', () => decidir('APROBAR_JEFE', { titulo: 'Aprobar el plan propuesto', texto: 'Se generará el Plan de Trabajo en PDF y se remitirá al Administrador para su aprobación. Puede dejar un comentario.', boton: 'Aprobar y remitir al Administrador', comentario: true }));
+    on('#b-aprobar-jefe', () => decidir('APROBAR_JEFE', { titulo: 'Aprobar el plan propuesto', texto: 'Se generará el Plan de Trabajo en PDF y se remitirá al Director OTI para su aprobación. Puede dejar un comentario.', boton: 'Aprobar y remitir al Director OTI', comentario: true }));
     on('#b-ver-pdf', () => verPlanPdf({ plan_id: d.plan.plan_id, titulo: `Plan de trabajo · ${d.consultor.nombres.toUpperCase()}`, aprobado: d.permisos.estado === 'APROBADO' })); // p y perm solo existen dentro de pintar()
     on('#b-observar', () => decidir('OBSERVAR', { titulo: 'Observar el plan', texto: 'El plan volverá al Jefe de Proyecto con sus comentarios.', boton: 'Registrar observación', comentario: true, requerido: true, clase: 'peligro' }));
     on('#b-aprobar', () => aprobarPlan());

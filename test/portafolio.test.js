@@ -54,6 +54,26 @@ test('portafolio: avance, semáforo, entregables y montos por proyecto', async (
   assert.equal(r.resumen.semaforo.ROJO >= 1, true);
   delete gf.monto_comprometido; delete gf.monto_conforme; delete cerrado.monto_comprometido; delete cerrado.monto_conforme;
   assert.deepEqual(totalesMonto(r.proyectos), { proyectos_con_monto: 1, comprometido: 10000, conforme: 4000 }, 'los totales solo suman lo visible');
+  assert.deepEqual(os9.planes_por_revisar, { director: [], jefe: [] }, 'sin plan, nada por revisar');
+});
+
+test('portafolio: planes por revisar — el Jefe de Proyecto remite al Director OTI, que da la aprobación final', async () => {
+  const datos = await crearRepositorioMemoria({ semilla }).cargarTodo();
+  datos.proyectos.push({ proyecto_id: 9, codigo: 'PRY-2026-009', nombre: 'Portal de datos abiertos', modalidad: 'ORDEN_SERVICIO', estado: 'EN_EJECUCION', con_profesionales: 1, con_orden_servicio: 1, activo: 1 });
+  datos.consultores.push(
+    { consultor_id: 901, clave: 'AAA', nombres: 'Ana Alva', proyecto_id: 9, estado: 'ACTIVO', activo: 1 },
+    { consultor_id: 902, clave: 'BBB', nombres: 'Beto Bravo', proyecto_id: 9, estado: 'ACTIVO', activo: 1 },
+    { consultor_id: 903, clave: 'CCC', nombres: 'Carla Cruz', proyecto_id: 9, estado: 'ACTIVO', activo: 1 },
+  );
+  datos.planes.push(
+    { plan_id: 901, consultor_id: 901, estado: 'EN_REVISION_ADMIN', fecha_aprobacion_jefe: '2026-11-28', activo: 1 },
+    { plan_id: 902, consultor_id: 902, estado: 'EN_REVISION_JEFE', fecha_envio: '2026-11-30', activo: 1 },
+    { plan_id: 903, consultor_id: 903, estado: 'EN_REVISION_ADMIN', activo: 1 },
+    { plan_id: 904, consultor_id: 903, estado: 'OBSERVADO', activo: 1 }, // el último plan del profesional es el que cuenta
+  );
+  const p = construirPortafolio(datos, construirEstado(datos, { corte: '2026-12-01' })).proyectos.find((x) => x.proyecto_id === 9);
+  assert.deepEqual(p.planes_por_revisar.director, [{ consultor_id: 901, profesional: 'Ana Alva', desde: '2026-11-28' }]);
+  assert.deepEqual(p.planes_por_revisar.jefe.map((x) => x.consultor_id).sort(), [902, 903], 'enviados por el profesional u observados por el Director OTI');
 });
 
 test('API: todos los proyectos para el Jefe de Proyecto; el monto solo en los suyos; exportación CSV', async (t) => {

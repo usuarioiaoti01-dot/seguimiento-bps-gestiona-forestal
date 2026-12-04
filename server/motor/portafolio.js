@@ -112,6 +112,14 @@ function construirPortafolio(datos, estado, { equipos = {} } = {}) {
     const alertas = estado.alertas.filter((a) => items.some((it) => it.consultor.consultor_id === a.consultor_id));
     const equipo = equipos[p.proyecto_id] || [];
 
+    // planes de trabajo por revisar: el Jefe de Proyecto revisa lo que envía el profesional (o lo que el Director observó)
+    // y remite al Director OTI, que da la aprobación final. Es el canal por el que el Jefe informa al Director.
+    const ultimoPlan = (cid) => (datos.planes || []).filter((pl) => pl.consultor_id === cid && vivo(pl)).sort((a, b) => b.plan_id - a.plan_id)[0] || null;
+    const porRevisar = activos.map((it) => ({ it, pl: ultimoPlan(it.consultor.consultor_id) })).filter((x) => x.pl);
+    const planEn = (estados, fecha) => porRevisar.filter((x) => estados.includes(x.pl.estado))
+      .map((x) => ({ consultor_id: x.it.consultor.consultor_id, profesional: x.it.consultor.nombres || x.it.consultor.clave, desde: x.pl[fecha] || null }))
+      .sort((a, b) => String(a.desde || '').localeCompare(String(b.desde || '')));
+
     return {
       proyecto_id: p.proyecto_id, codigo: p.codigo, nombre: p.nombre, modalidad, es_atipico: p.es_atipico ? 1 : 0, estado: p.estado,
       area_tecnica: p.area_tecnica || null, unidad_usuaria: p.unidad_usuaria || null, anio: anioDe(p),
@@ -132,6 +140,7 @@ function construirPortafolio(datos, estado, { equipos = {} } = {}) {
       vencen_15_dias: items.filter((it) => it.consultor.estado === 'ACTIVO' && it.vigencia && it.vigencia.dias_restantes !== null && it.vigencia.dias_restantes >= 0 && it.vigencia.dias_restantes <= umbralVigencia).length,
       ultimo_parte: ultimoParte, dias_sin_parte: diasSinParte, sin_parte: diasSinParte !== null && diasSinParte > umbralSinParte,
       alertas: { total: alertas.length, altas: alertas.filter((a) => a.prioridad === 'ALTA').length },
+      planes_por_revisar: { director: planEn(['EN_REVISION_ADMIN'], 'fecha_aprobacion_jefe'), jefe: planEn(['EN_REVISION_JEFE', 'OBSERVADO'], 'fecha_envio') },
       monto_comprometido: redondear(montoComprometido), monto_conforme: redondear(montoConforme),
       // línea de tiempo: una barra por OS en ejecución, con sus entregables como hitos
       linea: items.flatMap((it) => (it.contratos || []).filter((k) => k.tipo_documento === 'ORDEN_SERVICIO' && k.estado_contratacion === 'EN_EJECUCION' && k.fecha_inicio && k.fecha_fin).map((k) => ({

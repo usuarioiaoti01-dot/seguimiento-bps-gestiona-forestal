@@ -3,7 +3,7 @@
  * Cierre formal del proyecto (P9 y R-PY2 de PLAN_DE_MEJORAS.md; Etapa 5).
  * CERRADO exige: ninguna Orden de Servicio abierta (registrada o en ejecución), todos los entregables con conformidad o
  * anulados (los de una OS resuelta se anulan con su motivo), ningún profesional ACTIVO, el informe de cierre (PDF)
- * y las lecciones aprendidas. Lo hacen el Administrador o el equipo del proyecto (permisos.js admite esta operación).
+ * y las lecciones aprendidas. Lo hace solo el Director OTI (rol ADMIN; la ruta lo exige); el equipo consulta los requisitos.
  * El cambio de estado a CERRADO ya no se hace editando el proyecto: solo por aquí.
  */
 const { hoyLima } = require('./motor/calendario');

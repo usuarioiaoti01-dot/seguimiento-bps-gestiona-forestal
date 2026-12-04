@@ -175,7 +175,7 @@ test('Profesional: no edita el plan en seguimiento; registra lo que hizo y su av
   assert.ok(bit.some((b) => b.usuario === x.correo && b.entidad === 'actividad'));
 });
 
-test('Jefe de Proyecto: todo menos crear usuarios y modificar perfiles; sin datos personales', async () => {
+test('Jefe de Proyecto: supervisa y escribe en sus proyectos; sin cuentas, configuración global ni datos personales', async () => {
   const r = await admin('POST', '/api/usuarios', { correo: 'jefe.proyecto@ejemplo.net', nombre: 'Jefe de Proyecto', rol: 'JEFE_PROYECTO' });
   assert.equal(r.estado, 200);
   await integrar(r.cuerpo.usuario.usuario_id);
@@ -184,7 +184,11 @@ test('Jefe de Proyecto: todo menos crear usuarios y modificar perfiles; sin dato
   assert.equal((await j('GET', '/api/estado')).estado, 200);
   assert.equal((await j('GET', '/api/linea-base')).estado, 200);
   assert.equal((await j('GET', '/api/ia/uso')).estado, 200);
-  assert.equal((await j('PUT', '/api/parametros/SPI_MINIMO', { valor: '0.5' })).estado, 200);
+  // la configuración global (parámetros del motor y feriados) rige todos los proyectos: la fija el Director OTI
+  assert.equal((await j('PUT', '/api/parametros/SPI_MINIMO', { valor: '0.5' })).estado, 403);
+  assert.equal((await j('POST', '/api/feriados', { fecha: '2026-12-31', descripcion: 'Prueba' })).estado, 403);
+  assert.equal((await j('DELETE', '/api/feriados/2026-12-25')).estado, 403);
+  assert.equal((await admin('PUT', '/api/parametros/SPI_MINIMO', { valor: '0.5' })).estado, 200);
   const det = (await j('GET', `/api/consultores/${ids.ERB}`)).cuerpo;
   assert.equal((await j('PATCH', `/api/adendas/${det.adendas[0].adenda_id}`, { observacion: 'Revisada por la jefatura', motivo: 'Revisión' })).estado, 200);
   const act = det.actividades.find((v) => !v.es_resumen);

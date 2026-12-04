@@ -5,7 +5,8 @@
  *   POR_REGISTRAR / EN_FORMULACION  el profesional formula (cabecera y actividades se graban al registrarlas)
  *   → EN_REVISION_JEFE              el plan queda fijo para el profesional; el Jefe de Proyecto puede modificarlo y aprobarlo
  *                                   o DEVOLVERLO al profesional (con comentario) para que lo modifique o complemente
- *   → EN_REVISION_ADMIN             el Administrador lo aprueba o lo observa con comentarios (OBSERVADO vuelve al Jefe de Proyecto)
+ *   → EN_REVISION_ADMIN             el Director OTI (rol ADMIN) puede modificarlo y lo aprueba, o lo observa con comentarios
+ *                                   (OBSERVADO vuelve al Jefe de Proyecto)
  *   → APROBADO                      el plan queda fijo y arranca el seguimiento (fechas y actividades)
  *
  * El periodo del plan es el de la adenda vigente y no se puede modificar. Las escrituras pasan por el repositorio
@@ -52,7 +53,10 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
   function permisos(plan, ctx, consultor_id) {
     const estado = plan ? plan.estado : 'POR_REGISTRAR';
     const dueno = ctx.rol === 'PROFESIONAL' && Number(ctx.consultor_id) === Number(consultor_id);
-    const puedeEditar = (EN_FORMULACION.includes(estado) && (dueno || jefeOAdmin(ctx))) || (EN_REVISION_JEFE.includes(estado) && jefeOAdmin(ctx));
+    // El Director OTI (rol ADMIN) puede modificar y completar el plan en toda etapa previa a la aprobación, también
+    // mientras espera su propia aprobación; el Jefe de Proyecto, hasta remitirlo; el profesional, hasta enviarlo.
+    const puedeEditar = (EN_FORMULACION.includes(estado) && (dueno || jefeOAdmin(ctx))) || (EN_REVISION_JEFE.includes(estado) && jefeOAdmin(ctx))
+      || (estado === 'EN_REVISION_ADMIN' && ctx.rol === 'ADMIN');
     return {
       estado,
       puedeEditar,
@@ -241,7 +245,7 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
 
   /**
    * Fechas de las actividades según sus días: una tras otra, en días hábiles, desde `desde` (día numérico).
-   * Van desde el inicio del periodo (adenda u Orden de Servicio); al aprobar se conservan, salvo que el Administrador
+   * Van desde el inicio del periodo (adenda u Orden de Servicio); al aprobar se conservan, salvo que el Director OTI
    * elija contarlas desde la aprobación (ver `transicion`).
    */
   async function recalcularFechas(plan_id, desde, ctx, motivo) {
@@ -607,7 +611,7 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
 
   /**
    * Fechas que tendría el plan si sus actividades corren una tras otra desde `desde` (día numérico), sin grabar nada.
-   * Sirve para que el Administrador elija al aprobar: conservar las del plan o contarlas desde la aprobación.
+   * Sirve para que el Director OTI elija al aprobar: conservar las del plan o contarlas desde la aprobación.
    */
   function simularFechas(c, desde) {
     const acts = c.plan ? activasDe(c.d, c.plan) : [];
@@ -634,11 +638,11 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
 
   /**
    * ENVIAR · APROBAR_JEFE · DEVOLVER (Jefe de Proyecto, con comentario: el plan vuelve al profesional para que lo
-   * modifique o complemente; mientras tanto, enviado, no admite cambios del profesional) · OBSERVAR (Administrador,
-   * con comentario) · APROBAR (Administrador).
+   * modifique o complemente; mientras tanto, enviado, no admite cambios del profesional) · OBSERVAR (Director OTI,
+   * con comentario) · APROBAR (Director OTI).
    * Al APROBAR las fechas del plan se conservan (las de la formulación, desde el inicio del periodo que fijan los
    * documentos: así se regulariza un plan formulado con el periodo ya iniciado). Solo se cuentan desde la aprobación si
-   * el Administrador lo indica expresamente (`opciones.fechas === 'APROBACION'`) y el plan sigue cabiendo en el periodo.
+   * el Director OTI lo indica expresamente (`opciones.fechas === 'APROBACION'`) y el plan sigue cabiendo en el periodo.
    */
   async function transicion(consultor_id, accion, comentario, ctx, opciones = {}) {
     const c = await contexto(consultor_id, ctx);
@@ -654,7 +658,7 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
       exigirHitos(c);
       campos = { estado: 'EN_REVISION_JEFE', fecha_envio: hoy, observacion_revision: null }; motivo = 'Plan de trabajo enviado para revisión y aprobación';
     } else if (accion === 'DEVOLVER') {
-      if (!p.puedeDevolver) throw error(409, 'Solo el Jefe de Proyecto (o el Administrador) devuelve un plan en su revisión');
+      if (!p.puedeDevolver) throw error(409, 'Solo el Jefe de Proyecto (o el Director OTI) devuelve un plan en su revisión');
       if (texto.length < 5) throw error(400, 'Indique qué debe modificar o complementar el profesional (mínimo 5 caracteres)');
       if (texto.length > 1000) throw error(400, 'El comentario admite hasta 1000 caracteres');
       campos = { estado: 'EN_FORMULACION', observacion_revision: texto, fecha_envio: null, fecha_aprobacion_jefe: null };
@@ -662,32 +666,32 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     } else if (accion === 'APROBAR_JEFE') {
       if (!p.puedeAprobarJefe) throw error(409, 'El plan no está en revisión del Jefe de Proyecto o su perfil no lo permite');
       exigirHitos(c);
-      campos = { estado: 'EN_REVISION_ADMIN', fecha_aprobacion_jefe: hoy, aprobado_jefe_por: ctx.nombre || ctx.usuario, observacion_revision: null }; motivo = texto || 'Plan aprobado por el Jefe de Proyecto; pasa a revisión del Administrador';
+      campos = { estado: 'EN_REVISION_ADMIN', fecha_aprobacion_jefe: hoy, aprobado_jefe_por: ctx.nombre || ctx.usuario, observacion_revision: null }; motivo = texto || 'Plan aprobado por el Jefe de Proyecto; pasa a revisión del Director OTI';
     } else if (accion === 'OBSERVAR') {
-      if (!p.puedeRevisarAdmin) throw error(409, 'Solo el Administrador puede observar un plan en su revisión');
+      if (!p.puedeRevisarAdmin) throw error(409, 'Solo el Director OTI puede observar un plan en su revisión');
       if (texto.length < 5) throw error(400, 'Escriba el comentario de la observación (mínimo 5 caracteres)');
       if (texto.length > 1000) throw error(400, 'El comentario admite hasta 1000 caracteres');
       campos = { estado: 'OBSERVADO', observacion_revision: texto, fecha_aprobacion_jefe: null }; motivo = texto;
     } else if (accion === 'APROBAR') {
-      if (!p.puedeRevisarAdmin) throw error(409, 'Solo el Administrador puede aprobar un plan en su revisión');
+      if (!p.puedeRevisarAdmin) throw error(409, 'Solo el Director OTI puede aprobar un plan en su revisión');
       exigirHitos(c);
       const fechas = opciones.fechas === 'APROBACION' ? 'APROBACION' : 'PLAN';
       if (fechas === 'APROBACION') {
         const op = opcionesAprobacion(c);
         if (op && op.aprobacion.excede) throw error(400, `Contadas desde la aprobación, las actividades terminarían el ${op.aprobacion.fin.split('-').reverse().join('/')}, después del fin del periodo (${String(c.adenda.fecha_fin).slice(0, 10).split('-').reverse().join('/')}). Conserve las fechas del plan`);
-        await recalcularFechas(c.plan.plan_id, aDia(hoy), ctx, 'Fechas del plan contadas desde su aprobación, por indicación expresa del Administrador');
+        await recalcularFechas(c.plan.plan_id, aDia(hoy), ctx, 'Fechas del plan contadas desde su aprobación, por indicación expresa del Director OTI');
       } else {
         await recalcularFechas(c.plan.plan_id, aDia(c.adenda.fecha_inicio), ctx, 'Aprobación del plan: se conservan las fechas formuladas desde el inicio del periodo');
       }
       campos = { estado: 'APROBADO', fecha_aprobacion: hoy, observacion_revision: null, fecha_subsanacion: null };
-      motivo = `${texto || 'Plan de trabajo aprobado; inicia el seguimiento'} · ${fechas === 'APROBACION' ? 'Fechas contadas desde la aprobación (indicación del Administrador)' : 'Se conservan las fechas del plan formulado'}`;
+      motivo = `${texto || 'Plan de trabajo aprobado; inicia el seguimiento'} · ${fechas === 'APROBACION' ? 'Fechas contadas desde la aprobación (indicación del Director OTI)' : 'Se conservan las fechas del plan formulado'}`;
     } else throw error(400, 'Acción no válida');
     await repo.actualizar('plan_trabajo', c.plan.plan_id, campos, { revision: c.plan.revision, usuario: ctx.usuario, motivo, origen: ctx.origen || 'UI', consultor_id: c.consultor.consultor_id });
     await servicio.recalcularYGuardar(ctx.usuario, `Plan de trabajo: ${accion}`);
     // Regularización: si al aprobarse el plan ya había entregables presentados, sus actividades quedan concluidas
     if (accion === 'APROBAR') await servicio.regularizarPorEntregables(consultor_id, ctx);
-    // Al aprobar el Jefe de Proyecto se genera el PDF que se remite al Administrador; al aprobar éste, el definitivo.
-    if (accion === 'APROBAR_JEFE' || accion === 'APROBAR') await guardarPdfAutomatico(consultor_id, c.plan.plan_id, ctx, accion === 'APROBAR' ? 'PDF del plan aprobado' : 'PDF del plan remitido al Administrador');
+    // Al aprobar el Jefe de Proyecto se genera el PDF que se remite al Director OTI; al aprobar éste, el definitivo.
+    if (accion === 'APROBAR_JEFE' || accion === 'APROBAR') await guardarPdfAutomatico(consultor_id, c.plan.plan_id, ctx, accion === 'APROBAR' ? 'PDF del plan aprobado' : 'PDF del plan remitido al Director OTI');
     return detalle(consultor_id, ctx);
   }
 
@@ -715,11 +719,11 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     }).filter(Boolean);
   }
 
-  /** PDF del plan aprobado (solo el Administrador): se guarda como el PDF del plan y lo muestra el visor. */
+  /** PDF del plan aprobado (solo el Director OTI): se guarda como el PDF del plan y lo muestra el visor. */
   async function generarPdf(consultor_id, ctx) {
-    if (ctx.rol !== 'ADMIN') throw error(403, 'Solo el Administrador puede generar el PDF del plan');
+    if (ctx.rol !== 'ADMIN') throw error(403, 'Solo el Director OTI puede generar el PDF del plan');
     const det = await detalle(consultor_id, ctx);
-    if (!det.plan || !['EN_REVISION_ADMIN', 'APROBADO'].includes(det.plan.estado)) throw error(409, 'El PDF se genera cuando el plan pasa a revisión del Administrador o está aprobado');
+    if (!det.plan || !['EN_REVISION_ADMIN', 'APROBADO'].includes(det.plan.estado)) throw error(409, 'El PDF se genera cuando el plan pasa a revisión del Director OTI o está aprobado');
     return { plan_id: det.plan.plan_id, consultor_id: det.consultor.consultor_id, buffer: await generarPdfPlan(det) };
   }
 

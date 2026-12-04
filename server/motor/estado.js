@@ -40,7 +40,7 @@ function construirEstado(datos, { corte, metodo, spiMinimo, umbralVigencia, umbr
     const adendas = datos.adendas.filter((a) => ids.has(a.contrato_id) && a.activo !== 0 && a.activo !== false);
     const planes = datos.planes.filter((p) => p.consultor_id === c.consultor_id && p.activo !== 0 && p.activo !== false);
     const plan = planes.sort((x, y) => y.plan_id - x.plan_id)[0] || null;
-    // Un plan en formulación o en revisión aún no genera seguimiento: arranca cuando el Administrador lo aprueba
+    // Un plan en formulación o en revisión aún no genera seguimiento: arranca cuando el Director OTI lo aprueba
     const actividades = plan && !ESTADOS_SIN_SEGUIMIENTO.includes(plan.estado) ? datos.actividades.filter((a) => a.plan_id === plan.plan_id && a.activo !== 0 && a.activo !== false) : [];
     const pronostico = plan
       ? recalcularPlan({ plan, actividades, dependencias: datos.dependencias, feriados, corte, metodo, spiMinimo })

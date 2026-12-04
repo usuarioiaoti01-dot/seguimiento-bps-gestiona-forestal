@@ -213,12 +213,13 @@ test('flujo completo de la Orden de Servicio contra SQL Server', opciones, async
   const est = (await ana.c('GET', `/api/estado?proyecto_id=${pid}`)).cuerpo;
   assert.ok(!est.alertas.some((a) => /^VIGENCIA_/.test(a.codigo)), 'OS culminada: sin alertas de vencimiento');
 
-  // 6. cierre formal por el equipo (operación CIERRE en permisos.js)
+  // 6. cierre formal: el equipo consulta los requisitos e informa; lo cierra el Director OTI (rol ADMIN)
   const ev = (await ana.c('GET', `/api/proyectos/${pid}/cierre`)).cuerpo;
   assert.equal(ev.puede_cerrar, true, JSON.stringify(ev.requisitos));
   const lecciones = 'La notificación oportuna y los partes diarios permitieron detectar a tiempo el atraso del primer entregable.';
   assert.equal((await beto.c('POST', `/api/proyectos/${pid}/cierre`, { lecciones_aprendidas: lecciones, revision: ev.proyecto.revision, informe: await beto.c.archivo() })).estado, 403);
-  const cerr = await ana.c('POST', `/api/proyectos/${pid}/cierre`, { lecciones_aprendidas: lecciones, revision: ev.proyecto.revision, informe: await ana.c.archivo() });
+  assert.equal((await ana.c('POST', `/api/proyectos/${pid}/cierre`, { lecciones_aprendidas: lecciones, revision: ev.proyecto.revision, informe: await ana.c.archivo() })).estado, 403);
+  const cerr = await admin('POST', `/api/proyectos/${pid}/cierre`, { lecciones_aprendidas: lecciones, revision: ev.proyecto.revision, informe: await admin.archivo() });
   assert.equal(cerr.estado, 200, JSON.stringify(cerr.cuerpo));
   assert.equal((await ana.c('GET', `/api/proyectos/${pid}/cierre`)).cuerpo.proyecto.estado, 'CERRADO');
 
