@@ -23,7 +23,8 @@ const { crearAlmacen } = require('./documentos/almacen');
 const permisos = require('./permisos');
 const modalidades = require('./modalidades');
 const { crearContrataciones } = require('./contrataciones');
-const { crearProyectos } = require('./proyectos');
+const { crearProyectos, quitarMontos } = require('./proyectos');
+const { crearLineaBase } = require('./linea-base');
 const { crearLectorEntregables } = require('./documentos/entregable');
 const { crearSupervision } = require('./supervision');
 const { construirPortafolio, totalesMonto } = require('./motor/portafolio');
@@ -142,7 +143,8 @@ async function crearApp() {
     .then((r) => { if (!res.headersSent) res.json(r ?? { ok: true }); }).catch(next);
   const contrataciones = crearContrataciones({ servicio, repo, almacen, leerDocumento: leerArchivo, extraerTdrConIA: (a) => agente.extraerDocumento({ ...a, modo: 'tdr' }) });
   const supervision = crearSupervision({ servicio, repo, almacen, contrataciones });
-  const proyectos = crearProyectos({ servicio, almacen, contrataciones, leerDocumento: leerArchivo, extraerConIA: config.ia.claveApi ? (a, modo = 'proyecto') => agente.extraerDocumento({ ...a, modo }) : null });
+  const lineaBase = crearLineaBase({ servicio, repo, almacen, contrataciones, leerDocumento: leerArchivo, quitarMontos, extraerConIA: config.ia.claveApi ? (a, modo) => agente.extraerDocumento({ ...a, modo }) : null });
+  const proyectos = crearProyectos({ servicio, almacen, contrataciones, lineaBase, leerDocumento: leerArchivo, extraerConIA: config.ia.claveApi ? (a, modo = 'proyecto') => agente.extraerDocumento({ ...a, modo }) : null });
   const lectorEntregables = crearLectorEntregables({ servicio, contrataciones, leerDocumento: leerArchivo, extraerConIA: config.ia.claveApi ? (a, modo) => agente.extraerDocumento({ ...a, modo }) : null });
   const cierre = crearCierre({ servicio, repo, almacen, contrataciones });
   // El monto de la Orden de Servicio es confidencial (D4): solo el Director OTI y el equipo del proyecto lo ven
@@ -637,7 +639,7 @@ async function crearApp() {
   app.get('/api/modalidades', seg.requiere('LECTOR'), h(() => modalidades.publico()));
   // PDF que se sube antes de registrar la OS o la notificación (queda en memoria una hora; se guarda al registrar)
   // ?formato=evidencia admite también imágenes, Word y Excel (partes diarios y entregables, Etapa 3)
-  app.post('/api/documentos/temporales', seg.requiere('EDITOR'), express.raw({ type: () => true, limit: 15 * 1024 * 1024 }), h((req) => contrataciones.subirTemporal(req.body, nombreDe(req), ctx(req), { evidencia: req.query.formato === 'evidencia' })));
+  app.post('/api/documentos/temporales', seg.requiere('EDITOR'), express.raw({ type: () => true, limit: 15 * 1024 * 1024 }), h((req) => contrataciones.subirTemporal(req.body, nombreDe(req), ctx(req), { evidencia: req.query.formato === 'evidencia', lineaBase: req.query.formato === 'linea_base' })));
   // Lectura del TDR con IA para precargar el registro (no escribe nada; el usuario revisa y confirma)
   app.post('/api/contrataciones/leer-tdr', seg.requiere('EDITOR'), h((req) => contrataciones.leerTdr((req.body || {}).documento, ctx(req))));
   // Lee la OS y el TDR (los del proyecto o PDF temporales) y propone los datos del registro; no escribe. La OS es
@@ -771,6 +773,11 @@ async function crearApp() {
   // Proyectos (solo la Dirección OTI): el periodo se calcula con inicio y plazo; la OS y el TDR quedan como documentos del proyecto
   app.post('/api/proyectos/leer-documentos', seg.requiere('ADMIN'), h((req) => proyectos.leerDocumentos((req.body || {}).documentos, ctx(req))));
   app.post('/api/proyectos', seg.requiere('ADMIN'), h((req) => proyectos.registrar(req.body, ctx(req))));
+  // Línea base del proyecto continuo (db/23): la lee el Director al registrar; la carga después y la asigna a los
+  // profesionales el equipo del proyecto (permisos.js impide escribir fuera de su equipo)
+  app.post('/api/proyectos/leer-linea-base', seg.requiere('EDITOR'), h((req) => lineaBase.leer((req.body || {}).documento, ctx(req))));
+  app.post('/api/proyectos/:id/linea-base', seg.requiere('EDITOR'), h((req) => lineaBase.registrar(req.params.id, req.body || {}, ctx(req))));
+  app.post('/api/proyectos/:id/linea-base/asignar', seg.requiere('EDITOR'), h((req) => lineaBase.asignar(req.params.id, req.body || {}, ctx(req))));
   app.patch('/api/proyectos/:id', seg.requiere('ADMIN'), h((req) => proyectos.actualizar(req.params.id, req.body, ctx(req))));
   const RUTAS_ENTIDAD = { proyectos: 'proyecto', adendas: 'adenda', contratos: 'contrato', planes: 'plan_trabajo', 'linea-base': 'linea_base_entregable', 'controles-cambio': 'control_cambio', consultores: 'consultor' };
   for (const [ruta, entidad] of Object.entries(RUTAS_ENTIDAD)) {

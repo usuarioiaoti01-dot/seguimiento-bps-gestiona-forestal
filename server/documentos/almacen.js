@@ -20,7 +20,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const MAX_BYTES = 15 * 1024 * 1024;
-const TIPOS = ['TDR', 'ORDEN_SERVICIO', 'CONTRATO', 'NOTIFICACION', 'ENTREGABLE', 'CONFORMIDAD', 'OBSERVACION', 'EVIDENCIA', 'PLAN_TRABAJO', 'ADENDA', 'INFORME_CIERRE', 'ORIGEN_PLAN', 'CARGA', 'OTRO'];
+const TIPOS = ['TDR', 'ORDEN_SERVICIO', 'CONTRATO', 'NOTIFICACION', 'ENTREGABLE', 'CONFORMIDAD', 'OBSERVACION', 'EVIDENCIA', 'PLAN_TRABAJO', 'ADENDA', 'INFORME_CIERRE', 'ORIGEN_PLAN', 'CARGA', 'OTRO', 'LINEA_BASE'];
 const RAICES = ['ALMACEN', 'PLANES_PDF', 'ADENDAS_PDF', 'ACTIVIDADES_PDF', 'CONTRATOS_PDF', 'PLANES_ORIGEN', 'DOCUMENTOS'];
 const error = (estado, mensaje) => Object.assign(new Error(mensaje), { estado });
 
@@ -31,6 +31,9 @@ const FORMATOS = {
   png: { mime: 'image/png', ext: 'png', es: (b) => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
   docx: { mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', ext: 'docx', es: (b, n) => b.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04])) && /\.docx$/i.test(n) },
   xlsx: { mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ext: 'xlsx', es: (b, n) => b.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04])) && /\.xlsx$/i.test(n) },
+  // texto (documento de línea base): CSV sin bytes nulos y XML (cronograma exportado de MS Project) que empieza con «<»
+  csv: { mime: 'text/csv', ext: 'csv', es: (b, n) => /\.csv$/i.test(n) && !b.subarray(0, 4096).includes(0) },
+  xml: { mime: 'application/xml', ext: 'xml', es: (b, n) => /\.xml$/i.test(n) && /^\s*</.test(b.subarray(0, 512).toString('utf8').replace(/^﻿/, '')) },
 };
 const MIME_POR_EXT = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', docx: FORMATOS.docx.mime, xlsx: FORMATOS.xlsx.mime, csv: 'text/csv', xml: 'application/xml', json: 'application/json' };
 

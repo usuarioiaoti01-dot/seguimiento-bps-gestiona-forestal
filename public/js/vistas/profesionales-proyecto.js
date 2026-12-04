@@ -1,5 +1,6 @@
 import { api, esc, ff, modal, aviso, fallo, puedeProyecto, puede } from '../util.js';
 import { PRESENTADOS, avanceEntregables } from '../vigencia-adaptador.js';
+import { ofrecerAsignacion } from './proyecto-continuo.js';
 import { registrarOrdenServicio, registrarNotificacion, ampliarPlazo, resolverOS, anularOS, verEntregables, SEMAFORO_ENT, ESTADO_OS, soles, nombreEntregable } from './orden-servicio.js';
 
 const MAX_PDF = 15 * 1024 * 1024;
@@ -150,7 +151,7 @@ export async function montarProfesionales(cont, p) {
     try { profesionales = await api('GET', `/proyectos/${p.proyecto_id}/profesionales`); } catch (err) { cont.innerHTML = `<div class="vacio">${esc(err.message)}</div>`; return; }
     cont.innerHTML = tabla(p, profesionales);
     const bNueva = cont.querySelector('#b-nueva-os');
-    if (bNueva) bNueva.onclick = async () => { if (await registrarOrdenServicio(p)) { if (window.sgfRefrescar) window.sgfRefrescar(); else pintar(); } };
+    if (bNueva) bNueva.onclick = async () => { if (await registrarOrdenServicio(p)) { await ofrecerAsignacion(p); if (window.sgfRefrescar) window.sgfRefrescar(); else pintar(); } };
     cont.querySelectorAll('[data-pdf]').forEach((b) => { b.onclick = () => verPdf(b.dataset.pdf, b.dataset.titulo); });
     cont.querySelectorAll('[data-subir]').forEach((b) => {
       b.onclick = () => {

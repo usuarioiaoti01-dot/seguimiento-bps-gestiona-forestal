@@ -153,7 +153,7 @@ async function pantallaCambioClave(obligatorio = true) {
 /** Opciones de cada proyecto, agrupadas (Contratación · Planificación · Ejecución · Registro). [ruta, menú, texto] */
 const GRUPOS_PROYECTO = [
   ['Contratación', [['#/adendas', 'adendas', 'Contratos y adendas'], ['#/plazos', 'tablero', 'Adendas – plazos']]],
-  ['Planificación', [['#/formular', 'formular', 'Formular plan de trabajo'], ['#/linea-base', 'lb', 'Línea base 2026'], ['#/actualizar-archivo', 'actualizar', 'Actualizar desde archivo']]],
+  ['Planificación', [['#/formular', 'formular', 'Formular plan de trabajo'], ['#/linea-base', 'lb', 'Línea base'], ['#/actualizar-archivo', 'actualizar', 'Actualizar desde archivo']]],
   ['Ejecución', [['#/seguimiento', 'seguimiento', 'Seguimiento de actividades'], ['#/supervision', 'supervision', 'Supervisión diaria']]],
   ['Registro', [['#/expediente', 'expediente', 'Expediente'], ['#/bitacora/proyecto', 'bitacora-proy', 'Bitácora']]],
 ];

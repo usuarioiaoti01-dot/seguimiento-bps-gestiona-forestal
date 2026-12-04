@@ -1,6 +1,7 @@
 import { api, esc, ff, titulo, modal, aviso, fallo, estado, puede, puedeProyecto, opciones, accionesCabecera, ICONOS } from '../util.js';
 import { subirPdf } from './profesionales-proyecto.js';
 import { registrarOrdenServicio } from './orden-servicio.js';
+import { elegirTipoProyecto, registrarProyectoContinuo, ofrecerAsignacion } from './proyecto-continuo.js';
 
 // Estados del proyecto (db/16) y su etiqueta
 export const ESTADO_PROYECTO = { REGISTRADO: ['Registrado', 'b-azul'], EN_EJECUCION: ['En ejecución', 'b-verde'], SUSPENDIDO: ['Suspendido', 'b-ambar'], CONCLUIDO: ['Concluido', 'b-azul'], CERRADO: ['Cerrado', 'b-gris'], ANULADO: ['Anulado', 'b-gris'] };
@@ -401,7 +402,12 @@ export async function vistaProyectos(el) {
       if (d.scrollHeight > d.clientHeight + 2) { b.hidden = false; b.onclick = () => { const r = d.classList.toggle('recortada'); b.textContent = r ? 'Ver más' : 'Ver menos'; }; }
     });
     const buscar = (id) => lista.find((p) => p.proyecto_id === Number(id));
-    const nuevo = async () => { if (await registrarProyecto(null)) pintar(); };
+    // Al registrar se pregunta el tipo: PROYECTO CONTINUO (con línea base; proyecto-continuo.js) o PROYECTO INMEDIATO (el de siempre)
+    const nuevo = async () => {
+      const tipo = await elegirTipoProyecto();
+      if (!tipo) return;
+      if (await (tipo === 'CONTINUO' ? registrarProyectoContinuo() : registrarProyecto(null))) pintar();
+    };
     const bNuevo = document.getElementById('b-nuevo-proy'); if (bNuevo) bNuevo.onclick = nuevo;
     el.querySelectorAll('[data-nuevo]').forEach((b) => { b.onclick = nuevo; });
     el.querySelectorAll('[data-editar]').forEach((b) => { b.onclick = async () => { if (await registrarProyecto(buscar(b.dataset.editar))) pintar(); }; });
@@ -415,7 +421,7 @@ export async function vistaProyectos(el) {
     el.querySelectorAll('[data-prof]').forEach((b) => {
       b.onclick = async () => {
         const p = buscar(b.dataset.prof);
-        if (await (p.modalidad === 'ORDEN_SERVICIO' ? registrarOrdenServicio(p) : registrarProfesional(p))) pintar();
+        if (await (p.modalidad === 'ORDEN_SERVICIO' ? registrarOrdenServicio(p) : registrarProfesional(p))) { await ofrecerAsignacion(p); pintar(); }
       };
     });
     const ir = (id, hash) => { fijarProyecto(id); pintarSelectorProyecto(); location.hash = hash; };

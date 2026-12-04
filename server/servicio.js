@@ -773,12 +773,18 @@ function crearServicio(repo) {
     };
   }
 
+  /**
+   * Línea base de un proyecto (o de todos). Desde db/23 un entregable pertenece al proyecto (proyecto_id) y puede no
+   * tener profesional todavía (proyecto continuo: se asigna cuando el profesional se incorpora). Los de GF2026 sin
+   * proyecto_id lo toman de su profesional.
+   */
   async function lineaBase({ proyecto_id } = {}) {
     const d = await datos();
-    const deProyecto = (lb) => { if (!proyecto_id) return true; const c = d.consultores.find((x) => x.consultor_id === lb.consultor_id); return !!c && c.proyecto_id === Number(proyecto_id); };
+    const proyectoDe = (lb) => (lb.proyecto_id ? Number(lb.proyecto_id) : ((d.consultores.find((x) => x.consultor_id === lb.consultor_id) || {}).proyecto_id ?? null));
+    const deProyecto = (lb) => !proyecto_id || proyectoDe(lb) === Number(proyecto_id);
     return d.linea_base.filter(deProyecto).map((lb) => {
-      const c = d.consultores.find((x) => x.consultor_id === lb.consultor_id);
-      return { ...lb, clave: c && c.clave, nombres: c && c.nombres, cobertura: coberturaLineaBase(lb, d), actividades: d.actividades.filter((a) => a.entregable_id === lb.entregable_id && a.estado !== 'ANULADA').map((a) => ({ actividad_id: a.actividad_id, numero: a.numero, clave: c && c.clave })) };
+      const c = lb.consultor_id ? d.consultores.find((x) => x.consultor_id === lb.consultor_id) : null;
+      return { ...lb, proyecto_id: proyectoDe(lb), sin_asignar: !lb.consultor_id, clave: c && c.clave, nombres: c && c.nombres, perfil: c && c.perfil, cobertura: coberturaLineaBase(lb, d), actividades: d.actividades.filter((a) => a.entregable_id === lb.entregable_id && a.estado !== 'ANULADA').map((a) => ({ actividad_id: a.actividad_id, numero: a.numero, clave: c && c.clave })) };
     });
   }
 

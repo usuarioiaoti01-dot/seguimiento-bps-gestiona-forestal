@@ -10,9 +10,9 @@
  *   para que la interfaz las muestre anidadas bajo él.
  */
 
-const ORDEN_TIPOS = ['TDR', 'ORDEN_SERVICIO', 'CONTRATO', 'NOTIFICACION', 'ADENDA', 'PLAN_TRABAJO', 'ORIGEN_PLAN', 'ENTREGABLE', 'OBSERVACION', 'CONFORMIDAD', 'EVIDENCIA', 'INFORME_CIERRE', 'CARGA', 'OTRO'];
+const ORDEN_TIPOS = ['TDR', 'ORDEN_SERVICIO', 'CONTRATO', 'NOTIFICACION', 'ADENDA', 'LINEA_BASE', 'PLAN_TRABAJO', 'ORIGEN_PLAN', 'ENTREGABLE', 'OBSERVACION', 'CONFORMIDAD', 'EVIDENCIA', 'INFORME_CIERRE', 'CARGA', 'OTRO'];
 const NOMBRE_TIPO = {
-  TDR: 'Términos de Referencia', ORDEN_SERVICIO: 'Orden de Servicio', CONTRATO: 'Contrato', NOTIFICACION: 'Cargo de notificación', ADENDA: 'Adenda',
+  TDR: 'Términos de Referencia', ORDEN_SERVICIO: 'Orden de Servicio', CONTRATO: 'Contrato', NOTIFICACION: 'Cargo de notificación', ADENDA: 'Adenda', LINEA_BASE: 'Línea base del proyecto',
   PLAN_TRABAJO: 'Plan de trabajo aprobado', ORIGEN_PLAN: 'Documento de origen del plan', ENTREGABLE: 'Entregable presentado', OBSERVACION: 'Observación de entregable',
   CONFORMIDAD: 'Conformidad de entregable', EVIDENCIA: 'Evidencia', INFORME_CIERRE: 'Informe de cierre', CARGA: 'Documento cargado', OTRO: 'Otro documento',
 };

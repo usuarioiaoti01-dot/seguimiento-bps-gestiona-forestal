@@ -27,6 +27,7 @@ const ff = (s) => (s ? String(s).slice(0, 10).split('-').reverse().join('/') : '
 const MONTO_MAX = 9999999999.99;
 const TTL_TEMPORAL = 60 * 60000;
 const FORMATOS_EVIDENCIA = ['pdf', 'jpg', 'png', 'docx', 'xlsx'];
+const FORMATOS_LINEA_BASE = ['pdf', 'docx', 'xlsx', 'csv', 'xml']; // documento de línea base del proyecto continuo
 
 /** Toda escritura sobre una OS existente exige la revisión que leyó el cliente (regla invariante 4). */
 function exigirRevision(enviada, actual) {
@@ -43,13 +44,13 @@ function crearContrataciones({ servicio, repo, almacen, leerDocumento = null, ex
    * Guarda un archivo en memoria (máx. 1 hora) y devuelve su ficha; se usa al registrar la OS, la notificación,
    * los partes diarios y los entregables. Por defecto solo PDF; con `evidencia` también imágenes, Word y Excel (Etapa 3).
    */
-  function subirTemporal(buffer, nombre, ctx, { evidencia = false } = {}) {
+  function subirTemporal(buffer, nombre, ctx, { evidencia = false, lineaBase = false } = {}) {
     limpiar();
-    const permitidos = evidencia ? FORMATOS_EVIDENCIA : ['pdf'];
-    if (!Buffer.isBuffer(buffer) || !buffer.length) throw error(400, evidencia ? 'Adjunte el archivo' : 'Adjunte el archivo PDF (Content-Type: application/pdf)');
+    const permitidos = lineaBase ? FORMATOS_LINEA_BASE : evidencia ? FORMATOS_EVIDENCIA : ['pdf'];
+    if (!Buffer.isBuffer(buffer) || !buffer.length) throw error(400, evidencia || lineaBase ? 'Adjunte el archivo' : 'Adjunte el archivo PDF (Content-Type: application/pdf)');
     if (buffer.length > MAX_BYTES) throw error(413, 'El archivo supera el máximo de 15 MB');
     const formato = detectarFormato(buffer, nombre, permitidos);
-    if (!formato) throw error(400, evidencia ? 'Formato no admitido (se aceptan PDF, JPG, PNG, Word .docx y Excel .xlsx)' : 'El archivo no es un PDF válido');
+    if (!formato) throw error(400, lineaBase ? 'Formato no admitido (se aceptan Excel .xlsx, CSV, XML de MS Project, PDF y Word .docx)' : evidencia ? 'Formato no admitido (se aceptan PDF, JPG, PNG, Word .docx y Excel .xlsx)' : 'El archivo no es un PDF válido');
     if ([...temporales.values()].filter((v) => v.usuario === ctx.usuario).length >= 20) throw error(429, 'Demasiados archivos pendientes: registre o espere una hora');
     const token = crypto.randomUUID();
     temporales.set(token, { usuario: ctx.usuario, nombre: String(nombre || `documento.${formato.ext}`).slice(0, 200), buffer, creado: Date.now(), formato: formato.ext });

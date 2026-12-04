@@ -38,7 +38,8 @@ const ENTIDADES = {
   },
   linea_base_entregable: {
     tabla: 'sgf.linea_base_entregable', pk: 'entregable_id', coleccion: 'linea_base',
-    columnas: ['consultor_id', 'edt', 'nombre', 'inicio_lb', 'fin_lb', 'avance_corte', 'fecha_corte_lb', 'situacion', 'situacion_oti', 'fuente', 'activo'],
+    // db/23: proyecto_id (la línea base del proyecto continuo existe antes que sus profesionales: consultor_id NULL = sin asignar)
+    columnas: ['consultor_id', 'proyecto_id', 'edt', 'nombre', 'responsable', 'inicio_lb', 'fin_lb', 'avance_corte', 'fecha_corte_lb', 'situacion', 'situacion_oti', 'fuente', 'activo'],
   },
   // db/17: entregables del TDR de cada Orden de Servicio (plazo en días calendario desde la notificación)
   entregable_servicio: {

@@ -334,3 +334,33 @@ test('perfil Director OTI (db/22) contra SQL Server: la marca se graba, se elige
     await repo.actualizarUsuario(nu.cuerpo.usuario.usuario_id, { activo: 0 }); // la cuenta de prueba queda desactivada
   } finally { await repo.cerrar(); }
 });
+
+test('proyecto continuo (db/23) contra SQL Server: la línea base queda en el proyecto sin profesional y se asigna después', opciones, async () => {
+  const admin = cliente();
+  assert.equal((await admin.entrar(ADMIN.correo, ADMIN.clave)).estado, 200);
+  // la lectura del documento se prueba en test/linea-base.test.js; aquí, lo que se graba en SQL Server
+  const p = await admin('POST', '/api/proyectos', { tipo_registro: 'CONTINUO', nombre: `Proyecto continuo ${SUFIJO}`, modalidad: 'CONTRATO_ADENDAS', motivo_atipico: 'Continúa un contrato con adendas anterior', linea_base: { entregables: [{ edt: '1.1', nombre: 'Módulo de registro', responsable: 'Analista' }, { edt: '1.2', nombre: 'Módulo de reportes' }] } });
+  assert.equal(p.estado, 200, JSON.stringify(p.cuerpo));
+  assert.equal(p.cuerpo.linea_base.entregables, 2);
+  const pid = p.cuerpo.proyecto_id;
+  let lb = (await admin('GET', `/api/linea-base?proyecto_id=${pid}`)).cuerpo;
+  assert.deepEqual(lb.map((e) => [e.edt, e.sin_asignar, e.proyecto_id]), [['1.1', true, pid], ['1.2', true, pid]]);
+  // el mismo EDT puede existir en otro proyecto (UX_lb_proyecto_edt es por proyecto)
+  const otro = await admin('POST', '/api/proyectos', { tipo_registro: 'CONTINUO', nombre: `Otro continuo ${SUFIJO}`, modalidad: 'ORDEN_SERVICIO', linea_base: { entregables: [{ edt: '1.1', nombre: 'Mismo EDT, otro proyecto' }] } });
+  assert.equal(otro.estado, 200, JSON.stringify(otro.cuerpo));
+  assert.equal(otro.cuerpo.con_linea_base, 1, 'en Orden de Servicio, el continuo queda con línea base');
+  const prof = await admin('POST', `/api/proyectos/${pid}/profesionales`, { clave: letras(), nombres: 'Profesional Continuo', perfil: 'Analista', contrato_numero: `LB-${SUFIJO}`, adenda_inicio: '2027-01-01', adenda_plazo_dias: 60 });
+  assert.equal(prof.estado, 200, JSON.stringify(prof.cuerpo));
+  const cid = prof.cuerpo.consultor.consultor_id;
+  const uno = lb.find((e) => e.edt === '1.1');
+  const asg = await admin('POST', `/api/proyectos/${pid}/linea-base/asignar`, { consultor_id: cid, entregables: [{ entregable_id: uno.entregable_id, revision: uno.revision }] });
+  assert.equal(asg.estado, 200, JSON.stringify(asg.cuerpo));
+  lb = (await admin('GET', `/api/linea-base?proyecto_id=${pid}`)).cuerpo;
+  assert.equal(lb.find((e) => e.edt === '1.1').consultor_id, cid);
+  assert.deepEqual((await admin('GET', `/api/consultores/${cid}`)).cuerpo.linea_base.map((e) => e.edt), ['1.1']);
+  const repo = await repoDirecto();
+  try {
+    const bit = await repo.listarBitacora({ entidad: 'linea_base_entregable', entidad_id: uno.entregable_id, limite: 10 });
+    assert.ok(bit.length >= 2, 'creación y asignación con su bitácora');
+  } finally { await repo.cerrar(); }
+});

@@ -6,12 +6,17 @@
  * - leerDocumentos: lee los PDF temporales y propone nombre, objetivo, descripción, unidad usuaria, financiador y
  *   plazo. Con el asistente de IA (sin datos personales: redactarPersonales en el agente) y, si no está disponible o
  *   falla, leyendo el texto directamente (extraerDatosSinIA, función pura). No escribe nada: el usuario revisa.
+ * - PROYECTO CONTINUO (`tipo_registro: 'CONTINUO'`, continuidad de uno anterior): los datos y el periodo los registra el
+ *   usuario y la OS, el TDR y la modalidad los complementan (los documentos no son obligatorios); exige la línea base
+ *   (linea-base.js), que se crea con el proyecto y se asigna a los profesionales cuando se incorporan. El PROYECTO
+ *   INMEDIATO (el registro de siempre) no cambia.
  * - registrar / actualizar: el periodo se calcula con el inicio y el plazo (fin = inicio + plazo − 1, días
  *   calendario, como los plazos de la OS) y los PDF se guardan en el almacén como documentos del proyecto
  *   (la Orden de Servicio, confidencial). Toda validación del proyecto sigue en servicio.js.
  */
 const { aDia, aFecha } = require('./motor/calendario');
 const { validarEntregables } = require('./motor/plazos');
+const { normalizarEntregables } = require('./linea-base');
 
 const error = (estado, mensaje, extra = {}) => Object.assign(new Error(mensaje), { estado, ...extra });
 const PLAZO_MAX = 3650;
@@ -244,7 +249,7 @@ function finPorPlazo(inicio, plazo) {
   return aFecha(aDia(String(inicio).slice(0, 10)) + n - 1);
 }
 
-function crearProyectos({ servicio, almacen, contrataciones, leerDocumento = null, extraerConIA = null }) {
+function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, leerDocumento = null, extraerConIA = null }) {
   /** Toma los PDF temporales indicados ({ TDR, ORDEN_SERVICIO }); valida antes de escribir nada. */
   function tomar(documentos, ctx) {
     const d = documentos || {};
@@ -273,14 +278,33 @@ function crearProyectos({ servicio, almacen, contrataciones, leerDocumento = nul
     return f;
   }
 
-  /** Alta del proyecto con su periodo y sus documentos (TDR y OS). */
+  /**
+   * Alta del proyecto con su periodo y sus documentos (TDR y OS). Con `tipo_registro: 'CONTINUO'` exige la línea base
+   * (`linea_base: { documento, entregables, fecha_corte }`), que se valida antes de crear nada y se registra con él.
+   */
   async function registrar(entrada, ctx) {
-    const { documentos, ...resto } = entrada || {};
+    const { documentos, tipo_registro: tipo, linea_base: lb, ...resto } = entrada || {};
+    const continuo = tipo === 'CONTINUO';
+    if (continuo) {
+      resto.modalidad = resto.modalidad || 'ORDEN_SERVICIO';
+      if (!['ORDEN_SERVICIO', 'CONTRATO_ADENDAS'].includes(resto.modalidad)) throw error(400, 'Un proyecto continuo se registra con la modalidad Orden de Servicio o Contrato con adendas');
+      if (!lineaBase) throw error(503, 'El registro de la línea base no está disponible');
+      if (!lb || !normalizarEntregables(lb.entregables).filas.length) throw error(400, 'Un proyecto continuo exige su línea base: adjunte el documento y revise sus entregables');
+      resto.es_continuidad = true; // con línea base (en la modalidad Orden de Servicio la fija la continuidad)
+    }
     const datos = periodo(resto);
     const tomados = tomar(documentos, ctx);
     const p = await servicio.crearEntidad('proyecto', datos, ctx);
     const { guardados, pendientes } = await guardarDocumentos(p.proyecto_id, tomados, ctx);
-    return { ...p, documentos: guardados, documentos_pendientes: pendientes };
+    let lineaBaseRegistrada = null;
+    if (continuo) {
+      try {
+        lineaBaseRegistrada = await lineaBase.registrar(p.proyecto_id, lb, ctx);
+        pendientes.push(...lineaBaseRegistrada.pendientes);
+      } catch (e) { pendientes.push(`Línea base: ${e.message} (cárguela desde «Línea base» del proyecto)`); }
+    }
+    const fila = continuo ? ((await servicio.datos(true)).proyectos.find((x) => x.proyecto_id === p.proyecto_id) || p) : p;
+    return { ...fila, tipo_registro: continuo ? 'CONTINUO' : 'INMEDIATO', documentos: guardados, documentos_pendientes: pendientes, linea_base: lineaBaseRegistrada };
   }
 
   /** Edición: si llega el plazo, el fin se vuelve a calcular con el inicio (el enviado o el registrado). */
