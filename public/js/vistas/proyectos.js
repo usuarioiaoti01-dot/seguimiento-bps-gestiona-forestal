@@ -18,6 +18,12 @@ const deDia = (n) => new Date(n * DIA).toISOString().slice(0, 10);
 const plazoDe = (p) => (p && p.fecha_inicio && p.fecha_fin ? aDiaN(p.fecha_fin) - aDiaN(p.fecha_inicio) + 1 : null);
 const hoyCorte = () => estado.corte || new Date(Date.now() - 5 * 3600000).toISOString().slice(0, 10);
 const DOCS = [['ORDEN_SERVICIO', 'Orden de Servicio', 'la Orden de Servicio'], ['TDR', 'Términos de Referencia', 'los Términos de Referencia']];
+// En la modalidad contrato con adendas (caso atípico) la adenda es el tercer documento del proyecto: se carga y se analiza
+const DOC_ADENDA = ['ADENDA', 'Adenda', 'la adenda'];
+const conAdenda = (modalidad) => modalidad === 'CONTRATO_ADENDAS';
+const docsDe = (modalidad) => (conAdenda(modalidad) ? [...DOCS, DOC_ADENDA] : DOCS);
+const tituloDocs = (modalidad) => (conAdenda(modalidad) ? 'Orden de Servicio, Términos de Referencia y Adenda' : 'Orden de Servicio y Términos de Referencia');
+const textoDocs = (modalidad, p) => `Son requisito para registrar el proyecto. Cargue ${conAdenda(modalidad) ? 'los tres PDF' : 'los dos PDF'} y pulse «Analizar documentos»: el sistema propone el plazo, el nombre, el objetivo, la descripción y la unidad usuaria${conAdenda(modalidad) ? ', lee el número, el contrato y el periodo de la adenda' : ''}, y la primera Orden de Servicio del proyecto se registra con ellos. Revise lo propuesto antes de ${p ? 'guardar' : 'registrar'}.`;
 
 /** Los proyectos vigentes (menú lateral y lista); se vuelve a leer tras registrar o cambiar uno. */
 export async function cargarProyectos() {
@@ -65,16 +71,16 @@ function formProyecto(p, areas, mods, previo) {
   const docs = (p && p.documentos) || [];
   const zona = ([tipo, nombre]) => {
     const act = docs.find((d) => d.tipo === tipo);
-    return `<label class="zona" data-zona="${tipo}"><input type="file" name="__${tipo}" accept="application/pdf,.pdf" aria-label="${esc(nombre)} (PDF)">
+    return `<label class="zona" data-zona="${tipo}" ${tipo === 'ADENDA' && !conAdenda(v.modalidad) ? 'hidden' : ''}><input type="file" name="__${tipo}" accept="application/pdf,.pdf" aria-label="${esc(nombre)} (PDF)">
       <span class="zona-ico">${ICONOS.adendas}</span>
-      <span class="zona-txt"><b>${esc(nombre)}</b><small>${tipo === 'ORDEN_SERVICIO' ? 'PDF · confidencial: la ven el Director OTI y el equipo' : 'PDF, hasta 15 MB'}</small>
+      <span class="zona-txt"><b>${esc(nombre)}</b><small>${tipo === 'ORDEN_SERVICIO' ? 'PDF · confidencial: la ven el Director OTI y el equipo' : tipo === 'ADENDA' ? 'PDF · modalidad contrato con adendas' : 'PDF, hasta 15 MB'}</small>
         <span class="zona-arch" data-arch data-vacio="${act ? `Vigente: ${esc(act.nombre_original || 'documento confidencial')} · elija otro para reemplazarlo` : 'Arrastre el PDF aquí o pulse para elegirlo'}">${act ? `Vigente: ${esc(act.nombre_original || 'documento confidencial')} · elija otro para reemplazarlo` : 'Arrastre el PDF aquí o pulse para elegirlo'}</span></span></label>`;
   };
   const cuenta = (n, max) => `<span class="contador" data-contador="${n}">${String(v[n] || '').length} / ${max}</span>`;
   return `<div class="reg">
-    <section class="reg-paso"><span class="reg-num">1</span><div class="reg-cont"><h3>Orden de Servicio y Términos de Referencia <span class="etq-oblig" id="docs-oblig"></span></h3>
-      <p class="mut2">Son requisito para registrar el proyecto. Cargue los dos PDF y pulse «Analizar documentos»: el sistema propone el plazo, el nombre, el objetivo, la descripción y la unidad usuaria, y la primera Orden de Servicio del proyecto se registra con ellos. Revise lo propuesto antes de ${p ? 'guardar' : 'registrar'}.</p>
-      <div class="reg-docs">${DOCS.map(zona).join('')}</div>
+    <section class="reg-paso"><span class="reg-num">1</span><div class="reg-cont"><h3><span id="docs-titulo">${tituloDocs(v.modalidad)}</span> <span class="etq-oblig" id="docs-oblig"></span></h3>
+      <p class="mut2" id="docs-texto">${textoDocs(v.modalidad, p)}</p>
+      <div class="reg-docs" data-docs="${conAdenda(v.modalidad) ? 3 : 2}">${[...DOCS, DOC_ADENDA].map(zona).join('')}</div>
       <div class="reg-analisis"><button type="button" class="btn contorno med" id="b-analizar">${ICONOS.ia} Analizar documentos</button><span class="mut2" id="estado-analisis" role="status">${estado.ia ? 'Con el asistente de IA (sin datos personales)' : 'Lectura directa del texto de los PDF'}</span></div>
       <ul class="reg-dif" id="reg-dif" hidden aria-label="Diferencias con lo registrado"></ul>
       <ul class="reg-info" id="reg-info" hidden></ul>
@@ -110,10 +116,19 @@ function enlazarFormulario(velo, { p, mods, archivos, subidos }) {
   const form = velo.querySelector('form');
   const el = (n) => form.elements[n];
   const err = velo.querySelector('#reg-error');
-  // La OS y los TDR son requisito del proyecto: al registrarlo y, al editar, si aún no los tiene (los anteriores a este cambio)
+  // La OS y los TDR (y la adenda, en contrato con adendas) son requisito del proyecto: al registrarlo y, al editar, si
+  // aún no los tiene (los anteriores a este cambio)
   const vigentes = (p && p.documentos) || [];
   const falta = (t) => !archivos[t] && !vigentes.some((d) => d.tipo === t);
-  const pintarOblig = () => { velo.querySelector('#docs-oblig').textContent = DOCS.every(([t]) => vigentes.some((d) => d.tipo === t)) ? '· vigentes; elija otro PDF solo para reemplazarlos' : '· obligatorios'; };
+  const modalidad = () => (el('modalidad') ? el('modalidad').value : (p && p.modalidad) || 'ORDEN_SERVICIO');
+  const pintarOblig = () => {
+    const m = modalidad();
+    velo.querySelector('#docs-oblig').textContent = docsDe(m).every(([t]) => vigentes.some((d) => d.tipo === t)) ? '· vigentes; elija otro PDF solo para reemplazarlos' : '· obligatorios';
+    velo.querySelector('#docs-titulo').textContent = tituloDocs(m);
+    velo.querySelector('#docs-texto').textContent = textoDocs(m, p);
+    velo.querySelector('.zona[data-zona="ADENDA"]').hidden = !conAdenda(m);
+    velo.querySelector('.reg-docs').dataset.docs = conAdenda(m) ? '3' : '2';
+  };
   // modalidad
   const sel = el('modalidad');
   if (sel && sel.tagName === 'SELECT') sel.addEventListener('change', () => {
@@ -183,8 +198,8 @@ function enlazarFormulario(velo, { p, mods, archivos, subidos }) {
     b.closest('li').remove(); if (!dif.querySelector('li')) dif.hidden = true;
   });
   bA.onclick = async () => {
-    const elegidos = DOCS.filter(([t]) => archivos[t]);
-    if (!elegidos.length) { aviso('Elija primero la Orden de Servicio y los TDR (PDF)', 'error'); return; }
+    const elegidos = docsDe(modalidad()).filter(([t]) => archivos[t]);
+    if (!elegidos.length) { aviso(conAdenda(modalidad()) ? 'Elija primero la Orden de Servicio, los TDR y la adenda (PDF)' : 'Elija primero la Orden de Servicio y los TDR (PDF)', 'error'); return; }
     bA.disabled = true; bA.classList.add('cargando'); est.textContent = 'Analizando los documentos…'; adv.hidden = true; info.hidden = true; dif.hidden = true;
     try {
       const documentos = {};
@@ -201,7 +216,9 @@ function enlazarFormulario(velo, { p, mods, archivos, subidos }) {
       est.textContent = puestos ? `${puestos} dato(s) completado(s) con ${fuente}: revíselos.` : distintos.length ? `Sin datos vacíos que completar; revise las diferencias con ${fuente}.` : r.origen ? 'Lo registrado coincide con los documentos.' : '';
       dif.innerHTML = distintos.map((k) => `<li><span><b>${ETIQUETAS[k]}</b> según el documento: «${esc(String(r[k]).length > 160 ? `${String(r[k]).slice(0, 160)}…` : r[k])}»</span><button type="button" class="btn peq contorno" data-usar="${k}" data-valor="${esc(r[k])}">Usar</button></li>`).join('');
       dif.hidden = !distintos.length;
+      const ad = r.adenda;
       const datos = [r.numero_os ? `Orden de Servicio N.° ${r.numero_os}` : null,
+        ad ? `Adenda${ad.numero ? ` N.° ${String(ad.numero).padStart(2, '0')}` : ''}${ad.contrato ? ` al Contrato N.° ${ad.contrato}` : ''}${ad.fecha_inicio && ad.fecha_fin ? ` · del ${ff(ad.fecha_inicio)} al ${ff(ad.fecha_fin)}` : ''}${ad.plazo_dias ? ` · ${ad.plazo_dias} días calendario` : ''}` : null,
         Array.isArray(r.entregables) && r.entregables.length ? `Entregables del TDR: ${r.entregables.map((x) => `${x.nombre}${x.plazo_dias ? ` (día ${x.plazo_dias})` : ''}`).join('; ')}. Se registran con la Orden de Servicio de cada profesional.` : null].filter(Boolean);
       info.innerHTML = datos.map((a) => `<li>${esc(a)}</li>`).join(''); info.hidden = !datos.length;
       adv.innerHTML = (r.advertencias || []).map((a) => `<li>${esc(a)}</li>`).join(''); adv.hidden = !(r.advertencias || []).length;
@@ -211,7 +228,7 @@ function enlazarFormulario(velo, { p, mods, archivos, subidos }) {
   const validar = () => {
     const faltan = [];
     if (String(el('nombre').value || '').trim().length < 5) faltan.push('el nombre del proyecto (al menos 5 caracteres)');
-    for (const [t, , rotulo] of DOCS) if (falta(t)) faltan.push(`${rotulo} (PDF)`);
+    for (const [t, , rotulo] of docsDe(modalidad())) if (falta(t)) faltan.push(`${rotulo} (PDF)`);
     const n = el('plazo_dias').value;
     if (n !== '' && (!Number.isInteger(Number(n)) || Number(n) < 1 || Number(n) > 3650)) faltan.push('un plazo válido (de 1 a 3650 días)');
     if (n !== '' && !el('fecha_inicio').value) faltan.push('la fecha de inicio (para calcular el periodo)');
@@ -242,7 +259,7 @@ async function registrarProyecto(p, previo = {}, archivos = {}, subidos = {}) {
   if (datos.plazo_dias === null) delete datos.plazo_dias; else datos.plazo_dias = Number(datos.plazo_dias);
   try {
     const documentos = {};
-    for (const [t, , rotulo] of DOCS) {
+    for (const [t, , rotulo] of docsDe(datos.modalidad || (p && p.modalidad))) { // solo los de la modalidad elegida
       if (!archivos[t]) continue;
       if (!subidos[t] || subidos[t].archivo !== archivos[t]) subidos[t] = { archivo: archivos[t], token: await subirTemporal(archivos[t], rotulo) };
       documentos[t] = subidos[t].token;
@@ -319,7 +336,7 @@ function cifraPeriodo(p) {
 }
 
 function enlaceDocumento(d) {
-  const nombre = d.tipo === 'TDR' ? 'TDR' : 'Orden de Servicio';
+  const nombre = d.tipo === 'TDR' ? 'TDR' : d.tipo === 'ADENDA' ? 'Adenda' : 'Orden de Servicio';
   if (d.oculto) return `<span class="pry-doc oculto" title="Documento confidencial: lo ven el Director OTI y el equipo del proyecto">${ICONOS.adendas} ${nombre} · confidencial</span>`;
   return `<a class="pry-doc" href="/api/documentos/${d.documento_id}/archivo" target="_blank" rel="noopener" title="${esc(d.nombre_original || nombre)}">${ICONOS.adendas} ${nombre}${d.version > 1 ? ` · v${d.version}` : ''}</a>`;
 }

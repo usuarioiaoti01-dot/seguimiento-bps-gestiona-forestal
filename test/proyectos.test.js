@@ -137,6 +137,18 @@ test('API: registrar proyecto con OS y TDR calcula el periodo y guarda los docum
   assert.equal(String(e3.cuerpo.fecha_fin).slice(0, 10), '2026-09-30');
 });
 
+test('API: en la modalidad contrato con adendas la adenda se guarda como tercer documento del proyecto', async () => {
+  const r = await admin('POST', '/api/proyectos', {
+    nombre: 'Proyecto atípico con adendas', modalidad: 'CONTRATO_ADENDAS', motivo_atipico: 'Contrato con adendas sucesivas, como GF2026',
+    documentos: { TDR: await admin.pdf('tdr.pdf'), ORDEN_SERVICIO: await admin.pdf('os.pdf'), ADENDA: await admin.pdf('adenda-02.pdf') },
+  });
+  assert.equal(r.estado, 200, JSON.stringify(r.cuerpo));
+  assert.deepEqual(r.cuerpo.documentos_pendientes, []);
+  const p = (await admin('GET', '/api/proyectos')).cuerpo.find((x) => x.proyecto_id === r.cuerpo.proyecto_id);
+  assert.deepEqual(p.documentos.map((d) => d.tipo).sort(), ['ADENDA', 'ORDEN_SERVICIO', 'TDR']);
+  assert.equal(p.documentos.find((d) => d.tipo === 'ADENDA').nombre_original, 'adenda-02.pdf');
+});
+
 test('API: el plazo exige inicio y debe ser válido; sin documentos el proyecto se registra igual', async () => {
   assert.equal((await admin('POST', '/api/proyectos', { nombre: 'Proyecto sin inicio', plazo_dias: 30 })).estado, 400);
   assert.equal((await admin('POST', '/api/proyectos', { nombre: 'Proyecto con plazo raro', fecha_inicio: '2026-08-01', plazo_dias: -3 })).estado, 400);
@@ -172,6 +184,34 @@ test('lectura de documentos: la IA manda, el texto completa lo que falta y, si l
   assert.equal(r2.origen, 'TEXTO');
   assert.equal(r2.plazo_dias, 90);
   assert.match(r2.advertencias.join(' '), /No se pudo usar el asistente de IA \(sin conexión\)/);
+});
+
+// ---------------------------------------------------------------- modalidad contrato con adendas: la adenda como tercer documento
+const ADENDA = 'ADENDA N° 02 AL CONTRATO N° 057-2026-MIDAGRI-SERFOR\nCLÁUSULA SEGUNDA: Se amplía el plazo del contrato por sesenta (60) días calendario, del 01/11/2026 al 30/12/2026, por un monto de S/ 12,000.00.';
+
+test('lectura sin IA de la adenda: número, contrato, periodo y plazo (fechas numéricas o en letras)', () => {
+  const { datosAdendaSinIA, aFechaTexto } = require('../server/proyectos');
+  assert.deepEqual(datosAdendaSinIA(ADENDA), { numero: '2', contrato: '057-2026-MIDAGRI-SERFOR', fecha_inicio: '2026-11-01', fecha_fin: '2026-12-30', plazo_dias: 60 });
+  assert.deepEqual(datosAdendaSinIA('Adenda Nro. 3 al Contrato Nro. 123. Vigencia desde el 1 de diciembre de 2026 hasta el 28 de febrero de 2027.'),
+    { numero: '3', contrato: '123', fecha_inicio: '2026-12-01', fecha_fin: '2027-02-28', plazo_dias: 90 }, 'sin plazo escrito, se cuenta del inicio al fin');
+  assert.equal(aFechaTexto('31/02/2026'), null, 'fecha imposible');
+  assert.equal(datosAdendaSinIA('texto sin datos de adenda'), null);
+  assert.equal(extraerDatosSinIA({ tdr: 'sin plazo', adenda: ADENDA }).plazo_dias, 60, 'sin plazo en la OS ni en el TDR, se toma el de la adenda');
+  assert.equal(extraerDatosSinIA({ tdr: TDR, os: OS, adenda: ADENDA }).plazo_dias, 90, 'la OS manda en el plazo del proyecto');
+});
+
+test('lectura de documentos con adenda: va al asistente sin el monto y lo que lee la IA prevalece campo por campo', async () => {
+  const temporales = { t1: { nombre: 'tdr.pdf', buffer: Buffer.from('TDR') }, o1: { nombre: 'os.pdf', buffer: Buffer.from('OS') }, a1: { nombre: 'adenda.pdf', buffer: Buffer.from('ADENDA') } };
+  const contrataciones = { tomarTemporal: (tok) => temporales[tok], liberarTemporal: () => {} };
+  const leerDocumento = async (buf) => ({ texto: { TDR, OS, ADENDA }[String(buf)] });
+  let enviado = '';
+  const p = crearProyectos({ servicio: {}, almacen: {}, contrataciones, leerDocumento, extraerConIA: async ({ texto }) => { enviado = texto; return { proyecto: { nombre: 'Gestiona Forestal', adenda: { fecha_fin: '2026-12-31' } } }; } });
+  const r = await p.leerDocumentos({ TDR: 't1', ORDEN_SERVICIO: 'o1', ADENDA: 'a1' }, { usuario: 'admin' });
+  assert.match(enviado, /=== ADENDA ===/);
+  assert.doesNotMatch(enviado, /12,000/, 'el monto de la adenda no va al asistente');
+  assert.deepEqual(r.adenda, { numero: '2', contrato: '057-2026-MIDAGRI-SERFOR', fecha_inicio: '2026-11-01', fecha_fin: '2026-12-31', plazo_dias: 60 });
+  const sinAdenda = await p.leerDocumentos({ TDR: 't1', ORDEN_SERVICIO: 'o1' }, { usuario: 'admin' });
+  assert.equal(sinAdenda.adenda, null);
 });
 
 // ---------------------------------------------------------------- Registrar Orden de Servicio desde la OS y el TDR

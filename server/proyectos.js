@@ -1,6 +1,7 @@
 'use strict';
 /**
- * Registro del proyecto a partir de sus documentos (Orden de Servicio y TDR).
+ * Registro del proyecto a partir de sus documentos (Orden de Servicio y TDR; en la modalidad contrato con adendas,
+ * también la adenda).
  *
  * - leerDocumentos: lee los PDF temporales y propone nombre, objetivo, descripción, unidad usuaria, financiador y
  *   plazo. Con el asistente de IA (sin datos personales: redactarPersonales en el agente) y, si no está disponible o
@@ -14,7 +15,8 @@ const { validarEntregables } = require('./motor/plazos');
 
 const error = (estado, mensaje, extra = {}) => Object.assign(new Error(mensaje), { estado, ...extra });
 const PLAZO_MAX = 3650;
-const DOCUMENTOS = [['TDR', 'los Términos de Referencia'], ['ORDEN_SERVICIO', 'la Orden de Servicio']];
+const DOCUMENTOS = [['TDR', 'los Términos de Referencia'], ['ORDEN_SERVICIO', 'la Orden de Servicio'], ['ADENDA', 'la adenda']];
+const TEXTO_DE = { TDR: 'tdr', ORDEN_SERVICIO: 'os', ADENDA: 'adenda' };
 
 // ---------------------------------------------------------------- lectura del texto sin IA (pura)
 const limpiar = (s) => String(s || '').replace(/\s+/g, ' ').replace(/^[\s:.\-–—]+/, '').trim();
@@ -49,11 +51,47 @@ function plazoDe(texto) {
   return null;
 }
 
+// ---------------------------------------------------------------- adenda (pura)
+const MESES = { enero: 1, febrero: 2, marzo: 3, abril: 4, mayo: 5, junio: 6, julio: 7, agosto: 8, setiembre: 9, septiembre: 9, octubre: 10, noviembre: 11, diciembre: 12 };
+const FECHA_TXT = '(\\d{1,2}[/.-]\\d{1,2}[/.-]\\d{4}|\\d{1,2}\\s+de\\s+[a-záéíóú]+\\s+(?:de|del)\\s+\\d{4})';
+/** «15/10/2026», «15-10-2026» o «15 de octubre de 2026» → '2026-10-15' (null si no es una fecha válida). */
+function aFechaTexto(s) {
+  const t = String(s || '').toLowerCase().trim();
+  let d; let m; let a;
+  const num = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(t);
+  const txt = /^(\d{1,2})\s+de\s+([a-záéíóú]+)\s+(?:de|del)\s+(\d{4})$/.exec(t);
+  if (num) [d, m, a] = [Number(num[1]), Number(num[2]), Number(num[3])];
+  else if (txt && MESES[txt[2]]) [d, m, a] = [Number(txt[1]), MESES[txt[2]], Number(txt[3])];
+  else return null;
+  const iso = `${a}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const x = new Date(`${iso}T00:00:00Z`);
+  return !Number.isNaN(x.getTime()) && x.getUTCDate() === d && x.getUTCMonth() + 1 === m ? iso : null;
+}
+
+/**
+ * Datos de una adenda leyendo su texto, sin IA: número, contrato, periodo («del … al …», «desde … hasta …») y plazo.
+ * Si hay periodo y no plazo, el plazo es fin − inicio + 1 (días calendario). null si no reconoce nada.
+ */
+function datosAdendaSinIA(texto) {
+  const t = limpiar(texto);
+  if (!t) return null;
+  const numero = (/adenda\s*(?:nro\.?|n[uú]mero|n[°ºo.]*)\s*:?\s*0*(\d{1,3})\b/i.exec(t) || [])[1] || null;
+  const contrato = ((/contrato\s*(?:nro\.?|n[uú]mero|n[°ºo.]*)\s*:?\s*([A-Z0-9][\w./-]{1,40})/i.exec(t) || [])[1] || '').replace(/[.,;:/-]+$/, '') || null;
+  const per = new RegExp(`(?:del|desde(?:\\s+el)?)\\s+${FECHA_TXT}\\s+(?:al|hasta(?:\\s+el)?)\\s+${FECHA_TXT}`, 'i').exec(t);
+  let inicio = per ? aFechaTexto(per[1]) : null; let fin = per ? aFechaTexto(per[2]) : null;
+  if (inicio && fin && fin < inicio) { inicio = null; fin = null; }
+  let plazo = plazoDe(t);
+  if (!plazo && inicio && fin) plazo = aDia(fin) - aDia(inicio) + 1;
+  const r = { numero: numero ? String(Number(numero)) : null, contrato, fecha_inicio: inicio, fecha_fin: fin, plazo_dias: plazo && plazo <= PLAZO_MAX ? plazo : null };
+  return Object.values(r).some((v) => v !== null) ? r : null;
+}
+
 /**
  * Propuesta de datos del proyecto leyendo el texto de la OS y del TDR, sin IA. Prefiere el TDR para el contenido
  * y la OS para el plazo (es el documento que obliga). Lo que no encuentra queda en null.
  */
-function extraerDatosSinIA({ tdr = '', os = '' } = {}) {
+function extraerDatosSinIA({ tdr = '', os = '', adenda = '' } = {}) {
+  const ad = adenda ? datosAdendaSinIA(adenda) : null;
   const ambos = `${tdr}\n${os}`;
   const nombre = seccion(tdr, ['denominaci[oó]n de la contrataci[oó]n', 'denominaci[oó]n del servicio', 'objeto de la contrataci[oó]n', 'objeto del servicio', 'nombre del servicio'])
     || seccion(os, ['descripci[oó]n del servicio', 'concepto', 'por el servicio de']);
@@ -69,8 +107,9 @@ function extraerDatosSinIA({ tdr = '', os = '' } = {}) {
     descripcion: descripcion ? recortar(descripcion, 1000) : null,
     unidad_usuaria: unidad ? recortar(unidad.split(/(?<=\.)\s/)[0], 200) : null,
     financiador: financiador ? recortar(financiador.split(/(?<=\.)\s/)[0], 150) : null,
-    plazo_dias: plazoDe(os) || plazoDe(tdr),
+    plazo_dias: plazoDe(os) || plazoDe(tdr) || (ad && ad.plazo_dias) || null,
     numero_os: numero,
+    adenda: ad,
   };
 }
 
@@ -265,27 +304,32 @@ function crearProyectos({ servicio, almacen, contrataciones, leerDocumento = nul
       const l = await leerDocumento(x.archivo.buffer, x.archivo.nombre).catch(() => null);
       const t = (l && l.texto) || '';
       if (t.trim().length < 50) advertencias.push(`No se pudo leer texto de ${x.rotulo} (¿es un PDF escaneado?): complete los datos a mano`);
-      else textos[x.tipo === 'TDR' ? 'tdr' : 'os'] = t;
+      else textos[TEXTO_DE[x.tipo]] = t;
     }
     return textos;
   }
-  const juntar = (textos) => [textos.os ? `=== ORDEN DE SERVICIO ===\n${textos.os}` : '', textos.tdr ? `=== TÉRMINOS DE REFERENCIA ===\n${textos.tdr}` : ''].filter(Boolean).join('\n\n');
+  const juntar = (textos) => [textos.os ? `=== ORDEN DE SERVICIO ===\n${textos.os}` : '', textos.tdr ? `=== TÉRMINOS DE REFERENCIA ===\n${textos.tdr}` : '', textos.adenda ? `=== ADENDA ===\n${textos.adenda}` : ''].filter(Boolean).join('\n\n');
   const lleno = (v) => v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && !v.length);
 
-  /** Lee la OS y el TDR (PDF temporales) y propone los datos del proyecto; nada se graba. */
+  /** Lee la OS, el TDR y, si llega, la adenda (PDF temporales) y propone los datos del proyecto; nada se graba. */
   async function leerDocumentos(documentos, ctx) {
     const tomados = tomar(documentos, ctx);
     if (!tomados.length) throw error(400, 'Adjunte la Orden de Servicio y los Términos de Referencia (PDF)');
     const advertencias = [];
     const textos = await leerTextos(tomados, advertencias);
-    if (!textos.tdr && !textos.os) return { origen: null, advertencias, datos_personales_omitidos: 0 };
+    if (!textos.tdr && !textos.os && !textos.adenda) return { origen: null, advertencias, datos_personales_omitidos: 0 };
     const directo = extraerDatosSinIA(textos);
     let propuesta = directo; let origen = 'TEXTO'; let omitidos = 0;
     if (extraerConIA) {
       try {
-        const r = await extraerConIA({ texto: juntar(textos), usuario: { correo: ctx.usuario } }, 'proyecto');
+        // el monto es confidencial: se quita del texto antes de enviarlo al asistente (la OS y la adenda pueden declararlo)
+        const r = await extraerConIA({ texto: quitarMontos(juntar(textos)), usuario: { correo: ctx.usuario } }, 'proyecto');
         const ia = r.proyecto || {};
         propuesta = Object.fromEntries(Object.keys({ ...directo, ...ia }).map((k) => [k, lleno(ia[k]) ? ia[k] : directo[k] ?? null]));
+        // adenda: lo que lea el asistente prevalece campo por campo sobre la lectura directa
+        const a = { ...(directo.adenda || {}) };
+        for (const [k, v] of Object.entries(ia.adenda || {})) if (lleno(v)) a[k] = v;
+        propuesta.adenda = textos.adenda && Object.values(a).some(lleno) ? a : null;
         origen = 'IA'; omitidos = r.omitidos || 0;
         if (r.truncado) advertencias.push('Los documentos son extensos: el asistente leyó solo la primera parte');
       } catch (e) {
@@ -350,4 +394,4 @@ function crearProyectos({ servicio, almacen, contrataciones, leerDocumento = nul
   return { registrar, actualizar, leerDocumentos, leerOrdenServicio };
 }
 
-module.exports = { crearProyectos, extraerDatosSinIA, extraerOrdenServicioSinIA, proveedorDeOS, ordenarNombre, mismaPersona, sugerirClave, quitarMontos, aMonto, finPorPlazo, plazoDe };
+module.exports = { crearProyectos, extraerDatosSinIA, datosAdendaSinIA, aFechaTexto, extraerOrdenServicioSinIA, proveedorDeOS, ordenarNombre, mismaPersona, sugerirClave, quitarMontos, aMonto, finPorPlazo, plazoDe };

@@ -549,8 +549,8 @@ async function crearApp() {
     return vivos.map((p) => {
       const items = e.consultores.filter((it) => it.consultor.proyecto_id === p.proyecto_id);
       const equipo = equipos[p.proyecto_id].map(({ miembro_id, usuario_id, nombre, es_responsable }) => ({ miembro_id, usuario_id, nombre, es_responsable }));
-      // Documentos del proyecto (TDR y Orden de Servicio, la versión vigente); la OS es confidencial (D4)
-      const documentos = ['TDR', 'ORDEN_SERVICIO'].map((t) => almacen.vigente(t, 'proyecto', p.proyecto_id)).filter(Boolean)
+      // Documentos del proyecto (TDR, Orden de Servicio y, en contrato con adendas, la adenda; la versión vigente); la OS es confidencial (D4)
+      const documentos = ['TDR', 'ORDEN_SERVICIO', 'ADENDA'].map((t) => almacen.vigente(t, 'proyecto', p.proyecto_id)).filter(Boolean)
         .map((f) => (f.confidencial && !permisos.puedeVerConfidencial(req.usuario, p.proyecto_id) ? { tipo: f.tipo, oculto: true } : { documento_id: f.documento_id, tipo: f.tipo, nombre_original: f.nombre_original, version: f.version, subido_en: f.subido_en }));
       return {
         ...p, documentos, profesionales: items.length, activos: items.filter((it) => it.consultor.estado === 'ACTIVO').length, planes_aprobados: items.filter((it) => it.plan && it.plan.estado === 'APROBADO').length,
