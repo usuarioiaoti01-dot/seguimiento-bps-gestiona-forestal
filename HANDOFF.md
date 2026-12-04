@@ -234,7 +234,7 @@ Regla: todo cambio de estructura = nuevo script `NN_descripcion.sql` + actualiza
 
 ## 13. Despliegue y operación
 
-**Producción** — https://seguimiento.proyectos.oti.serfor.gob.pe, servidor SERFORLIMIIS02 (10.6.1.77, Windows Server 2019): IIS (proxy a `localhost:3080`) → servicio **WinSW** `SerforiaNodeBackend` (no es NSSM; `SerforiaService.xml` con respaldo `.respaldo`).
+**Producción** — https://seguimiento-proyectos-oti.serfor.gob.pe, servidor SERFORLIMIIS02 (10.6.1.77, Windows Server 2019): IIS (proxy a `localhost:3080`) → servicio **WinSW** `SerforiaNodeBackend` (no es NSSM; `SerforiaService.xml` con respaldo `.respaldo`).
 - Código en `C:\apps\seguimiento-actividades` (clon del repositorio; `git fetch` a GitHub funciona). Datos en `C:\datos\seguimiento\` (la unidad D no tiene espacio).
 - Base SQL Server 2022 en 10.6.1.112, `SGF_SEGUIMIENTO`, usuario `usSgfSeguimiento` (los scripts de `db/` los ejecuta el DBA).
 - `web.config` del sitio es el del administrador (no el de `deploy/iis/`); ya admite 50 MB. `.env` del servidor ya tiene `ACTIVIDADES_PDF_DIR`.

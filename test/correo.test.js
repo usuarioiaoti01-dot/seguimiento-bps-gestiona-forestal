@@ -44,13 +44,13 @@ const usuarios = [
 test('construirCorreos: cada Jefe recibe solo las alertas de su equipo; el Administrador, el resumen; nada personal', () => {
   const d = datos();
   const estado = construirEstado(d, { corte: '2026-11-23' });
-  const correos = construirCorreos({ datos: d, estado, usuarios, miembros: d.miembros, urlAplicacion: 'https://seguimiento.proyectos.oti.serfor.gob.pe' });
+  const correos = construirCorreos({ datos: d, estado, usuarios, miembros: d.miembros, urlAplicacion: 'https://seguimiento-proyectos-oti.serfor.gob.pe' });
   assert.deepEqual(correos.map((c) => c.para).sort(), ['admin@serfor.gob.pe', 'ana.jefe@serfor.gob.pe'], 'Beto no tiene alertas; ni la cuenta inactiva ni el profesional reciben');
   const ana = correos.find((c) => c.para === 'ana.jefe@serfor.gob.pe');
   assert.deepEqual(ana.proyectos, ['PRY-2026-001']);
   assert.match(ana.asunto, /Alertas de seguimiento del 23\/11\/2026/);
   assert.match(ana.texto, /Entregable 1 \(Plan de trabajo\) vencido/);
-  assert.match(ana.texto, /https:\/\/seguimiento\.proyectos\.oti\.serfor\.gob\.pe/);
+  assert.match(ana.texto, /https:\/\/seguimiento-proyectos-oti\.serfor\.gob\.pe/);
   assert.ok(ana.html.includes('Portal &lt;forestal&gt;') && !ana.html.includes('<forestal>'), 'el HTML se escapa');
   for (const c of correos) assert.ok(!/12345678|12345/.test(c.texto + c.html), 'sin DNI ni monto');
   assert.match(correos.find((c) => c.rol === 'ADMIN').asunto, /^\[Resumen OTI\]/);
@@ -68,7 +68,7 @@ test('envío: configuración, hora, día hábil, una vez al día, registro en bi
   };
   const enviados = [];
   const transporte = { sendMail: async (m) => { if (m.to === 'admin@serfor.gob.pe' && transporte.fallarAdmin) throw new Error('454 límite de envío'); enviados.push(m); }, verify: async () => true };
-  const base = { activo: true, hora: '07:30', soloHabiles: true, copiaAdmin: true, remitente: '', nombre: 'Seguimiento OTI', modo: 'clave', clave: '', servidor: 'smtp.gmail.com', puerto: 465, urlAplicacion: 'https://seguimiento.proyectos.oti.serfor.gob.pe' };
+  const base = { activo: true, hora: '07:30', soloHabiles: true, copiaAdmin: true, remitente: '', nombre: 'Seguimiento OTI', modo: 'clave', clave: '', servidor: 'smtp.gmail.com', puerto: 465, urlAplicacion: 'https://seguimiento-proyectos-oti.serfor.gob.pe' };
 
   const sin = crearAlertasCorreo({ config: base, servicio, repo, crearTransporte: () => transporte });
   assert.equal(sin.diagnostico().motivo, 'Falta CORREO_REMITENTE en el .env');
@@ -120,12 +120,12 @@ test('reporte mensual por correo: día hábil, mes anterior y texto sin montos n
   assert.equal(diaHabilDelMes('2026-11', 1), '2026-11-02', 'el 01/11/2026 es domingo');
   assert.equal(diaHabilDelMes('2026-12', 1, ['2026-12-01']), '2026-12-02', 'salta el feriado');
   assert.equal(diaHabilDelMes('2026-12', 3), '2026-12-03');
-  const c = correoReporte(reporteDe('2026-11'), { urlAplicacion: 'https://seguimiento.proyectos.oti.serfor.gob.pe' });
+  const c = correoReporte(reporteDe('2026-11'), { urlAplicacion: 'https://seguimiento-proyectos-oti.serfor.gob.pe' });
   assert.equal(c.asunto, 'Reporte mensual de proyectos de la OTI – noviembre de 2026');
   assert.equal(c.archivo, 'reporte-mensual-2026-11.pdf');
   assert.match(c.texto, /Proyectos en curso: 3 \(1 en rojo, 1 en ámbar\)/);
   assert.match(c.texto, /corte al 30\/11\/2026/);
-  assert.match(c.html, /href="https:\/\/seguimiento\.proyectos\.oti\.serfor\.gob\.pe"/);
+  assert.match(c.html, /href="https:\/\/seguimiento-proyectos-oti\.serfor\.gob\.pe"/);
   assert.ok(!/S\/|monto/i.test(c.texto + c.html), 'el correo no lleva montos');
 });
 
@@ -140,7 +140,7 @@ test('reporte mensual por correo: programación, una vez por mes, reintento si n
   };
   const enviados = [];
   const transporte = { sendMail: async (m) => { if (transporte.fallar) throw new Error('550 rechazado'); enviados.push(m); }, verify: async () => true };
-  const correo = crearAlertasCorreo({ config: { activo: false, hora: '07:30', soloHabiles: true, copiaAdmin: true, remitente: 'alertas@serfor.gob.pe', nombre: 'Seguimiento OTI', modo: 'clave', clave: 'x', servidor: 'smtp.gmail.com', puerto: 465, urlAplicacion: 'https://seguimiento.proyectos.oti.serfor.gob.pe' }, servicio, repo, crearTransporte: () => transporte });
+  const correo = crearAlertasCorreo({ config: { activo: false, hora: '07:30', soloHabiles: true, copiaAdmin: true, remitente: 'alertas@serfor.gob.pe', nombre: 'Seguimiento OTI', modo: 'clave', clave: 'x', servidor: 'smtp.gmail.com', puerto: 465, urlAplicacion: 'https://seguimiento-proyectos-oti.serfor.gob.pe' }, servicio, repo, crearTransporte: () => transporte });
   const generar = async (mes) => ({ reporte: reporteDe(mes), pdf: Buffer.from('%PDF-1.4 prueba') });
   const base = { activo: true, para: ['gerencia@serfor.gob.pe', 'admin@serfor.gob.pe'], diaHabil: 1, hora: '08:00', montos: false, copiaAdmin: true };
 
