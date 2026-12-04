@@ -66,7 +66,7 @@ const config = {
     cuentaServicio: e.CORREO_CUENTA_SERVICIO_JSON, // ruta del JSON de la cuenta de servicio (fuera del repositorio)
     servidor: e.CORREO_SMTP || 'smtp.gmail.com',
     puerto: Number(e.CORREO_PUERTO || 465),
-    urlAplicacion: (e.URL_APLICACION || 'https://serforia.serfor.gob.pe').replace(/\/+$/, ''),
+    urlAplicacion: (e.URL_APLICACION || 'https://seguimiento.proyectos.oti.serfor.gob.pe').replace(/\/+$/, ''),
   },
   // Reporte mensual para Gerencia por correo (usa la misma cuenta de Google Workspace). Desactivado por defecto.
   reporte: {
@@ -83,7 +83,7 @@ const config = {
     clienteId: (e.GOOGLE_CLIENT_ID || '').trim(),
     secreto: e.GOOGLE_CLIENT_SECRET,
     dominio: (e.GOOGLE_DOMINIO || 'serfor.gob.pe').trim().toLowerCase(),
-    urlRetorno: `${(e.URL_APLICACION || 'https://serforia.serfor.gob.pe').replace(/\/+$/, '')}/api/auth/google/retorno`,
+    urlRetorno: `${(e.URL_APLICACION || 'https://seguimiento.proyectos.oti.serfor.gob.pe').replace(/\/+$/, '')}/api/auth/google/retorno`,
   },
   ia: {
     claveApi: e.ANTHROPIC_API_KEY,

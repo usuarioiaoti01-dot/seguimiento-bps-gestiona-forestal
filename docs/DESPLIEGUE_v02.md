@@ -156,7 +156,7 @@ Opcional y desactivado por defecto; la clave local sigue funcionando para todas 
 1. **Cliente OAuth** (lo crea el administrador de Google Workspace / Google Cloud de SERFOR):
    - Pantalla de consentimiento OAuth de tipo **Interno** (solo cuentas de la organización).
    - Credencial «ID de cliente de OAuth» de tipo **Aplicación web**, con la URI de redirección autorizada
-     `https://serforia.serfor.gob.pe/api/auth/google/retorno` (la de `URL_APLICACION` + `/api/auth/google/retorno`).
+     `https://seguimiento.proyectos.oti.serfor.gob.pe/api/auth/google/retorno` (la de `URL_APLICACION` + `/api/auth/google/retorno`).
    - Alcances: `openid`, `email` y `profile` (no se pide acceso a Gmail ni a Drive).
 2. **Red:** salida HTTPS (443) del servidor a `accounts.google.com`, `oauth2.googleapis.com` y `www.googleapis.com`.
 3. **.env**: `SSO_GOOGLE=true`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_DOMINIO=serfor.gob.pe` y
@@ -207,12 +207,51 @@ se borran: la carpeta se archiva.
    Invoke-WebRequest http://localhost:3080/api/auth/opciones -UseBasicParsing | Select-Object StatusCode, Content
    ```
    Debe salir `Running` y `200`.
-5. **En el navegador** (Ctrl+F5): https://serforia.serfor.gob.pe con la cuenta de siempre. El Tablero general aparece
+5. **En el navegador** (Ctrl+F5): https://seguimiento.proyectos.oti.serfor.gob.pe con la cuenta de siempre. El Tablero general aparece
    en cero y el menú sin proyectos. El primer proyecto se registra en **Administrar proyectos → Registrar proyecto** y
    recibe el código `PRY-2026-001`; luego, en «Equipo», se asigna a los Jefes de Proyecto (sus cuentas siguen activas).
 
 **Si hubiera que volver atrás:** el DBA restaura el respaldo del paso 2, se devuelve el nombre a la carpeta archivada
 (`Rename-Item C:\datos\seguimiento-archivo-20261125 seguimiento`, después de quitar la nueva) y se reinicia el servicio.
+
+---
+
+## G. Cambio de dominio: `seguimiento.proyectos.oti.serfor.gob.pe` (decisión del 04/12/2026)
+
+La aplicación deja de llamarse `serforia.serfor.gob.pe`. El código ya usa el nombre nuevo por defecto (`URL_APLICACION`,
+enlaces de los correos y retorno del ingreso con Google). La carpeta `C:\inetpub\wwwroot\serforia`, el sitio de IIS «serforia» y
+el servicio `SerforiaNodeBackend` conservan su nombre: son internos del servidor.
+
+1. **Certificado (requisito previo).** El comodín `*.serfor.gob.pe` cubre un solo nivel (`algo.serfor.gob.pe`) y **no sirve**
+   para `seguimiento.proyectos.oti.serfor.gob.pe`. Se necesita un certificado emitido para ese nombre exacto (o para
+   `*.proyectos.oti.serfor.gob.pe`), instalado en `Cert:\LocalMachine\My` del servidor. Sin él, el navegador muestra
+   «La conexión no es segura».
+2. **DNS (infraestructura).** Registro A `seguimiento.proyectos.oti.serfor.gob.pe` → `10.6.1.77` (la misma IP del nombre anterior).
+   Comprobar desde cualquier equipo: `Resolve-DnsName seguimiento.proyectos.oti.serfor.gob.pe`.
+3. **Enlaces de IIS** (PowerShell como administrador, en el servidor; se agregan sin quitar los del nombre anterior):
+   ```powershell
+   Import-Module WebAdministration
+   $nombre = 'seguimiento.proyectos.oti.serfor.gob.pe'
+   New-WebBinding -Name serforia -Protocol http  -IPAddress 10.6.1.77 -Port 80  -HostHeader $nombre
+   New-WebBinding -Name serforia -Protocol https -IPAddress 10.6.1.77 -Port 443 -HostHeader $nombre -SslFlags 1
+   $cert = Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.DnsNameList.Unicode -contains $nombre -or $_.DnsNameList.Unicode -contains '*.proyectos.oti.serfor.gob.pe' } | Sort-Object NotAfter -Descending | Select-Object -First 1
+   (Get-WebBinding -Name serforia -Protocol https -HostHeader $nombre).AddSslCertificate($cert.Thumbprint, 'My')
+   Get-WebBinding -Name serforia
+   ```
+4. **Aplicación.** Actualizar el código (`git pull`) y reiniciar el servicio. Si el `.env` define `URL_APLICACION`, cambiarla al
+   nombre nuevo (hoy no la define y toma el valor por defecto). La sesión se guarda por nombre: al entrar por el nombre nuevo
+   cada usuario vuelve a ingresar una vez.
+5. **Nombre anterior.** Mantenerlo un tiempo y redirigirlo al nuevo con una regla de URL Rewrite en el `web.config` del sitio,
+   **antes** de la regla del proxy:
+   ```xml
+   <rule name="Dominio anterior" stopProcessing="true">
+     <match url="(.*)" />
+     <conditions><add input="{HTTP_HOST}" pattern="^serforia\.serfor\.gob\.pe$" /></conditions>
+     <action type="Redirect" url="https://seguimiento.proyectos.oti.serfor.gob.pe/{R:1}" redirectType="Permanent" />
+   </rule>
+   ```
+6. **Ingreso con Google** (cuando se active, parte E): la URI de redireccionamiento autorizada es
+   `https://seguimiento.proyectos.oti.serfor.gob.pe/api/auth/google/retorno`.
 
 ---
 

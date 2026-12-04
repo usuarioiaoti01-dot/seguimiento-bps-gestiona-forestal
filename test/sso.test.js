@@ -14,7 +14,7 @@ Object.assign(process.env, {
   PLANES_PDF_DIR: path.join(tmp, 'planes-pdf'), ADENDAS_PDF_DIR: path.join(tmp, 'adendas-pdf'), CONTRATOS_PDF_DIR: path.join(tmp, 'contratos-pdf'),
   PLANES_ORIGEN_DIR: path.join(tmp, 'planes-origen'), ACTIVIDADES_PDF_DIR: path.join(tmp, 'actividades-pdf'), DOCUMENTOS_DIR: path.join(tmp, 'documentos'),
   ADMIN_CORREO: 'admin.sso@serfor.gob.pe', ADMIN_CLAVE_INICIAL: 'ClaveSso2026xyz', ANTHROPIC_API_KEY: '',
-  SSO_GOOGLE: 'true', GOOGLE_CLIENT_ID: CLIENTE, GOOGLE_CLIENT_SECRET: 'secreto-de-prueba', GOOGLE_DOMINIO: 'serfor.gob.pe', URL_APLICACION: 'https://serforia.serfor.gob.pe',
+  SSO_GOOGLE: 'true', GOOGLE_CLIENT_ID: CLIENTE, GOOGLE_CLIENT_SECRET: 'secreto-de-prueba', GOOGLE_DOMINIO: 'serfor.gob.pe', URL_APLICACION: 'https://seguimiento.proyectos.oti.serfor.gob.pe',
 });
 const jwt = require('jsonwebtoken');
 const { crearSsoGoogle } = require('../server/sso-google');
@@ -80,7 +80,7 @@ test('API: ingreso con Google de una cuenta registrada; rechazos; la clave tempo
       assert.equal(destino.origin + destino.pathname, 'https://accounts.google.com/o/oauth2/v2/auth');
       assert.equal(destino.searchParams.get('hd'), 'serfor.gob.pe');
       assert.equal(destino.searchParams.get('code_challenge_method'), 'S256');
-      assert.equal(destino.searchParams.get('redirect_uri'), 'https://serforia.serfor.gob.pe/api/auth/google/retorno');
+      assert.equal(destino.searchParams.get('redirect_uri'), 'https://seguimiento.proyectos.oti.serfor.gob.pe/api/auth/google/retorno');
       const oauth = galleta(ini, 'sgf_oauth');
       assert.ok(oauth && /SameSite=Lax/i.test((ini.headers.getSetCookie ? ini.headers.getSetCookie() : [ini.headers.get('set-cookie')]).join(';')), 'la cookie temporal es Lax');
       google.retos.set(destino.searchParams.get('code_challenge'), destino.searchParams.get('nonce'));
