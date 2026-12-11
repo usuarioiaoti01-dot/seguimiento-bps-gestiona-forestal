@@ -198,6 +198,8 @@ test('lectura sin IA de la adenda: número, contrato, periodo y plazo (fechas nu
   assert.equal(datosAdendaSinIA('texto sin datos de adenda'), null);
   assert.equal(extraerDatosSinIA({ tdr: 'sin plazo', adenda: ADENDA }).plazo_dias, 60, 'sin plazo en la OS ni en el TDR, se toma el de la adenda');
   assert.equal(extraerDatosSinIA({ tdr: TDR, os: OS, adenda: ADENDA }).plazo_dias, 90, 'la OS manda en el plazo del proyecto');
+  const conContrato = extraerDatosSinIA({ tdr: 'sin plazo', contrato: 'CONTRATO N° 045-2026-SERFOR. OBJETO DEL CONTRATO: Desarrollo del sistema.\nEl plazo de ejecución es de ciento veinte (120) días calendario.' });
+  assert.deepEqual([conContrato.numero_contrato, conContrato.plazo_dias], ['045-2026-SERFOR', 120], 'del contrato: su número y, sin OS, el plazo');
 });
 
 test('lectura de documentos con adenda: va al asistente sin el monto y lo que lee la IA prevalece campo por campo', async () => {
@@ -212,6 +214,60 @@ test('lectura de documentos con adenda: va al asistente sin el monto y lo que le
   assert.deepEqual(r.adenda, { numero: '2', contrato: '057-2026-MIDAGRI-SERFOR', fecha_inicio: '2026-11-01', fecha_fin: '2026-12-31', plazo_dias: 60 });
   const sinAdenda = await p.leerDocumentos({ TDR: 't1', ORDEN_SERVICIO: 'o1' }, { usuario: 'admin' });
   assert.equal(sinAdenda.adenda, null);
+});
+
+// ---------------------------------------------------------------- Registrar profesional (contrato con adendas): datos desde su adenda
+const ADENDA_PROF = 'ADENDA N° 02 AL CONTRATO N° 057-2026-MIDAGRI-SERFOR. Conste por el presente documento la adenda que celebran el SERFOR y EL CONTRATISTA, señor Kenyiyo Atuncar Quispe, identificado con DNI 12345678. Expediente N° 2026-0012345. Se amplía el plazo por noventa (90) días calendario, del 01/01/2027 al 31/03/2027, por S/ 30,000.00.';
+
+test('leer la adenda del profesional: sin IA propone nombre, clave, contrato, expediente y periodo; a la IA va sin el monto', async () => {
+  const servicio = { datos: async () => ({ proyectos: [{ proyecto_id: 1 }], consultores: [{ clave: 'KAQ' }], contratos: [{ numero: '057-2026-MIDAGRI-SERFOR' }] }) };
+  const contrataciones = { tomarTemporal: () => ({ buffer: Buffer.from('x'), nombre: 'adenda-02.pdf' }) };
+  const leerDocumento = async () => ({ texto: ADENDA_PROF });
+  const r = await crearProyectos({ servicio, almacen: {}, contrataciones, leerDocumento }).leerDocumentoProfesional(1, 't', { usuario: 'admin' });
+  assert.equal(r.origen, 'TEXTO');
+  assert.equal(r.nombres, 'Kenyiyo Atuncar Quispe', 'en orden natural, como en la adenda');
+  assert.equal(r.clave, 'KQ', 'KAQ ya existe: otra combinación de iniciales');
+  assert.deepEqual([r.contrato_numero, r.expediente, r.adenda_numero, r.fecha_inicio, r.fecha_fin, r.plazo_dias], ['057-2026-MIDAGRI-SERFOR', '2026-0012345', 2, '2027-01-01', '2027-03-31', 90]);
+  assert.match(r.advertencias.join(' '), /ya está registrado/, 'contrato repetido');
+  let enviado = '';
+  const conIA = crearProyectos({ servicio, almacen: {}, contrataciones, leerDocumento, extraerConIA: async ({ texto }, modo) => { enviado = `${modo}|${texto}`; return { profesional: { nombres: 'Kenyiyo Atuncar Quispe', perfil: 'Analista programador', fecha_suscripcion: '2026-12-20' } }; } });
+  const r2 = await conIA.leerDocumentoProfesional(1, 't', { usuario: 'admin' });
+  assert.match(enviado, /^adenda_profesional\|/);
+  assert.doesNotMatch(enviado, /30,000/, 'el monto no va al asistente');
+  assert.deepEqual([r2.origen, r2.perfil, r2.fecha_suscripcion, r2.fecha_inicio], ['IA', 'Analista programador', '2026-12-20', '2027-01-01'], 'lo que la IA no da, sale del texto');
+  const vacio = await crearProyectos({ servicio, almacen: {}, contrataciones, leerDocumento: async () => ({ texto: '' }) }).leerDocumentoProfesional(1, 't', { usuario: 'admin' });
+  assert.equal(vacio.origen, null);
+  assert.match(vacio.advertencias[0], /complete los datos a mano/);
+});
+
+test('leer la adenda de un profesional ya registrado: propone sus datos y advierte si es de otro contrato, de otra persona o ya existe', async () => {
+  const base = { proyectos: [{ proyecto_id: 1 }], consultores: [{ consultor_id: 7, proyecto_id: 1, clave: 'KAQ', nombres: 'KENYIYO ATUNCAR QUISPE', activo: 1 }], contratos: [{ contrato_id: 3, consultor_id: 7, numero: '057-2026-MIDAGRI-SERFOR', activo: 1 }], adendas: [] };
+  const crear = (d) => crearProyectos({ servicio: { datos: async () => d }, almacen: {}, contrataciones: { tomarTemporal: () => ({ buffer: Buffer.from('x'), nombre: 'adenda-02.pdf' }) }, leerDocumento: async () => ({ texto: ADENDA_PROF }) });
+  const r = await crear(base).leerDocumentoProfesional(1, 't', { usuario: 'admin' }, { consultor_id: 7 });
+  assert.deepEqual([r.adenda_numero, r.fecha_inicio, r.fecha_fin, r.plazo_dias, r.documento_ref], [2, '2027-01-01', '2027-03-31', 90, 'Adenda N.° 02 al Contrato N.° 057-2026-MIDAGRI-SERFOR']);
+  assert.equal(r.clave, undefined, 'no propone clave: el profesional ya existe');
+  assert.deepEqual(r.advertencias, [], 'su contrato y su nombre: sin advertencias');
+  const otro = await crear({ ...base, contratos: [{ ...base.contratos[0], numero: '099-2026' }], consultores: [{ ...base.consultores[0], nombres: 'ROSA TICONA' }], adendas: [{ contrato_id: 3, numero: 2, estado: 'EN_TRAMITE', activo: 1 }] }).leerDocumentoProfesional(1, 't', { usuario: 'admin' }, { consultor_id: 7 });
+  assert.match(otro.advertencias.join(' '), /el del profesional es el N\.° 099-2026/);
+  assert.match(otro.advertencias.join(' '), /parece de otra persona/);
+  assert.match(otro.advertencias.join(' '), /Adenda N\.° 02 ya está registrada \(en trámite\)/);
+  await assert.rejects(crear(base).leerDocumentoProfesional(1, 't', { usuario: 'admin' }, { consultor_id: 99 }), /Profesional no encontrado/);
+});
+
+test('API: registrar profesional sin clave la genera con los nombres; la ruta de sugerencia propone la misma', async () => {
+  const p = (await admin('POST', '/api/proyectos', { nombre: 'Proyecto con adendas para profesionales', modalidad: 'CONTRATO_ADENDAS', motivo_atipico: 'Contrato con adendas sucesivas, como GF2026' })).cuerpo;
+  const sug = await admin('POST', '/api/profesionales/sugerir-clave', { nombres: 'Rosa Elvira Ticona Mamani' });
+  assert.equal(sug.estado, 200);
+  const r = await admin('POST', `/api/proyectos/${p.proyecto_id}/profesionales`, { nombres: 'Rosa Elvira Ticona Mamani', contrato_numero: `PRUEBA-CLAVE-${Date.now()}`, adenda_numero: 2, adenda_inicio: '2027-01-01', adenda_plazo_dias: 90, adenda_suscripcion: '2026-12-20' });
+  assert.equal(r.estado, 200, JSON.stringify(r.cuerpo));
+  assert.equal(r.cuerpo.consultor.clave, sug.cuerpo.clave);
+  assert.match(r.cuerpo.consultor.clave, /^[A-Z]{2,5}$/);
+  assert.deepEqual([r.cuerpo.adenda.numero, r.cuerpo.adenda.fecha_fin, String(r.cuerpo.adenda.fecha_suscripcion).slice(0, 10)], [2, '2027-03-31', '2026-12-20']);
+  // sin nombres suficientes no hay clave que generar
+  assert.equal((await admin('POST', `/api/proyectos/${p.proyecto_id}/profesionales`, { nombres: 'Rosa', contrato_numero: 'PRUEBA-X-1' })).estado, 400);
+  const leido = await admin('POST', `/api/proyectos/${p.proyecto_id}/profesionales/leer-documento`, { documento: await admin.pdf('adenda.pdf') });
+  assert.equal(leido.estado, 200);
+  assert.match(leido.cuerpo.advertencias[0], /No se pudo leer texto/);
 });
 
 // ---------------------------------------------------------------- Registrar Orden de Servicio desde la OS y el TDR

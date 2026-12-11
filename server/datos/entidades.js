@@ -7,7 +7,8 @@ const ENTIDADES = {
   proyecto: {
     tabla: 'sgf.proyecto', pk: 'proyecto_id', coleccion: 'proyectos',
     columnas: ['codigo', 'nombre', 'financiador', 'area_tecnica', 'jefe_proyecto', 'fecha_inicio', 'fecha_fin', 'descripcion', 'con_profesionales', 'con_adendas', 'con_linea_base', 'con_orden_servicio', 'con_tdr', 'estado', 'activo',
-      'modalidad', 'es_atipico', 'motivo_atipico', 'unidad_usuaria', 'objetivo', 'fecha_cierre', 'lecciones_aprendidas'], // db/16
+      'modalidad', 'es_atipico', 'motivo_atipico', 'unidad_usuaria', 'objetivo', 'fecha_cierre', 'lecciones_aprendidas', // db/16
+      'fecha_registro'], // db/23: fecha en que se registró, independiente del inicio
   },
   consultor: {
     tabla: 'sgf.consultor', pk: 'consultor_id', coleccion: 'consultores',
@@ -39,7 +40,10 @@ const ENTIDADES = {
   linea_base_entregable: {
     tabla: 'sgf.linea_base_entregable', pk: 'entregable_id', coleccion: 'linea_base',
     // db/23: proyecto_id (la línea base del proyecto continuo existe antes que sus profesionales: consultor_id NULL = sin asignar)
-    columnas: ['consultor_id', 'proyecto_id', 'edt', 'nombre', 'responsable', 'inicio_lb', 'fin_lb', 'avance_corte', 'fecha_corte_lb', 'situacion', 'situacion_oti', 'fuente', 'activo'],
+    // y los campos del requerimiento: descripción (alcance), estado (CONCLUIDO, PENDIENTE, NO_COMPLETADO), lo realizado y lo pendiente
+    columnas: ['consultor_id', 'proyecto_id', 'edt', 'nombre', 'descripcion', 'estado', 'realizado', 'pendiente', 'responsable', 'inicio_lb', 'fin_lb', 'avance_corte', 'fecha_corte_lb', 'situacion', 'situacion_oti', 'fuente', 'activo',
+      // db/24: requerimiento de la matriz, tipo, estados tal como vienen, situación, avance inferido y hallazgos (JSON)
+      'requerimiento_codigo', 'requerimiento_nombre', 'requerimiento_grupo', 'tipo', 'estado_desarrollo', 'estado_revision', 'situacion_lb', 'avance_inferido', 'hallazgos'],
   },
   // db/17: entregables del TDR de cada Orden de Servicio (plazo en días calendario desde la notificación)
   entregable_servicio: {
@@ -71,7 +75,7 @@ const ENTIDADES = {
   },
   control_cambio: {
     tabla: 'sgf.control_cambio', pk: 'control_cambio_id', coleccion: 'controles_cambio',
-    columnas: ['consultor_id', 'titulo', 'estado', 'fecha', 'documento_ref', 'observacion', 'activo'],
+    columnas: ['consultor_id', 'titulo', 'estado', 'fecha', 'documento_ref', 'observacion', 'activo', 'entregable_id', 'tipo'], // db/24: exclusión justificada de una actividad de la línea base
   },
 };
 
@@ -81,7 +85,7 @@ const COLUMNAS_FECHA = new Set([
   'fecha_notificacion', 'fecha_culminacion', 'fecha_registro', 'fecha_limite', 'fecha_presentacion', 'fecha_observacion', 'fecha_limite_subsanacion', 'fecha_conformidad', 'fecha_cierre', 'fecha_subsanacion',
 ]);
 
-const NUMERICAS = new Set(['con_profesionales', 'con_adendas', 'con_linea_base', 'con_orden_servicio', 'con_tdr', 'proyecto_id', 'consultor_id', 'contrato_id', 'adenda_id', 'plan_id', 'actividad_id', 'predecesora_id', 'entregable_id', 'control_cambio_id', 'orden', 'dias_plan', 'plazo_dias', 'plazo_solicitado_dias', 'inicio_calculado', 'es_hito', 'es_resumen', 'avance', 'avance_corte', 'desfase_dias', 'activo', 'entidad_id', 'bytes', 'version', 'reemplaza_id', 'confidencial', 'usuario_id', 'es_responsable', 'es_atipico', 'contrato_anterior_id', 'entregable_servicio_id', 'plazo_subsanacion_dias', 'monto', 'porcentaje_pago', 'parte_id', 'rectifica_parte_id', 'item_id', 'subactividad_indice', 'avance_anterior', 'avance_reportado']);
+const NUMERICAS = new Set(['requerimiento_grupo', 'avance_inferido', 'con_profesionales', 'con_adendas', 'con_linea_base', 'con_orden_servicio', 'con_tdr', 'proyecto_id', 'consultor_id', 'contrato_id', 'adenda_id', 'plan_id', 'actividad_id', 'predecesora_id', 'entregable_id', 'control_cambio_id', 'orden', 'dias_plan', 'plazo_dias', 'plazo_solicitado_dias', 'inicio_calculado', 'es_hito', 'es_resumen', 'avance', 'avance_corte', 'desfase_dias', 'activo', 'entidad_id', 'bytes', 'version', 'reemplaza_id', 'confidencial', 'usuario_id', 'es_responsable', 'es_atipico', 'contrato_anterior_id', 'entregable_servicio_id', 'plazo_subsanacion_dias', 'monto', 'porcentaje_pago', 'parte_id', 'rectifica_parte_id', 'item_id', 'subactividad_indice', 'avance_anterior', 'avance_reportado']);
 
 function filtrarColumnas(entidad, cambios) {
   const meta = ENTIDADES[entidad];

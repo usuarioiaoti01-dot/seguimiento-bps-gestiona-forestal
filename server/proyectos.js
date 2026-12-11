@@ -7,8 +7,9 @@
  *   plazo. Con el asistente de IA (sin datos personales: redactarPersonales en el agente) y, si no está disponible o
  *   falla, leyendo el texto directamente (extraerDatosSinIA, función pura). No escribe nada: el usuario revisa.
  * - PROYECTO CONTINUO (`tipo_registro: 'CONTINUO'`, continuidad de uno anterior): los datos y el periodo los registra el
- *   usuario y la OS, el TDR y la modalidad los complementan (los documentos no son obligatorios); exige la línea base
- *   (linea-base.js), que se crea con el proyecto y se asigna a los profesionales cuando se incorporan. El PROYECTO
+ *   usuario y la OS, el TDR y la modalidad los complementan (los documentos no son obligatorios); la línea base
+ *   (linea-base.js) es opcional: si llega, se crea con el proyecto y se asigna a los profesionales cuando se incorporan;
+ *   si no, se carga después desde «Línea base». El PROYECTO
  *   INMEDIATO (el registro de siempre) no cambia.
  * - registrar / actualizar: el periodo se calcula con el inicio y el plazo (fin = inicio + plazo − 1, días
  *   calendario, como los plazos de la OS) y los PDF se guardan en el almacén como documentos del proyecto
@@ -20,8 +21,11 @@ const { normalizarEntregables } = require('./linea-base');
 
 const error = (estado, mensaje, extra = {}) => Object.assign(new Error(mensaje), { estado, ...extra });
 const PLAZO_MAX = 3650;
-const DOCUMENTOS = [['TDR', 'los Términos de Referencia'], ['ORDEN_SERVICIO', 'la Orden de Servicio'], ['ADENDA', 'la adenda']];
-const TEXTO_DE = { TDR: 'tdr', ORDEN_SERVICIO: 'os', ADENDA: 'adenda' };
+// el contrato lo usa el proyecto continuo (sus cuatro documentos complementan lo que registra el usuario)
+const DOCUMENTOS = [['TDR', 'los Términos de Referencia'], ['ORDEN_SERVICIO', 'la Orden de Servicio'], ['CONTRATO', 'el contrato'], ['ADENDA', 'la adenda']];
+const TEXTO_DE = { TDR: 'tdr', ORDEN_SERVICIO: 'os', CONTRATO: 'contrato', ADENDA: 'adenda' };
+// documentos que declaran el monto: confidenciales (solo el Director OTI y el equipo del proyecto)
+const CONFIDENCIALES = ['ORDEN_SERVICIO', 'CONTRATO'];
 
 // ---------------------------------------------------------------- lectura del texto sin IA (pura)
 const limpiar = (s) => String(s || '').replace(/\s+/g, ' ').replace(/^[\s:.\-–—]+/, '').trim();
@@ -95,25 +99,28 @@ function datosAdendaSinIA(texto) {
  * Propuesta de datos del proyecto leyendo el texto de la OS y del TDR, sin IA. Prefiere el TDR para el contenido
  * y la OS para el plazo (es el documento que obliga). Lo que no encuentra queda en null.
  */
-function extraerDatosSinIA({ tdr = '', os = '', adenda = '' } = {}) {
+function extraerDatosSinIA({ tdr = '', os = '', contrato = '', adenda = '' } = {}) {
   const ad = adenda ? datosAdendaSinIA(adenda) : null;
   const ambos = `${tdr}\n${os}`;
   const nombre = seccion(tdr, ['denominaci[oó]n de la contrataci[oó]n', 'denominaci[oó]n del servicio', 'objeto de la contrataci[oó]n', 'objeto del servicio', 'nombre del servicio'])
-    || seccion(os, ['descripci[oó]n del servicio', 'concepto', 'por el servicio de']);
+    || seccion(os, ['descripci[oó]n del servicio', 'concepto', 'por el servicio de'])
+    || seccion(contrato, ['objeto del contrato', 'objeto']);
   const objetivo = seccion(tdr, ['objetivo general', 'objetivo de la contrataci[oó]n', 'objetivos?', 'finalidad p[uú]blica', 'finalidad']);
   const descripcion = seccion(tdr, ['antecedentes', 'justificaci[oó]n', 'alcance del servicio', 'descripci[oó]n del servicio']);
   const unidad = seccion(tdr, ['[aá]rea usuaria', 'unidad usuaria', '[oó]rgano que requiere', 'dependencia que requiere', 'unidad org[aá]nica que requiere'])
     || seccion(os, ['[aá]rea usuaria', 'unidad usuaria', 'dependencia']);
   const financiador = seccion(ambos, ['fuente de financiamiento', 'financiamiento']);
   const numero = (/orden\s+de\s+servicio\s*(?:n[°ºo.]*|nro\.?|n[uú]mero)\s*:?\s*([A-Z0-9][\w./-]{2,40})/i.exec(os) || [])[1] || null;
+  const numeroContrato = contrato ? (((/contrato\s*(?:nro\.?|n[uú]mero|n[°ºo.]*)\s*:?\s*([A-Z0-9][\w./-]{1,40})/i.exec(contrato) || [])[1] || '').replace(/[.,;:/-]+$/, '') || null) : null;
   return {
     nombre: nombre ? recortar(nombre.split(/(?<=\.)\s/)[0], 300) : null,
     objetivo: objetivo ? recortar(objetivo, 1000) : null,
     descripcion: descripcion ? recortar(descripcion, 1000) : null,
     unidad_usuaria: unidad ? recortar(unidad.split(/(?<=\.)\s/)[0], 200) : null,
     financiador: financiador ? recortar(financiador.split(/(?<=\.)\s/)[0], 150) : null,
-    plazo_dias: plazoDe(os) || plazoDe(tdr) || (ad && ad.plazo_dias) || null,
+    plazo_dias: plazoDe(os) || plazoDe(contrato) || plazoDe(tdr) || (ad && ad.plazo_dias) || null,
     numero_os: numero,
+    numero_contrato: numeroContrato,
     adenda: ad,
   };
 }
@@ -209,6 +216,12 @@ function ordenarNombre(nombre) {
   if (acc.length) grupos.push(acc.join(' '));
   return grupos.length < 3 ? v : [...grupos.slice(2), ...grupos.slice(0, 2)].join(' ');
 }
+/** Cada palabra de `a` (3 letras o más, sin tildes) está en `b`: «Jennry Montalban» en «JENNRY YUNIOR MONTALBAN FARROÑAN». */
+function palabrasIncluidas(a, b) {
+  const w = (x) => SIN_TILDES(x).split(/[^A-ZÑ]+/).filter((p) => p.length >= 3);
+  const pa = w(a); const pb = new Set(w(b));
+  return pa.length > 0 && pa.every((p) => pb.has(p));
+}
 /** Mismas palabras en cualquier orden (sin tildes): la IA solo pudo reordenar el nombre de la OS. */
 function mismaPersona(a, b) {
   const w = (x) => SIN_TILDES(x).split(/[^A-ZÑ]+/).filter(Boolean).sort().join(' ');
@@ -261,7 +274,7 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
     const guardados = []; const pendientes = [];
     for (const x of tomados) {
       try {
-        const f = await almacen.guardar({ tipo: x.tipo, entidad: 'proyecto', entidad_id: Number(proyecto_id), proyecto_id: Number(proyecto_id), buffer: x.archivo.buffer, nombre: x.archivo.nombre, confidencial: x.tipo === 'ORDEN_SERVICIO' }, { usuario: ctx.usuario, origen: ctx.origen });
+        const f = await almacen.guardar({ tipo: x.tipo, entidad: 'proyecto', entidad_id: Number(proyecto_id), proyecto_id: Number(proyecto_id), buffer: x.archivo.buffer, nombre: x.archivo.nombre, confidencial: CONFIDENCIALES.includes(x.tipo) }, { usuario: ctx.usuario, origen: ctx.origen });
         contrataciones.liberarTemporal(x.token);
         guardados.push({ documento_id: f.documento_id, tipo: f.tipo, nombre_original: f.nombre_original, version: f.version });
       } catch (e) { pendientes.push(`${x.rotulo[0].toUpperCase()}${x.rotulo.slice(1)}: ${e.message}`); }
@@ -279,8 +292,8 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
   }
 
   /**
-   * Alta del proyecto con su periodo y sus documentos (TDR y OS). Con `tipo_registro: 'CONTINUO'` exige la línea base
-   * (`linea_base: { documento, entregables, fecha_corte }`), que se valida antes de crear nada y se registra con él.
+   * Alta del proyecto con su periodo y sus documentos (TDR y OS). Con `tipo_registro: 'CONTINUO'` admite la línea base
+   * (`linea_base: { documento, entregables, fecha_corte }`, opcional), que se valida antes de crear nada y se registra con él.
    */
   async function registrar(entrada, ctx) {
     const { documentos, tipo_registro: tipo, linea_base: lb, ...resto } = entrada || {};
@@ -289,7 +302,7 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
       resto.modalidad = resto.modalidad || 'ORDEN_SERVICIO';
       if (!['ORDEN_SERVICIO', 'CONTRATO_ADENDAS'].includes(resto.modalidad)) throw error(400, 'Un proyecto continuo se registra con la modalidad Orden de Servicio o Contrato con adendas');
       if (!lineaBase) throw error(503, 'El registro de la línea base no está disponible');
-      if (!lb || !normalizarEntregables(lb.entregables).filas.length) throw error(400, 'Un proyecto continuo exige su línea base: adjunte el documento y revise sus entregables');
+      if (lb && !normalizarEntregables(lb.entregables).filas.length) throw error(400, 'La línea base no tiene entregables con nombre: revise el documento o regístrelo sin línea base');
       resto.es_continuidad = true; // con línea base (en la modalidad Orden de Servicio la fija la continuidad)
     }
     const datos = periodo(resto);
@@ -297,7 +310,7 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
     const p = await servicio.crearEntidad('proyecto', datos, ctx);
     const { guardados, pendientes } = await guardarDocumentos(p.proyecto_id, tomados, ctx);
     let lineaBaseRegistrada = null;
-    if (continuo) {
+    if (continuo && lb) {
       try {
         lineaBaseRegistrada = await lineaBase.registrar(p.proyecto_id, lb, ctx);
         pendientes.push(...lineaBaseRegistrada.pendientes);
@@ -332,7 +345,7 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
     }
     return textos;
   }
-  const juntar = (textos) => [textos.os ? `=== ORDEN DE SERVICIO ===\n${textos.os}` : '', textos.tdr ? `=== TÉRMINOS DE REFERENCIA ===\n${textos.tdr}` : '', textos.adenda ? `=== ADENDA ===\n${textos.adenda}` : ''].filter(Boolean).join('\n\n');
+  const juntar = (textos) => [textos.os ? `=== ORDEN DE SERVICIO ===\n${textos.os}` : '', textos.tdr ? `=== TÉRMINOS DE REFERENCIA ===\n${textos.tdr}` : '', textos.contrato ? `=== CONTRATO ===\n${textos.contrato}` : '', textos.adenda ? `=== ADENDA ===\n${textos.adenda}` : ''].filter(Boolean).join('\n\n');
   const lleno = (v) => v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && !v.length);
 
   /** Lee la OS, el TDR y, si llega, la adenda (PDF temporales) y propone los datos del proyecto; nada se graba. */
@@ -341,7 +354,7 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
     if (!tomados.length) throw error(400, 'Adjunte la Orden de Servicio y los Términos de Referencia (PDF)');
     const advertencias = [];
     const textos = await leerTextos(tomados, advertencias);
-    if (!textos.tdr && !textos.os && !textos.adenda) return { origen: null, advertencias, datos_personales_omitidos: 0 };
+    if (!textos.tdr && !textos.os && !textos.contrato && !textos.adenda) return { origen: null, advertencias, datos_personales_omitidos: 0 };
     const directo = extraerDatosSinIA(textos);
     let propuesta = directo; let origen = 'TEXTO'; let omitidos = 0;
     if (extraerConIA) {
@@ -363,6 +376,76 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
     if (!propuesta.plazo_dias) advertencias.push('No se identificó el plazo de ejecución: indíquelo para calcular el periodo');
     for (const [k, t] of [['nombre', 'el nombre'], ['objetivo', 'el objetivo'], ['descripcion', 'la descripción']]) if (!propuesta[k]) advertencias.push(`No se identificó ${t}: complételo`);
     return { ...propuesta, origen, advertencias, datos_personales_omitidos: omitidos };
+  }
+
+  /** Nombre del contratista en una adenda o un contrato (sin IA): «EL CONTRATISTA / LOCADOR …, identificado…». */
+  const contratistaDe = (texto) => {
+    const t = String(texto || '').replace(/\s+/g, ' ');
+    // la palabra clave sin distinguir mayúsculas; el nombre, con iniciales en mayúscula (palabras con mayúscula inicial)
+    const clave = /(?:contratista|locador(?:a)?|consultor(?:a)?|proveedor(?:a)?)\s*[,:]?\s*(?:(?:el|la)\s+)?(?:señor(?:a)?|sr\.?|sra\.?|don|doña)?\s*/ig;
+    let m;
+    while ((m = clave.exec(t))) {
+      const n = /^([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ]+){1,4})\s*(?:,|identificad|con\s+(?:DNI|RUC|D\.N\.I|dni|ruc))/.exec(t.slice(m.index + m[0].length));
+      if (n) return n[1].trim(); // en la adenda y el contrato el nombre va en orden natural (nombres y apellidos)
+    }
+    return null;
+  };
+
+  /**
+   * «Registrar profesional» en la modalidad contrato con adendas: lee la adenda (o el contrato) del profesional y propone
+   * nombres, clave, perfil, número de contrato, expediente, N.° de adenda, periodo, plazo y suscripción. No escribe nada;
+   * lo que no se lea se completa a mano. Al asistente el texto va sin datos personales ni importes.
+   */
+  async function leerDocumentoProfesional(proyecto_id, token, ctx, opciones = {}) {
+    const d = await servicio.datos(true);
+    const proy = d.proyectos.find((p) => p.proyecto_id === Number(proyecto_id) && p.activo !== 0);
+    if (!proy) throw error(404, 'Proyecto no encontrado');
+    const archivo = contrataciones.tomarTemporal(token, ctx, 'la adenda o el contrato del profesional');
+    if (!leerDocumento) throw error(503, 'La lectura de documentos no está disponible');
+    const advertencias = [];
+    const l = await leerDocumento(archivo.buffer, archivo.nombre).catch(() => null);
+    const texto = (l && l.texto) || '';
+    if (texto.trim().length < 50) return { origen: null, advertencias: ['No se pudo leer texto del documento (¿es un PDF escaneado?): complete los datos a mano'] };
+    const ad = datosAdendaSinIA(texto) || {};
+    const directo = {
+      nombres: contratistaDe(texto), perfil: null,
+      contrato_numero: ad.contrato || ((/contrato\s*(?:nro\.?|n[uú]mero|n[°ºo.]*)\s*:?\s*([A-Z0-9][\w./-]{1,40})/i.exec(texto) || [])[1] || '').replace(/[.,;:/-]+$/, '') || null,
+      expediente: ((/expediente\s*(?:n[°ºo.]*|nro\.?)?\s*:?\s*([A-Z0-9][\w./-]{3,30})/i.exec(texto) || [])[1] || '').replace(/[.,;:/-]+$/, '') || null,
+      adenda_numero: ad.numero ? Number(ad.numero) : null, fecha_inicio: ad.fecha_inicio || null, fecha_fin: ad.fecha_fin || null, plazo_dias: ad.plazo_dias || null, fecha_suscripcion: null,
+    };
+    let propuesta = directo; let origen = 'TEXTO';
+    if (extraerConIA) {
+      try {
+        const r = await extraerConIA({ texto: quitarMontos(texto), usuario: { correo: ctx.usuario } }, 'adenda_profesional');
+        const ia = r.profesional || {};
+        propuesta = Object.fromEntries(Object.keys(directo).map((k) => [k, lleno(ia[k]) ? ia[k] : directo[k]]));
+        origen = 'IA';
+        if (r.truncado) advertencias.push('El documento es extenso: el asistente leyó solo la primera parte');
+      } catch (e) { advertencias.push(`No se pudo usar el asistente de IA (${e.message}): los datos se tomaron del texto del documento`); }
+    }
+    if (propuesta.fecha_inicio && propuesta.plazo_dias && !propuesta.fecha_fin) propuesta.fecha_fin = finPorPlazo(propuesta.fecha_inicio, propuesta.plazo_dias);
+    const igual = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+    // nombre propuesto para el campo «Documento» de la adenda
+    const n2 = (x) => String(x).padStart(2, '0');
+    const documento_ref = propuesta.adenda_numero ? `Adenda N.° ${n2(propuesta.adenda_numero)}${propuesta.contrato_numero ? ` al Contrato N.° ${propuesta.contrato_numero}` : ''}` : null;
+    if (opciones.consultor_id) {
+      // «Registrar adenda» de un profesional ya registrado: se coteja con su contrato, sus adendas y su nombre
+      const c = d.consultores.find((x) => x.consultor_id === Number(opciones.consultor_id) && x.activo !== 0);
+      if (!c || c.proyecto_id !== proy.proyecto_id) throw error(404, 'Profesional no encontrado en el proyecto');
+      const k = d.contratos.find((x) => x.consultor_id === c.consultor_id && x.activo !== 0);
+      if (propuesta.contrato_numero && k && !igual(k.numero, propuesta.contrato_numero)) advertencias.push(`El documento indica el contrato N.° ${propuesta.contrato_numero}, pero el del profesional es el N.° ${k.numero}: revise que sea su adenda`);
+      if (propuesta.nombres && !mismaPersona(propuesta.nombres, c.nombres) && !palabrasIncluidas(propuesta.nombres, c.nombres)) advertencias.push(`El documento parece de otra persona (${propuesta.nombres}): el profesional es ${c.nombres}`);
+      const previa = k && propuesta.adenda_numero && d.adendas.find((a) => a.contrato_id === k.contrato_id && a.activo !== 0 && a.estado !== 'ANULADA' && Number(a.numero) === Number(propuesta.adenda_numero));
+      if (previa) advertencias.push(`La Adenda N.° ${n2(propuesta.adenda_numero)} ya está registrada (${{ EN_TRAMITE: 'en trámite', FIRMADA: 'firmada', ANUNCIADA: 'anunciada', CONCLUIDA: 'concluida' }[previa.estado] || String(previa.estado).toLowerCase()}): si es la misma, actualícela desde la lista en lugar de registrarla otra vez`);
+      if (!propuesta.adenda_numero) advertencias.push('No se identificó el número de adenda: complételo');
+      if (!propuesta.fecha_inicio) advertencias.push('No se identificó el inicio del periodo: complételo');
+      return { origen, documento: archivo.nombre, ...propuesta, documento_ref, advertencias };
+    }
+    const clave = propuesta.nombres ? sugerirClave(propuesta.nombres, d.consultores.map((c) => c.clave)) : null;
+    const repetido = propuesta.contrato_numero && d.contratos.some((k) => igual(k.numero, propuesta.contrato_numero));
+    if (repetido) advertencias.push(`El contrato N.° ${propuesta.contrato_numero} ya está registrado: si es otro profesional, revise el número`);
+    for (const [k, t] of [['nombres', 'los nombres y apellidos'], ['fecha_inicio', 'el inicio del periodo'], ['contrato_numero', 'el número de contrato']]) if (!propuesta[k]) advertencias.push(`No se identificó ${t}: complételo`);
+    return { origen, documento: archivo.nombre, ...propuesta, documento_ref, clave, advertencias };
   }
 
   /**
@@ -415,7 +498,7 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
     return { ...propuesta, repetida: !!repetida, origen, advertencias, datos_personales_omitidos: omitidos };
   }
 
-  return { registrar, actualizar, leerDocumentos, leerOrdenServicio };
+  return { registrar, actualizar, leerDocumentos, leerOrdenServicio, leerDocumentoProfesional };
 }
 
 module.exports = { crearProyectos, extraerDatosSinIA, datosAdendaSinIA, aFechaTexto, extraerOrdenServicioSinIA, proveedorDeOS, ordenarNombre, mismaPersona, sugerirClave, quitarMontos, aMonto, finPorPlazo, plazoDe };

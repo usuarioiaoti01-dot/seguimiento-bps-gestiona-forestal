@@ -344,7 +344,8 @@ function crearServicio(repo) {
       if (m.estado && !ESTADOS_CC.includes(m.estado)) throw error(400, 'Estado de control de cambios no válido');
     },
     proyecto: (f, previa = {}) => {
-      validarFechas(f, ['fecha_inicio', 'fecha_fin', 'fecha_cierre']);
+      validarFechas(f, ['fecha_inicio', 'fecha_fin', 'fecha_cierre', 'fecha_registro']);
+      if (f.fecha_registro && String(f.fecha_registro).slice(0, 10) > hoyLima()) throw error(400, 'La fecha de registro del proyecto no puede ser posterior a hoy');
       const m = { ...previa, ...f };
       delete f.codigo; // el código lo genera el sistema y nadie lo modifica
       // Las características (con_*) y es_atipico se derivan de la modalidad (db/16): no las elige el usuario
@@ -369,7 +370,14 @@ function crearServicio(repo) {
       for (const k of ['financiador', 'jefe_proyecto']) if (f[k] && String(f[k]).length > 300) throw error(400, `El campo ${k} es demasiado largo`);
       if (f.descripcion && String(f.descripcion).length > 1000) throw error(400, 'La descripción supera los 1000 caracteres');
     },
-    linea_base_entregable: (f) => validarFechas(f, ['inicio_lb', 'fin_lb', 'fecha_corte_lb']),
+    linea_base_entregable: (f) => {
+      validarFechas(f, ['inicio_lb', 'fin_lb', 'fecha_corte_lb']);
+      if (f.estado !== undefined && f.estado !== null && !['CONCLUIDO', 'PENDIENTE', 'NO_COMPLETADO'].includes(f.estado)) throw error(400, 'Estado del requerimiento no válido (CONCLUIDO, PENDIENTE o NO_COMPLETADO)');
+      if (f.situacion_lb !== undefined && f.situacion_lb !== null && !['CONCLUIDO', 'POR_CONFORMIDAD', 'OBSERVADO', 'EN_DESARROLLO', 'POR_INICIAR', 'BLOQUEADO', 'TRASLADADO'].includes(f.situacion_lb)) throw error(400, 'Situación de la línea base no válida');
+      if (f.tipo !== undefined && f.tipo !== null && !['ANALISIS', 'DESARROLLO', 'AJUSTE'].includes(f.tipo)) throw error(400, 'Tipo de actividad no válido (ANALISIS, DESARROLLO o AJUSTE)');
+      if (Array.isArray(f.hallazgos)) f.hallazgos = JSON.stringify(f.hallazgos);
+      for (const [k, max] of [['descripcion', 1000], ['realizado', 1000], ['pendiente', 1000], ['responsable', 200]]) if (typeof f[k] === 'string' && f[k].length > max) throw error(400, `El campo ${k} admite hasta ${max} caracteres`);
+    },
     contrato: (f) => {
       // Los datos de la contratación (db/17) solo los escriben contrataciones.js y supervision.js, con sus reglas
       for (const k of COLUMNAS_CONTRATACION) delete f[k];
@@ -379,13 +387,15 @@ function crearServicio(repo) {
   };
 
   /**
-   * Línea base: solo tiene sentido si el proyecto continúa uno anterior (sus entregables son la referencia). En la
-   * modalidad Orden de Servicio se indica con `es_continuidad` (no es columna: fija con_linea_base); el caso atípico
-   * GF2026 siempre la tiene y la gestión interna nunca.
+   * Línea base: solo tiene sentido si el proyecto continúa uno anterior (PROYECTO CONTINUO: sus requerimientos son la
+   * referencia). Se indica con `es_continuidad` (no es columna: fija con_linea_base) en Orden de Servicio y, al registrar,
+   * en contrato con adendas; GF2026 la conserva siempre y la gestión interna nunca la tiene.
    */
   function aplicarContinuidad(f, entrada, previa = {}) {
     if (!entrada || !('es_continuidad' in entrada)) return;
     const modalidad = f.modalidad || modalidadDe(previa.proyecto_id ? previa : null);
+    // un proyecto NUEVO con contrato y adendas solo tiene línea base si es continuo (GF2026 y los ya registrados la conservan)
+    if (modalidad === 'CONTRATO_ADENDAS' && !previa.proyecto_id) { f.con_linea_base = entrada.es_continuidad === true || entrada.es_continuidad === 1 || entrada.es_continuidad === '1' || entrada.es_continuidad === 'true' ? 1 : 0; return; }
     if (modalidad !== 'ORDEN_SERVICIO') return;
     f.con_linea_base = entrada.es_continuidad === true || entrada.es_continuidad === 1 || entrada.es_continuidad === '1' || entrada.es_continuidad === 'true' ? 1 : 0;
   }
@@ -422,8 +432,10 @@ function crearServicio(repo) {
    * La usan registrarProfesional y el registro de una Orden de Servicio (contrataciones.js).
    */
   function validarProfesionalNuevo(d, e, ctx, proy) {
-    const clave = String(e.clave || '').trim().toUpperCase();
-    if (!/^[A-Z]{2,5}$/.test(clave)) throw error(400, 'La clave del profesional lleva de 2 a 5 letras (p. ej. iniciales)');
+    // la clave se genera con los nombres (iniciales que no se repitan en la base) si no se indica
+    let clave = String(e.clave || '').trim().toUpperCase();
+    if (!clave) clave = require('./proyectos').sugerirClave(e.nombres, d.consultores.map((c) => c.clave)) || '';
+    if (!/^[A-Z]{2,5}$/.test(clave)) throw error(400, 'La clave del profesional lleva de 2 a 5 letras: se genera con los nombres y apellidos (complételos) o indíquela');
     if (d.consultores.some((c) => c.clave === clave)) throw error(409, `Ya existe un profesional con la clave ${clave}`);
     const nombres = String(e.nombres || '').trim();
     if (nombres.length < 5 || nombres.length > 150) throw error(400, 'Los nombres y apellidos llevan de 5 a 150 caracteres');
@@ -446,8 +458,10 @@ function crearServicio(repo) {
     if (configDe(proy).inicio === 'NOTIFICACION') throw error(409, 'En la modalidad Orden de Servicio el profesional se registra con su Orden de Servicio, el TDR, el monto y los entregables («Registrar Orden de Servicio»)');
     const porOS = proy.con_orden_servicio === 1;
     const doc = porOS ? 'Orden de Servicio' : 'contrato';
-    const clave = String(e.clave || '').trim().toUpperCase();
-    if (!/^[A-Z]{2,5}$/.test(clave)) throw error(400, 'La clave del profesional lleva de 2 a 5 letras (p. ej. iniciales)');
+    // la clave se genera con los nombres (iniciales que no se repitan en la base) si no se indica
+    let clave = String(e.clave || '').trim().toUpperCase();
+    if (!clave) clave = require('./proyectos').sugerirClave(e.nombres, d.consultores.map((c) => c.clave)) || '';
+    if (!/^[A-Z]{2,5}$/.test(clave)) throw error(400, 'La clave del profesional lleva de 2 a 5 letras: se genera con los nombres y apellidos (complételos) o indíquela');
     if (d.consultores.some((c) => c.clave === clave)) throw error(409, `Ya existe un profesional con la clave ${clave}`);
     const nombres = String(e.nombres || '').trim();
     if (nombres.length < 5 || nombres.length > 150) throw error(400, 'Los nombres y apellidos llevan de 5 a 150 caracteres');
@@ -467,16 +481,84 @@ function crearServicio(repo) {
       if (!ad.fecha_inicio || !ad.fecha_fin) throw error(400, 'La adenda lleva inicio y fin (o inicio y plazo en días)');
       VALIDADORES.adenda(ad);
     }
+    // Línea base (proyecto continuo): si tiene actividades abiertas sin asignar cuyo responsable es este profesional,
+    // el registro no se completa hasta asignárselas (se asignan en la misma transacción del alta)
+    const { lineaBaseDelProfesional } = require('./linea-base');
+    const suyas = proy.con_linea_base === 1 ? lineaBaseDelProfesional(d, proy.proyecto_id, nombres) : [];
+    const pedidas = Array.isArray(e.linea_base) ? e.linea_base : [];
+    if (suyas.length && !pedidas.length) {
+      throw error(409, `La línea base tiene ${suyas.length} actividad(es) de ${nombres}: asígneselas para completar su registro`, {
+        requiereLineaBase: true,
+        actividades: suyas.map((x) => ({ entregable_id: x.entregable_id, revision: x.revision, edt: x.edt, requerimiento_codigo: x.requerimiento_codigo, nombre: x.nombre, requerimiento_nombre: x.requerimiento_nombre, situacion_lb: x.situacion_lb, responsable: x.responsable })),
+      });
+    }
+    const asignar = pedidas.map((p) => {
+      const id = Number(p && (p.entregable_id ?? p));
+      const lb = (d.linea_base || []).find((x) => x.entregable_id === id && x.activo !== 0);
+      if (!lb || Number(lb.proyecto_id) !== proy.proyecto_id) throw error(400, `La actividad ${id} no es de la línea base de este proyecto`);
+      if (lb.consultor_id !== null && lb.consultor_id !== undefined) throw error(409, `La actividad ${lb.requerimiento_codigo || lb.edt} ya está asignada a otro profesional. Recargue y vuelva a intentar.`);
+      if ((lb.situacion_lb || lb.estado) === 'CONCLUIDO') throw error(400, `La actividad ${lb.requerimiento_codigo || lb.edt} está concluida: queda como referencia y no se asigna`);
+      if (p && p.revision !== undefined && p.revision !== null && Number(p.revision) !== Number(lb.revision)) throw error(409, `Otro usuario modificó la actividad ${lb.requerimiento_codigo || lb.edt}. Recargue y vuelva a intentar.`);
+      return lb;
+    });
     const base = { usuario: ctx.usuario, motivo: ctx.motivo || `Alta del profesional ${clave} en el proyecto ${proy.codigo}`, origen: ctx.origen };
-    // consultor + contrato + primera adenda en UNA transacción: si algo falla, no queda un profesional a medias (C4)
+    // consultor + contrato + primera adenda (+ su línea base) en UNA transacción: si algo falla, no queda un profesional a medias (C4)
     const { c, contrato, adenda } = await repo.transaccion(async (t) => {
       const nuevo = await t.crear('consultor', cons, { ...base, consultor_id: null });
       const kk = await t.crear('contrato', { ...k, consultor_id: nuevo.consultor_id }, { ...base, consultor_id: nuevo.consultor_id });
       const aa = ad ? await t.crear('adenda', { ...ad, contrato_id: kk.contrato_id }, { ...base, consultor_id: nuevo.consultor_id }) : null;
+      for (const lb of asignar) await t.actualizar('linea_base_entregable', lb.entregable_id, { consultor_id: nuevo.consultor_id }, { ...base, motivo: `Línea base asignada a ${clave} al registrarlo`, revision: lb.revision, consultor_id: nuevo.consultor_id });
       return { c: nuevo, contrato: kk, adenda: aa };
     });
     await recalcularYGuardar(ctx.usuario, `Alta del profesional ${clave}`);
-    return { consultor: c, contrato, adenda };
+    return { consultor: c, contrato, adenda, linea_base_asignada: asignar.length };
+  }
+
+  /**
+   * «Eliminar registro» de un profesional cuyo registro no se completó (modalidad con contrato y adendas): baja lógica
+   * del profesional, su contrato, sus adendas y su plan, y libera las actividades de la línea base que tenía. Nada se
+   * borra: la clave y el número de contrato se liberan (se renombran) para poder registrarlo de nuevo, y los valores
+   * originales quedan en la observación, el historial y la bitácora. Solo si aún no tiene actividades ni registros
+   * de avance, entregables ni cuenta de acceso activa.
+   */
+  async function eliminarRegistroProfesional(consultor_id, ctx) {
+    const motivo = String(ctx.motivo || '').trim();
+    if (motivo.length < 5) throw error(400, 'Indique el motivo de la eliminación (mínimo 5 caracteres)', { requiereMotivo: true });
+    const d = await datos(true);
+    const c = d.consultores.find((x) => x.consultor_id === Number(consultor_id) && x.activo !== 0);
+    if (!c) throw error(404, 'Profesional no encontrado');
+    const proy = d.proyectos.find((p) => p.proyecto_id === c.proyecto_id);
+    if (proy && configDe(proy).inicio === 'NOTIFICACION') throw error(409, 'En la modalidad Orden de Servicio se anula la Orden de Servicio sin notificar («Anular»), no el registro del profesional');
+    const planes = d.planes.filter((p) => p.consultor_id === c.consultor_id && p.activo !== 0);
+    const idsPlan = new Set(planes.map((p) => p.plan_id));
+    const actividades = d.actividades.filter((a) => idsPlan.has(a.plan_id) && a.activo !== 0 && a.estado !== 'ANULADA');
+    if (actividades.length) throw error(409, `${c.nombres} ya tiene ${actividades.length} actividad(es) en su plan: su registro está en uso. Anule las actividades o cambie su estado a CULMINADO o NO_RENOVADO`);
+    if ((d.ultimos_partes || []).some((p) => p.consultor_id === c.consultor_id)) throw error(409, `${c.nombres} ya tiene registros de avance (partes o acciones): no se puede eliminar su registro`);
+    const contratos = d.contratos.filter((k) => k.consultor_id === c.consultor_id && k.activo !== 0);
+    const idsK = new Set(contratos.map((k) => k.contrato_id));
+    if ((d.entregables_servicio || []).some((x) => idsK.has(x.contrato_id) && x.activo !== 0 && x.fecha_presentacion)) throw error(409, `${c.nombres} ya presentó entregables: no se puede eliminar su registro`);
+    // su cuenta de acceso (perfil PROFESIONAL): la desactiva el Director OTI o el Administrador con la misma baja;
+    // un Jefe de Proyecto no administra cuentas, así que se le pide hacerlo antes
+    const cuentas = (await repo.listarUsuarios()).filter((u) => u.consultor_id === c.consultor_id && u.activo !== 0 && u.activo !== false);
+    if (cuentas.length && ctx.rol !== 'ADMIN') throw error(409, `${c.nombres} tiene una cuenta de acceso activa: el Administrador debe desactivarla (Configuración → Usuarios) antes de eliminar su registro`);
+    const adendas = d.adendas.filter((a) => idsK.has(a.contrato_id) && a.activo !== 0);
+    const lb = (d.linea_base || []).filter((x) => x.consultor_id === c.consultor_id && x.activo !== 0);
+    const marca = `[ELIMINADO ${c.consultor_id}]`;
+    const base = { usuario: ctx.usuario, motivo: `Eliminación del registro de ${c.clave}: ${motivo}`, origen: ctx.origen || 'UI', consultor_id: c.consultor_id };
+    await repo.transaccion(async (t) => {
+      for (const x of lb) await t.actualizar('linea_base_entregable', x.entregable_id, { consultor_id: null }, { ...base, revision: x.revision });
+      for (const a of adendas) await t.actualizar('adenda', a.adenda_id, { estado: 'ANULADA', activo: 0 }, { ...base, revision: a.revision, accion: 'ANULAR' });
+      for (const p of planes) await t.actualizar('plan_trabajo', p.plan_id, { activo: 0 }, { ...base, revision: p.revision, accion: 'ANULAR' });
+      for (const k of contratos) await t.actualizar('contrato', k.contrato_id, { numero: `${String(k.numero).slice(0, 60 - marca.length - 1)} ${marca}`, activo: 0 }, { ...base, revision: k.revision, accion: 'ANULAR' });
+      const obs = `Registro eliminado el ${hoyLima()} (clave original ${c.clave}): ${motivo}`;
+      await t.actualizar('consultor', c.consultor_id, { clave: `X${c.consultor_id}`.slice(0, 5), activo: 0, observacion: [c.observacion, obs].filter(Boolean).join(' · ').slice(0, 500) }, { ...base, revision: c.revision, accion: 'ANULAR' });
+    });
+    for (const u of cuentas) {
+      await repo.actualizarUsuario(u.usuario_id, { activo: 0, consultor_id: null });
+      await repo.registrarBitacora({ usuario: ctx.usuario, entidad: 'usuario', entidad_id: u.usuario_id, accion: 'MODIFICAR', motivo: `Cuenta desactivada al eliminar el registro de ${c.clave}: ${motivo}`, origen: ctx.origen || 'UI', cambios_json: { correo: u.correo, activo: 0, consultor_id: null } });
+    }
+    await recalcularYGuardar(ctx.usuario, `Eliminación del registro de ${c.clave}`);
+    return { ok: true, clave: c.clave, nombres: c.nombres, adendas: adendas.length, linea_base_liberada: lb.length, cuentas_desactivadas: cuentas.length };
   }
 
   /**
@@ -539,6 +621,7 @@ function crearServicio(repo) {
     if (entidad === 'proyecto') {
       if (!f.nombre) throw error(400, 'El nombre del proyecto es obligatorio');
       f.codigo = codigoProyectoNuevo(d); // lo asigna el sistema: único, correlativo por año y no editable
+      f.fecha_registro = f.fecha_registro || hoyLima(); // db/23: independiente de la fecha de inicio
       f.estado = f.estado || MODALIDADES[f.modalidad].estadoInicial;
     }
     if (entidad === 'plan_trabajo') {
@@ -784,7 +867,8 @@ function crearServicio(repo) {
     const deProyecto = (lb) => !proyecto_id || proyectoDe(lb) === Number(proyecto_id);
     return d.linea_base.filter(deProyecto).map((lb) => {
       const c = lb.consultor_id ? d.consultores.find((x) => x.consultor_id === lb.consultor_id) : null;
-      return { ...lb, proyecto_id: proyectoDe(lb), sin_asignar: !lb.consultor_id, clave: c && c.clave, nombres: c && c.nombres, perfil: c && c.perfil, cobertura: coberturaLineaBase(lb, d), actividades: d.actividades.filter((a) => a.entregable_id === lb.entregable_id && a.estado !== 'ANULADA').map((a) => ({ actividad_id: a.actividad_id, numero: a.numero, clave: c && c.clave })) };
+      let hallazgos = []; try { hallazgos = lb.hallazgos ? JSON.parse(lb.hallazgos) : []; } catch { hallazgos = []; }
+      return { ...lb, hallazgos: Array.isArray(hallazgos) ? hallazgos : [], proyecto_id: proyectoDe(lb), sin_asignar: !lb.consultor_id, clave: c && c.clave, nombres: c && c.nombres, perfil: c && c.perfil, cobertura: coberturaLineaBase(lb, d), actividades: d.actividades.filter((a) => a.entregable_id === lb.entregable_id && a.estado !== 'ANULADA').map((a) => ({ actividad_id: a.actividad_id, numero: a.numero, clave: c && c.clave })) };
     });
   }
 
@@ -818,7 +902,7 @@ function crearServicio(repo) {
 
   return {
     repo, datos, invalidar, estado, corteVigente, recalcularYGuardar, recalculoDiario,
-    AREAS_TECNICAS, JEFES_PROYECTO, validarProfesionalNuevo, registrarProfesional, ampliarOrdenServicio, actualizarActividad, actualizarSubactividad, crearActividad, anularActividad, definirDependencias, simular, adoptarPronostico, revisarPlan,
+    AREAS_TECNICAS, JEFES_PROYECTO, validarProfesionalNuevo, registrarProfesional, eliminarRegistroProfesional, ampliarOrdenServicio, actualizarActividad, actualizarSubactividad, crearActividad, anularActividad, definirDependencias, simular, adoptarPronostico, revisarPlan,
     actualizarEntidad, crearEntidad, detalleConsultor, lineaBase, sanearBitacora,
     equipoDe, agregarMiembro, actualizarMiembro, quitarMiembro,
     consolidarActividad, aDia, subsDe, avanceDeSubs, regularizarPorEntregables, cierresPorPresentacion, cierresPorConformidad, conformidadDeActividad, textoConformidad,

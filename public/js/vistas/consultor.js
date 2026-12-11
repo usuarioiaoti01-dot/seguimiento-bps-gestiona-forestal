@@ -2,6 +2,7 @@ import { api, enviarConMotivo, estado, esc, ff, ffc, fh, pct, titulo, badge, sem
 import { abrirAsistente } from './asistente.js';
 import { soles } from './orden-servicio.js';
 import { abrirAcciones, botonAccionesMini, filaAccionesMini, conectarAccionesMini, pistaAvance } from './acciones.js';
+import { enlazarLecturaDocumento, subirPdfAdenda } from './lectura-documento.js';
 
 const ESTADOS = ['PENDIENTE', 'EN_CURSO', 'CONCLUIDA', 'SUSPENDIDA'];
 const CLASIF = ['ALINEADA', 'REASIGNADA', 'NUEVA', 'TRANSVERSAL'];
@@ -607,9 +608,15 @@ export async function editarAdenda(a, d, editor) {
   const ultima = d.adendas[d.adendas.length - 1];
   a = a || { numero: ultima ? ultima.numero + 1 : 1, estado: 'EN_TRAMITE', fecha_inicio: ultima ? new Date((dia(ultima.fecha_fin) + 1) * 86400000).toISOString().slice(0, 10) : d.corte, fecha_fin: '', expediente: d.contrato && d.contrato.expediente };
   const dis = editor ? '' : 'disabled';
-  const r = await modal({
-    titulo: nueva ? 'Registrar adenda' : `Adenda N.° ${String(a.numero).padStart(2, '0')}`,
+  // una sola acción para registrar la adenda: primero su documento (PDF), que se analiza al adjuntarlo y completa los
+  // campos; lo que no se pudo leer queda resaltado para ingresarlo a mano. El PDF queda guardado con la adenda.
+  const conDoc = nueva && editor;
+  const promesa = modal({
+    titulo: nueva ? 'Registrar adenda' : `Adenda N.° ${String(a.numero).padStart(2, '0')}`, ancho: conDoc ? 760 : undefined,
     contenido: `<div class="form">
+      ${conDoc ? `<div class="campo ancho"><b>1. Documento de la adenda</b> <span class="mut2">(PDF, hasta 15 MB; se analiza al adjuntarlo y completa los campos)</span></div>
+      <div class="campo ancho"><input type="file" name="__doc" accept="application/pdf,.pdf"><div id="ad-lectura" class="mut2" style="margin-top:6px">Lo que no se pueda leer del documento se ingresa a mano. Si aún no tiene el documento (adenda anunciada o en trámite), complete los datos y adjúntelo después.</div></div>
+      <div class="campo ancho"><b>2. Datos de la adenda</b> <span class="mut2">(revise lo leído y complete lo que falte)</span></div>` : ''}
       <div class="campo"><label>N.° de adenda</label><input type="number" name="numero" value="${esc(a.numero)}" ${dis}></div>
       <div class="campo"><label>Estado</label><select name="estado" ${dis}>${opciones([['ANUNCIADA', 'Anunciada (sin documento)'], ['EN_TRAMITE', 'En trámite'], ['FIRMADA', 'Firmada'], ['CONCLUIDA', 'Concluida'], ['ANULADA', 'Anulada']], a.estado)}</select></div>
       <div class="campo"><label>Inicio</label><input type="date" name="fecha_inicio" value="${esc(a.fecha_inicio || '')}" ${dis}></div>
@@ -623,12 +630,30 @@ export async function editarAdenda(a, d, editor) {
       ${editor ? '<div class="campo ancho"><label>Motivo / sustento del registro</label><input name="motivo" placeholder="Ej.: Correo de BPS del 05/11 con la adenda suscrita"></div>' : ''}</div>`,
     botones: editor ? [...(nueva ? [] : [{ texto: 'Historial', valor: 'historial' }]), { texto: 'Cancelar', valor: null }, { texto: 'Guardar', clase: 'prim', valor: 'ok' }] : [{ texto: 'Historial', valor: 'historial' }, { texto: 'Cerrar', valor: null }],
   });
+  let lectura = null;
+  if (conDoc) {
+    const form = [...document.querySelectorAll('.velo form')].pop();
+    lectura = enlazarLecturaDocumento({
+      form, archivo: form.elements.__doc, estado: form.querySelector('#ad-lectura'), rotulo: 'el documento de la adenda',
+      ruta: `/consultores/${d.consultor.consultor_id}/adendas/leer-documento`, excluir: ['motivo', 'plazo_solicitado_dias'],
+      campos: [['adenda_numero', 'numero', 'N.° de adenda'], ['fecha_inicio', 'fecha_inicio', 'Inicio'], ['fecha_fin', 'fecha_fin', 'Fin'], ['fecha_suscripcion', 'fecha_suscripcion', 'Fecha de suscripción'],
+        ['plazo_dias', 'plazo_dias', 'Plazo otorgado'], ['expediente', 'expediente', 'Expediente'], ['documento_ref', 'documento_ref', 'Documento']],
+      // con el documento suscrito, la adenda se propone FIRMADA si el usuario no eligió otro estado
+      alLeer: (r, marcar) => { const est = form.elements.estado; if (r.origen && r.fecha_suscripcion && !est.dataset.tocado) { est.value = 'FIRMADA'; marcar(est); } },
+    });
+  }
+  const r = await promesa;
   if (r.valor === 'historial') return verHistorial('adenda', a.adenda_id, `Historial de la Adenda N.° ${a.numero}`);
   if (r.valor !== 'ok') return;
   try {
-    const datos = { ...r.datos, numero: Number(r.datos.numero) };
-    if (nueva) await api('POST', '/adendas', { ...datos, contrato_id: d.contrato.contrato_id });
-    else await api('PATCH', `/adendas/${a.adenda_id}`, { ...datos, revision: a.revision });
+    const datos = { ...r.datos, numero: Number(r.datos.numero) }; delete datos.__doc;
+    const archivo = lectura ? lectura.archivo() : null;
+    if (nueva) {
+      const n = await api('POST', '/adendas', { ...datos, contrato_id: d.contrato.contrato_id });
+      if (archivo && n && n.adenda_id) {
+        try { await subirPdfAdenda(n.adenda_id, archivo, datos.motivo || `Documento de la Adenda N.° ${String(datos.numero).padStart(2, '0')} adjuntado al registrarla`); } catch (e) { aviso(`La adenda se registró, pero no se pudo guardar su PDF (${e.message}): cárguelo desde Contratos y adendas`, 'error'); }
+      }
+    } else await api('PATCH', `/adendas/${a.adenda_id}`, { ...datos, revision: a.revision });
     aviso('Adenda guardada · vigencia recalculada', 'exito'); window.sgfRefrescar();
   } catch (err) { fallo(err); }
 }

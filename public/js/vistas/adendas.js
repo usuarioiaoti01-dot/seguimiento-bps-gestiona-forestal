@@ -8,18 +8,16 @@ export async function vistaAdendas(el) {
   titulo('CONTRATOS Y ADENDAS', 'Vigencia por profesional · la vigencia solo se amplía con adendas FIRMADAS');
   el.innerHTML = `
   <div class="tarjeta"><div class="cab"><h2>Adendas registradas</h2>
-    ${puedeProyecto() ? '<div class="acciones"><button class="btn peq" id="b-agregar">Agregar adenda</button><button class="btn peq prim" id="b-doc-adenda">Subir documento de adenda</button></div>' : ''}
+    ${puedeProyecto() ? '<div class="acciones"><button class="btn peq prim" id="b-agregar">Registrar adenda</button></div>' : ''}
     <div class="filtros"><select id="f-est"><option value="">Todos los estados</option><option value="FIRMADA">Firmada</option><option value="EN_TRAMITE">En trámite</option><option value="ANUNCIADA">Anunciada</option><option value="ANULADA">Anulada</option></select></div></div>
     <div class="cuerpo sin tabla-env"><table class="tabla-adendas"><tbody id="cuerpo"></tbody></table></div></div>
-  <p class="mut2">Pulse un profesional para desplegar sus adendas; «Ver ficha» abre su ficha completa. «Subir documento de adenda» lee el documento y propone los datos antes de guardar; «Agregar adenda» las registra a mano. Todos los cambios quedan en el historial y la bitácora.</p>`;
-  const bd = el.querySelector('#b-doc-adenda');
-  if (bd) bd.onclick = () => abrirCargaDocumento(e.consultores, { tipo: 'adenda' });
+  <p class="mut2">Pulse un profesional para desplegar sus adendas; «Ver ficha» abre su ficha completa. «Registrar adenda» pide primero el documento (PDF): lo analiza, completa los datos y resalta lo que hay que ingresar a mano. Todos los cambios quedan en el historial y la bitácora.</p>`;
   const ba = el.querySelector('#b-agregar');
   if (ba) {
     ba.onclick = async () => {
       const r = await modal({
-        titulo: 'Agregar adenda', ancho: 520,
-        contenido: `<p class="mut" style="margin:0">Elija al profesional y complete los datos de la adenda en el siguiente paso.</p>
+        titulo: 'Registrar adenda', ancho: 520,
+        contenido: `<p class="mut" style="margin:0">Elija al profesional; en el siguiente paso adjunte el documento de la adenda, que completa sus datos.</p>
           <div class="form"><div class="campo ancho"><label>Profesional</label><select name="consultor_id">${opciones(e.consultores.map((c) => [c.consultor_id, `${c.nombres} (${c.clave})`]))}</select></div></div>`,
         botones: [{ texto: 'Cancelar', valor: null }, { texto: 'Continuar', clase: 'prim', valor: 'ok' }],
       });
@@ -33,6 +31,20 @@ export async function vistaAdendas(el) {
   }
   const abiertos = new Set(); // profesionales desplegados
   const editor = puedeProyecto();
+
+  // «Eliminar registro»: para el profesional cuyo registro no se completó (p. ej., sin asignar su línea base).
+  // Es una baja lógica (nada se borra): el servidor exige que aún no tenga actividades, avances ni entregables.
+  async function eliminarRegistro(consultorId) {
+    const lista = adendas.filter((a) => a.consultor_id === consultorId);
+    const p = lista[0] || {};
+    const motivo = await pedirTexto(`Eliminar el registro de ${p.nombres}`, `Se dará de baja al profesional ${p.clave} con su contrato N.° ${p.contrato || '—'}, sus ${lista.length} adenda(s) y su plan (aún sin actividades); las actividades de la línea base que tenga quedan sin asignar y su cuenta de acceso, si la tiene, se desactiva. No se borra nada: queda en el historial y la bitácora, y la clave y el número de contrato quedan libres para registrarlo de nuevo. Solo procede si aún no tiene actividades, avances ni entregables.`, 'Ej.: Registro incompleto: no se asignaron sus actividades de la línea base');
+    if (!motivo) return;
+    try {
+      const r = await api('POST', `/consultores/${consultorId}/eliminar-registro`, { motivo });
+      aviso(`Registro de ${r.nombres} eliminado${r.linea_base_liberada ? ` · ${r.linea_base_liberada} actividad(es) de la línea base quedaron sin asignar` : ''}`, 'exito');
+      window.sgfRefrescar();
+    } catch (err) { fallo(err); }
+  }
 
   // Visor del PDF de la adenda; si el sistema no lo tiene, avisa y permite cargarlo.
   function verAdendaPdf(a) {
@@ -100,7 +112,7 @@ export async function vistaAdendas(el) {
     el.querySelector('#cuerpo').innerHTML = [...grupos.values()].map((lista) => {
       const p = lista[0];
       const abierto = abiertos.has(p.consultor_id);
-      const cab = `<tr class="grupo clic" data-id="${p.consultor_id}" aria-expanded="${abierto}"><td colspan="8"><span class="flecha">${abierto ? '▾' : '▸'}</span> <b>${esc(p.nombres.toUpperCase())}</b> <a href="#/contrato/${p.consultor_id}" class="ver-ficha">Ver ficha</a></td></tr>`;
+      const cab = `<tr class="grupo clic" data-id="${p.consultor_id}" aria-expanded="${abierto}"><td colspan="8"><span class="flecha">${abierto ? '▾' : '▸'}</span> <b>${esc(p.nombres.toUpperCase())}</b> <a href="#/contrato/${p.consultor_id}" class="ver-ficha">Ver ficha</a>${editor ? `<button type="button" class="btn peq b-peligro eliminar-reg" data-id="${p.consultor_id}" title="Para un registro que no se completó: lo da de baja (no se borra) y libera su clave y su número de contrato" style="margin-left:10px">Eliminar registro</button>` : ''}</td></tr>`;
       if (!abierto) return cab;
       const enc = '<tr class="enc"><th>Contrato</th><th class="c">Adenda</th><th>Estado</th><th>Inicio</th><th>Fin</th><th>Documento</th><th>Expediente</th><th>Observación</th></tr>';
       return cab + enc + lista.map((a) => `<tr class="hija clic" data-adenda="${a.adenda_id}" title="Clic para ver el PDF de la adenda"><td class="num mut2">${esc(a.contrato)}</td><td class="c num">${String(a.numero).padStart(2, '0')}</td><td>${badge(a.estado)}</td><td class="num">${ff(a.fecha_inicio)}</td><td class="num">${ff(a.fecha_fin)}</td><td class="mut2">${largo(a.documento_ref, `Documento · ${p.nombres} · Adenda ${String(a.numero).padStart(2, '0')}`)}${a.plan_aprobado ? `<div><a href="#" class="ver-plan" data-plan="${a.plan_aprobado.plan_id}" data-nombre="${esc(p.nombres)}" title="Ver el plan de trabajo aprobado">Plan Aprobado</a></div>` : ''}</td><td class="num mut2">${esc(a.expediente || '')}</td><td class="mut2 desc">${largo(a.observacion, `Observación · ${p.nombres} · Adenda ${String(a.numero).padStart(2, '0')}`)}</td></tr>`).join('');
@@ -108,6 +120,8 @@ export async function vistaAdendas(el) {
   };
   el.querySelector('#cuerpo').onclick = async (ev) => {
     if (ev.target.closest('.ver-ficha')) return; // el enlace navega solo
+    const elim = ev.target.closest('.eliminar-reg');
+    if (elim) { ev.stopPropagation(); await eliminarRegistro(Number(elim.dataset.id)); return; }
     const vp = ev.target.closest('.ver-plan');
     if (vp) { ev.preventDefault(); verPlanPdf({ plan_id: Number(vp.dataset.plan), titulo: `Plan de trabajo · ${vp.dataset.nombre.toUpperCase()}`, aprobado: true }); return; }
     const v = ev.target.closest('.ver-todo');

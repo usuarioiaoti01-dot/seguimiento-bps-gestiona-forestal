@@ -10,8 +10,17 @@
    sgf.linea_base_entregable.proyecto_id   proyecto dueño (los existentes heredan el de su profesional)
    sgf.linea_base_entregable.consultor_id  ahora admite NULL: entregable aún sin profesional asignado
    sgf.linea_base_entregable.responsable   responsable o rol que indica el documento (guía para asignarlo)
+   sgf.linea_base_entregable.descripcion   alcance del requerimiento
+   sgf.linea_base_entregable.estado        CONCLUIDO (trabajado a la fecha), PENDIENTE (pendiente por completar) o
+                                           NO_COMPLETADO (no se llegó a completar)
+   sgf.linea_base_entregable.realizado     lo trabajado a la fecha
+   sgf.linea_base_entregable.pendiente     lo que falta por completar
+   Cada entregable de la línea base es un REQUERIMIENTO; las actividades del plan de cada profesional se vinculan a él
+   (actividad.entregable_id) y sus subactividades y acciones cuelgan de esas actividades.
    UQ_lb_edt (EDT único en toda la base) → UX_lb_proyecto_edt (EDT único dentro de cada proyecto)
    sgf.documento: nuevo tipo LINEA_BASE (el documento de línea base del proyecto, en el almacén)
+   sgf.proyecto.fecha_registro             fecha en que se registró el proyecto, independiente de su fecha de inicio
+                                           (el inicio puede registrarse después); los existentes toman la de su alta
 
    Instalación: después de 22 y antes de 05_verificacion.sql.
    ===================================================================== */
@@ -25,6 +34,23 @@ IF COL_LENGTH('sgf.linea_base_entregable', 'proyecto_id') IS NULL
 GO
 IF COL_LENGTH('sgf.linea_base_entregable', 'responsable') IS NULL
     ALTER TABLE sgf.linea_base_entregable ADD responsable NVARCHAR(200) NULL;
+GO
+
+-- Requerimiento: alcance, estado, lo realizado y lo pendiente (los lee el asistente del documento de línea base)
+IF COL_LENGTH('sgf.linea_base_entregable', 'descripcion') IS NULL
+    ALTER TABLE sgf.linea_base_entregable ADD descripcion NVARCHAR(1000) NULL;
+GO
+IF COL_LENGTH('sgf.linea_base_entregable', 'estado') IS NULL
+    ALTER TABLE sgf.linea_base_entregable ADD estado VARCHAR(15) NULL;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = 'CK_lb_estado' AND parent_object_id = OBJECT_ID('sgf.linea_base_entregable'))
+    ALTER TABLE sgf.linea_base_entregable ADD CONSTRAINT CK_lb_estado CHECK (estado IS NULL OR estado IN ('CONCLUIDO', 'PENDIENTE', 'NO_COMPLETADO'));
+GO
+IF COL_LENGTH('sgf.linea_base_entregable', 'realizado') IS NULL
+    ALTER TABLE sgf.linea_base_entregable ADD realizado NVARCHAR(1000) NULL;
+GO
+IF COL_LENGTH('sgf.linea_base_entregable', 'pendiente') IS NULL
+    ALTER TABLE sgf.linea_base_entregable ADD pendiente NVARCHAR(1000) NULL;
 GO
 
 -- El entregable puede existir sin profesional (se asigna cuando el profesional se incorpora al proyecto)
@@ -53,6 +79,26 @@ IF EXISTS (SELECT 1 FROM sys.key_constraints WHERE name = 'UQ_lb_edt' AND parent
 GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_lb_proyecto_edt' AND object_id = OBJECT_ID('sgf.linea_base_entregable'))
     CREATE UNIQUE INDEX UX_lb_proyecto_edt ON sgf.linea_base_entregable (proyecto_id, edt);
+GO
+
+-- Fecha de registro del proyecto (independiente del inicio, que puede quedar para después)
+IF COL_LENGTH('sgf.proyecto', 'fecha_registro') IS NULL
+    ALTER TABLE sgf.proyecto ADD fecha_registro DATE NULL;
+GO
+DECLARE @r INT;
+BEGIN TRANSACTION;
+    -- los proyectos existentes: la fecha de su alta según el historial temporal (o la de inicio, o hoy)
+    UPDATE p SET p.fecha_registro = COALESCE(
+            (SELECT CAST(MIN(h.valido_desde) AS DATE) FROM sgf.proyecto_historial h WHERE h.proyecto_id = p.proyecto_id),
+            CAST(p.valido_desde AS DATE), p.fecha_inicio, CAST(SYSDATETIME() AS DATE)),
+        p.modificado_por = N'db/23'
+    FROM sgf.proyecto p WHERE p.fecha_registro IS NULL;
+    SET @r = @@ROWCOUNT;
+    IF @r > 0
+        INSERT INTO sgf.bitacora (usuario, entidad, accion, cambios_json, motivo, origen)
+        VALUES (N'db/23', 'proyecto', 'MODIFICAR', CONCAT('{"proyectos_con_fecha_registro":', @r, '}'),
+                N'Fecha de registro del proyecto: los existentes toman la fecha de su alta', 'SCRIPT');
+COMMIT;
 GO
 
 -- Nuevo tipo de documento: LINEA_BASE

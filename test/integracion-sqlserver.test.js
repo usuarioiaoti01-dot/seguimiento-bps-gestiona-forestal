@@ -349,6 +349,8 @@ test('proyecto continuo (db/23) contra SQL Server: la línea base queda en el pr
   const otro = await admin('POST', '/api/proyectos', { tipo_registro: 'CONTINUO', nombre: `Otro continuo ${SUFIJO}`, modalidad: 'ORDEN_SERVICIO', linea_base: { entregables: [{ edt: '1.1', nombre: 'Mismo EDT, otro proyecto' }] } });
   assert.equal(otro.estado, 200, JSON.stringify(otro.cuerpo));
   assert.equal(otro.cuerpo.con_linea_base, 1, 'en Orden de Servicio, el continuo queda con línea base');
+  assert.match(String(otro.cuerpo.fecha_registro), /^\d{4}-\d{2}-\d{2}$/, 'fecha de registro del proyecto (db/23)');
+  assert.equal(otro.cuerpo.fecha_inicio ?? null, null, 'el inicio queda para después');
   const prof = await admin('POST', `/api/proyectos/${pid}/profesionales`, { clave: letras(), nombres: 'Profesional Continuo', perfil: 'Analista', contrato_numero: `LB-${SUFIJO}`, adenda_inicio: '2027-01-01', adenda_plazo_dias: 60 });
   assert.equal(prof.estado, 200, JSON.stringify(prof.cuerpo));
   const cid = prof.cuerpo.consultor.consultor_id;
@@ -363,4 +365,34 @@ test('proyecto continuo (db/23) contra SQL Server: la línea base queda en el pr
     const bit = await repo.listarBitacora({ entidad: 'linea_base_entregable', entidad_id: uno.entregable_id, limite: 10 });
     assert.ok(bit.length >= 2, 'creación y asignación con su bitácora');
   } finally { await repo.cerrar(); }
+  // db/24: detalle del consolidado (situación, tipo, hallazgos en JSON) y exclusión justificada en el control de cambios
+  const det = await admin('POST', `/api/proyectos/${pid}/linea-base`, { entregables: [{ edt: 'R09.1', requerimiento_grupo: 9, requerimiento_codigo: '30A', requerimiento_nombre: 'Emisión de GTF', nombre: 'Emisión de TH', situacion_lb: 'POR_CONFORMIDAD', tipo: 'DESARROLLO', estado_desarrollo: 'Terminado', estado_revision: 'Pendiente de revisión', avance: 100, avance_inferido: 1, hallazgos: ['Sin porcentaje: se asume 100 % por estar «Terminado»'] }] });
+  assert.equal(det.estado, 200, JSON.stringify(det.cuerpo));
+  const fila = (await admin('GET', `/api/linea-base?proyecto_id=${pid}`)).cuerpo.find((e) => e.edt === 'R09.1');
+  assert.deepEqual([fila.situacion_lb, fila.tipo, fila.avance_inferido, fila.hallazgos.length, fila.requerimiento_grupo], ['POR_CONFORMIDAD', 'DESARROLLO', 1, 1, 9]);
+  assert.equal((await admin('POST', `/api/proyectos/${pid}/linea-base/asignar`, { consultor_id: cid, entregables: [{ entregable_id: fila.entregable_id, revision: fila.revision }] })).estado, 200);
+  const exc = await admin('POST', `/api/proyectos/${pid}/cotejo/${cid}/exclusion`, { entregable_id: fila.entregable_id, motivo: 'La conformidad la tramita el área usuaria' });
+  assert.equal(exc.estado, 200, JSON.stringify(exc.cuerpo));
+  const cot = (await admin('GET', `/api/proyectos/${pid}/cotejo/${cid}`)).cuerpo;
+  assert.equal(cot.filas.find((x) => x.entregable && x.entregable.edt === 'R09.1').tipo, 'EXCLUIDA');
+});
+
+test('«Eliminar registro» contra SQL Server: baja lógica que libera la clave y el número de contrato (UQ) y la línea base asignada al registrar', opciones, async () => {
+  const admin = cliente();
+  assert.equal((await admin.entrar(ADMIN.correo, ADMIN.clave)).estado, 200);
+  const p = await admin('POST', '/api/proyectos', { tipo_registro: 'CONTINUO', nombre: `Continuo con baja ${SUFIJO}`, modalidad: 'CONTRATO_ADENDAS', motivo_atipico: 'Continúa un contrato con adendas anterior', linea_base: { entregables: [{ requerimiento_grupo: 1, requerimiento_codigo: '9A', nombre: 'Actividad abierta', responsable: 'Yunior Montalván', situacion_lb: 'EN_DESARROLLO', avance: 30 }] } });
+  assert.equal(p.estado, 200, JSON.stringify(p.cuerpo));
+  const pid = p.cuerpo.proyecto_id;
+  const clave = letras();
+  const alta = { clave, nombres: 'Jennry Yunior Montalbán Farroñan', contrato_numero: `BAJA-${SUFIJO}`, adenda_inicio: '2027-01-01', adenda_plazo_dias: 30 };
+  const sin = await admin('POST', `/api/proyectos/${pid}/profesionales`, alta);
+  assert.equal(sin.estado, 409, JSON.stringify(sin.cuerpo));
+  const lbAlta = sin.cuerpo.actividades.map((a) => ({ entregable_id: a.entregable_id, revision: a.revision }));
+  const uno = await admin('POST', `/api/proyectos/${pid}/profesionales`, { ...alta, linea_base: lbAlta });
+  assert.equal(uno.estado, 200, JSON.stringify(uno.cuerpo));
+  const elim = await admin('POST', `/api/consultores/${uno.cuerpo.consultor.consultor_id}/eliminar-registro`, { motivo: 'Registro incompleto (integración)' });
+  assert.equal(elim.estado, 200, JSON.stringify(elim.cuerpo));
+  const dos = await admin('POST', `/api/proyectos/${pid}/profesionales`, { ...alta, linea_base: lbAlta.map((x) => ({ entregable_id: x.entregable_id })) });
+  assert.equal(dos.estado, 200, JSON.stringify(dos.cuerpo));
+  assert.equal(dos.cuerpo.consultor.clave, clave, 'la misma clave, libre tras la baja');
 });

@@ -23,7 +23,7 @@ const { crearAlmacen } = require('./documentos/almacen');
 const permisos = require('./permisos');
 const modalidades = require('./modalidades');
 const { crearContrataciones } = require('./contrataciones');
-const { crearProyectos, quitarMontos } = require('./proyectos');
+const { crearProyectos, quitarMontos, sugerirClave } = require('./proyectos');
 const { crearLineaBase } = require('./linea-base');
 const { crearLectorEntregables } = require('./documentos/entregable');
 const { crearSupervision } = require('./supervision');
@@ -494,7 +494,9 @@ async function crearApp() {
     const d = await servicio.datos();
     const pid = req.query.proyecto_id ? Number(req.query.proyecto_id) : null;
     const enProyecto = (a) => { if (!pid) return true; const k = d.contratos.find((x) => x.contrato_id === a.contrato_id); const c = k && d.consultores.find((x) => x.consultor_id === k.consultor_id); return !!c && c.proyecto_id === pid; };
-    return d.adendas.filter(enProyecto).map((a) => {
+    // solo adendas vigentes de profesionales y contratos activos (los dados de baja no se listan)
+    const vigente = (a) => { const k = d.contratos.find((x) => x.contrato_id === a.contrato_id && x.activo !== 0 && x.activo !== false); return !!k && d.consultores.some((x) => x.consultor_id === k.consultor_id && x.activo !== 0 && x.activo !== false); };
+    return d.adendas.filter((a) => a.activo !== 0 && a.activo !== false && vigente(a) && enProyecto(a)).map((a) => {
       const k = d.contratos.find((x) => x.contrato_id === a.contrato_id) || {};
       const c = d.consultores.find((x) => x.consultor_id === k.consultor_id) || {};
       return { ...a, contrato: k.numero, consultor_id: c.consultor_id, clave: c.clave, nombres: c.nombres, tiene_pdf: adendasPdf.info(a.adenda_id).existe, ...planAprobadoDe(d, a) };
@@ -552,7 +554,7 @@ async function crearApp() {
       const items = e.consultores.filter((it) => it.consultor.proyecto_id === p.proyecto_id);
       const equipo = equipos[p.proyecto_id].map(({ miembro_id, usuario_id, nombre, es_responsable }) => ({ miembro_id, usuario_id, nombre, es_responsable }));
       // Documentos del proyecto (TDR, Orden de Servicio y, en contrato con adendas, la adenda; la versión vigente); la OS es confidencial (D4)
-      const documentos = ['TDR', 'ORDEN_SERVICIO', 'ADENDA'].map((t) => almacen.vigente(t, 'proyecto', p.proyecto_id)).filter(Boolean)
+      const documentos = ['TDR', 'ORDEN_SERVICIO', 'CONTRATO', 'ADENDA'].map((t) => almacen.vigente(t, 'proyecto', p.proyecto_id)).filter(Boolean)
         .map((f) => (f.confidencial && !permisos.puedeVerConfidencial(req.usuario, p.proyecto_id) ? { tipo: f.tipo, oculto: true } : { documento_id: f.documento_id, tipo: f.tipo, nombre_original: f.nombre_original, version: f.version, subido_en: f.subido_en }));
       return {
         ...p, documentos, profesionales: items.length, activos: items.filter((it) => it.consultor.estado === 'ACTIVO').length, planes_aprobados: items.filter((it) => it.plan && it.plan.estado === 'APROBADO').length,
@@ -769,6 +771,21 @@ async function crearApp() {
     });
   }
   app.post('/api/proyectos/:id/profesionales/:cid/renovar', seg.requiere('EDITOR'), h((req) => servicio.ampliarOrdenServicio(req.params.cid, req.body, ctx(req))));
+  // «Registrar profesional» (contrato con adendas): lee la adenda o el contrato y propone los datos (no escribe)
+  app.post('/api/proyectos/:id/profesionales/leer-documento', seg.requiere('EDITOR'), h((req) => proyectos.leerDocumentoProfesional(req.params.id, (req.body || {}).documento, ctx(req))));
+  // «Registrar adenda» de un profesional ya registrado: lee el PDF de la adenda y propone sus datos (no escribe)
+  app.post('/api/consultores/:id/adendas/leer-documento', seg.requiere('EDITOR'), h(async (req) => {
+    const c = (await servicio.datos()).consultores.find((x) => x.consultor_id === Number(req.params.id) && x.activo !== 0);
+    if (!c) throw Object.assign(new Error('Profesional no encontrado'), { estado: 404 });
+    return proyectos.leerDocumentoProfesional(c.proyecto_id, (req.body || {}).documento, ctx(req), { consultor_id: c.consultor_id });
+  }));
+  // «Eliminar registro» de un profesional cuyo registro no se completó (baja lógica; exige motivo)
+  app.post('/api/consultores/:id/eliminar-registro', seg.requiere('EDITOR'), h((req) => servicio.eliminarRegistroProfesional(req.params.id, ctx(req))));
+  // clave propuesta con los nombres (iniciales que no se repitan en la base); la confirma el registro
+  app.post('/api/profesionales/sugerir-clave', seg.requiere('EDITOR'), h(async (req) => {
+    const d = await servicio.datos();
+    return { clave: sugerirClave(String((req.body || {}).nombres || '').slice(0, 150), d.consultores.map((c) => c.clave)) };
+  }));
   app.post('/api/proyectos/:id/profesionales', seg.requiere('EDITOR'), h((req) => servicio.registrarProfesional({ ...(req.body || {}), proyecto_id: req.params.id }, ctx(req))));
   // Proyectos (solo la Dirección OTI): el periodo se calcula con inicio y plazo; la OS y el TDR quedan como documentos del proyecto
   app.post('/api/proyectos/leer-documentos', seg.requiere('ADMIN'), h((req) => proyectos.leerDocumentos((req.body || {}).documentos, ctx(req))));
@@ -778,6 +795,9 @@ async function crearApp() {
   app.post('/api/proyectos/leer-linea-base', seg.requiere('EDITOR'), h((req) => lineaBase.leer((req.body || {}).documento, ctx(req))));
   app.post('/api/proyectos/:id/linea-base', seg.requiere('EDITOR'), h((req) => lineaBase.registrar(req.params.id, req.body || {}, ctx(req))));
   app.post('/api/proyectos/:id/linea-base/asignar', seg.requiere('EDITOR'), h((req) => lineaBase.asignar(req.params.id, req.body || {}, ctx(req))));
+  // Cotejo del plan de un profesional con su línea base (vista «Cotejo») y exclusión justificada de una actividad pendiente
+  app.get('/api/proyectos/:id/cotejo/:consultor', seg.requiere('EDITOR'), h((req) => lineaBase.cotejo(req.params.id, req.params.consultor)));
+  app.post('/api/proyectos/:id/cotejo/:consultor/exclusion', seg.requiere('EDITOR'), h((req) => lineaBase.excluir(req.params.id, req.params.consultor, req.body || {}, ctx(req))));
   app.patch('/api/proyectos/:id', seg.requiere('ADMIN'), h((req) => proyectos.actualizar(req.params.id, req.body, ctx(req))));
   const RUTAS_ENTIDAD = { proyectos: 'proyecto', adendas: 'adenda', contratos: 'contrato', planes: 'plan_trabajo', 'linea-base': 'linea_base_entregable', 'controles-cambio': 'control_cambio', consultores: 'consultor' };
   for (const [ruta, entidad] of Object.entries(RUTAS_ENTIDAD)) {
@@ -894,7 +914,7 @@ async function crearApp() {
   app.use((err, req, res, _next) => {
     const estado = err.estado || (err.status >= 400 && err.status < 500 ? err.status : 0) || (err.codigo === 'CICLO_DEPENDENCIAS' ? 400 : 500);
     if (estado >= 500) console.error('[error]', err);
-    res.status(estado).json({ error: estado >= 500 && config.produccion ? 'Error interno. Revise el registro del servidor.' : err.message, requiereMotivo: err.requiereMotivo, actual: err.actual });
+    res.status(estado).json({ error: estado >= 500 && config.produccion ? 'Error interno. Revise el registro del servidor.' : err.message, requiereMotivo: err.requiereMotivo, actual: err.actual, requiereLineaBase: err.requiereLineaBase, actividades: err.actividades });
   });
 
   return { app, repo, servicio, generarReporteCorreo };

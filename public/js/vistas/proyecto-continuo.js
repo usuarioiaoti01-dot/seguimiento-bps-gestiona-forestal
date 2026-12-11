@@ -4,15 +4,19 @@
 // tablas y del texto) y propone lo útil; nada se graba hasta confirmar. El proyecto inmediato sigue en proyectos.js.
 import { api, esc, ff, modal, aviso, fallo, opciones, ICONOS } from '../util.js';
 import { cargarProyectos, pintarSelectorProyecto } from './proyectos.js';
+import { SIT, ORDEN_SIT, GRUPOS_SIT, sitDe, estiloSit, insigniaSit, contarSit, enGrupo, porRequerimiento, responsableEs } from './linea-base-comun.js';
 
 const DIA = 86400000;
 const aDiaN = (s) => Math.floor(Date.parse(`${String(s).slice(0, 10)}T00:00:00Z`) / DIA);
 const deDia = (n) => new Date(n * DIA).toISOString().slice(0, 10);
 const MODALIDADES_CONTINUO = ['ORDEN_SERVICIO', 'CONTRATO_ADENDAS'];
-const DOCS = [['ORDEN_SERVICIO', 'Orden de Servicio', 'la Orden de Servicio'], ['TDR', 'Términos de Referencia', 'los Términos de Referencia'], ['ADENDA', 'Adenda', 'la adenda']];
-const docsDe = (m) => DOCS.filter(([t]) => t !== 'ADENDA' || m === 'CONTRATO_ADENDAS');
+// el proyecto continuo admite los cuatro documentos, cualquiera sea la modalidad
+const DOCS = [['ORDEN_SERVICIO', 'Orden de Servicio', 'la Orden de Servicio'], ['TDR', 'Términos de Referencia', 'los Términos de Referencia'], ['CONTRATO', 'Contrato', 'el contrato'], ['ADENDA', 'Adenda', 'la adenda']];
+const docsDe = () => DOCS;
+const DETALLE_DOC = { ORDEN_SERVICIO: 'PDF · confidencial: la ven el Director OTI y el equipo', CONTRATO: 'PDF · confidencial: lo ven el Director OTI y el equipo', TDR: 'PDF, hasta 15 MB', ADENDA: 'PDF, hasta 15 MB' };
 export const FORMATOS_LB = '.xlsx,.csv,.xml,.pdf,.docx';
-const ORIGEN = { IA: 'el asistente de IA', TABLA: 'las columnas del cronograma', TEXTO: 'el texto del documento' };
+const ORIGEN = { IA: 'el asistente de IA', TABLA: 'las columnas del cronograma', TEXTO: 'el texto del documento', CONSOLIDADO: 'las columnas del consolidado del desarrollo' };
+const hoy = () => new Date(Date.now() - 5 * 3600000).toISOString().slice(0, 10); // fecha de Lima (UTC−5)
 
 /** Sube un archivo temporal (1 hora en el servidor). `formato`: null (PDF) o 'linea_base'. */
 export async function subirArchivo(archivo, rotulo, formato = null) {
@@ -22,12 +26,75 @@ export async function subirArchivo(archivo, rotulo, formato = null) {
   return t.token;
 }
 
-/** Tabla de entregables de la línea base leídos del documento, con su casilla «Incluir». */
-export function tablaLineaBase(lista) {
-  if (!lista.length) return '<p class="mut2" style="margin:6px 0 0">Sin entregables leídos.</p>';
-  return `<div class="tabla-env" style="max-height:300px;overflow:auto;margin-top:8px"><table><thead><tr><th><span class="sr">Incluir</span></th><th>EDT</th><th>Entregable</th><th>Inicio</th><th>Fin</th><th>Responsable</th><th class="d">Avance</th></tr></thead>
-    <tbody>${lista.map((e, i) => `<tr><td><input type="checkbox" data-incluir="${i}" ${e.__fuera ? '' : 'checked'} aria-label="Incluir ${esc(e.edt)}"></td><td class="num">${esc(e.edt)}</td><td class="desc">${esc(e.nombre)}</td>
-      <td class="num">${e.inicio_lb ? ff(e.inicio_lb) : '—'}</td><td class="num">${e.fin_lb ? ff(e.fin_lb) : '—'}</td><td>${esc(e.responsable || '—')}</td><td class="d num">${Number(e.avance_corte || 0)} %</td></tr>`).join('')}</tbody></table></div>`;
+// Estado de cada requerimiento de la línea base (lo trabajado, lo pendiente por completar, lo que no se llegó a completar)
+export const ESTADO_LB = { CONCLUIDO: ['Concluido', 'b-verde'], PENDIENTE: ['Pendiente por completar', 'b-ambar'], NO_COMPLETADO: ['No se llegó a completar', 'b-rojo'] };
+export const insigniaEstadoLb = (e) => { const [t, c] = ESTADO_LB[e] || ['Sin estado', 'b-gris']; return `<span class="badge ${c}">${t}</span>`; };
+const corto = (s, n = 90) => { const t = String(s || ''); return t ? `<span title="${esc(t)}">${esc(t.length > n ? `${t.slice(0, n)}…` : t)}</span>` : '<span class="mut2">—</span>'; };
+
+const T11 = 'font-size:11px;line-height:14px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-muted)';
+const tamano = (b) => (!b ? '' : b < 1048576 ? ` · ${Math.max(1, Math.round(b / 1024))} KB` : ` · ${(b / 1048576).toFixed(1).replace('.', ',')} MB`);
+const incluidas = (lista) => lista.filter((e) => !e.__fuera);
+const plural = (n, s, p) => `${n} ${n === 1 ? s : p}`;
+
+/** Resumen por grupo (lo trabajado, pendiente, no completado) con una insignia por situación. */
+function gruposLb(lista) {
+  const inc = incluidas(lista); const c = contarSit(inc);
+  return GRUPOS_SIT.map((g) => `<div style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><b style="font-size:13px">${g.t}</b><span style="font-size:20px;font-weight:700">${enGrupo(inc, g.k).length}</span></div>
+    <div style="display:flex;flex-wrap:wrap;gap:4px">${ORDEN_SIT.filter((k) => SIT[k].g === g.k).map((k) => `<span class="badge" style="${estiloSit(k)}">${c[k]} · ${esc(SIT[k].corto)}</span>`).join('')}</div></div>`).join('');
+}
+
+/**
+ * Vista previa de la línea base leída (diseño «Paso2»): documento, columnas reconocidas, clasificación en 3 grupos con
+ * las 7 situaciones, aviso de hallazgos y lista por requerimiento con «Incluir» en el requerimiento y en la actividad.
+ */
+export function tablaLineaBase(lista, lb = {}) {
+  if (!lista.length) return '<p class="mut2" style="margin:6px 0 0">Sin actividades leídas.</p>';
+  const reqs = porRequerimiento(lista);
+  const conHallazgos = lista.filter((e) => (e.hallazgos || []).length).length;
+  const col = lb.columnas ? lb.columnas.filter((c) => c.reconocida) : null;
+  const archivo = lb.archivo ? `<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:12px 14px;border:1px solid var(--line-strong);border-radius:10px;background:var(--brand-soft)">
+      <span aria-hidden="true" style="color:var(--brand-ink)">${ICONOS.adendas}</span>
+      <div style="flex:1 1 260px;min-width:0"><b style="display:block;font-size:13px;overflow-wrap:anywhere">${esc(lb.archivo.name)}</b><span class="mut2" style="font-size:12px">${tamano(lb.archivo.size).slice(3)}${lb.hoja ? ` · hoja «${esc(lb.hoja)}»` : ''}${lb.fecha_corte ? ` · corte: ${ff(lb.fecha_corte)}` : ''}</span></div>
+      <button type="button" class="btn peq" data-cambiar-lb>Cambiar archivo</button></div>` : '';
+  return `${archivo}
+    ${col ? `<div style="display:flex;flex-direction:column;gap:8px;margin-top:12px"><span style="${T11}">Columnas reconocidas · ${col.length} de ${lb.columnas.length}</span>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:6px">${lb.columnas.map((c) => `<div style="display:flex;gap:8px;align-items:center;padding:6px 10px;border:1px solid var(--line);border-radius:8px;font-size:12px;line-height:16px"><span style="color:${c.reconocida ? 'var(--ok)' : 'var(--risk)'};font-weight:700">${c.reconocida ? '✓' : '✕'}</span><span style="font-weight:600">${esc(c.doc)}</span><span aria-hidden="true" class="mut2">→</span><span style="color:var(--brand-ink)">${esc(c.app)}</span></div>`).join('')}</div></div>` : ''}
+    <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px"><span style="${T11}" id="lb-leido">Así se leyó · ${plural(reqs.length, 'requerimiento', 'requerimientos')}, ${plural(lista.length, 'actividad', 'actividades')}</span>
+      <div id="lb-grupos" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:10px">${gruposLb(lista)}</div></div>
+    ${conHallazgos ? `<div style="display:flex;gap:10px;align-items:flex-start;padding:10px 14px;margin-top:12px;border-radius:8px;background:var(--warn-fill);color:var(--warn-ink);font-size:13px;line-height:18px"><span aria-hidden="true" style="font-weight:700">▲</span><span><b>${plural(conHallazgos, 'fila tiene', 'filas tienen')} datos por aclarar</b> (estado que no coincide con el avance, sin código, varios responsables). Puede registrarlas así y depurarlas después en «Línea base › Revisión de consistencia»; están marcadas con ▲.</span></div>` : ''}
+    <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px"><span style="${T11}">Vista previa por requerimiento</span><span style="font-size:13px;font-weight:600" id="lb-contador"></span></div>
+      <div style="border:1px solid var(--line-strong);border-radius:10px;max-height:460px;overflow:auto"><div style="min-width:720px">
+      ${reqs.map((q, k) => `<div style="display:grid;grid-template-columns:28px 110px minmax(0,1fr) auto;gap:10px;align-items:center;padding:9px 12px;border-top:${k ? '1px solid var(--line)' : '0'};background:var(--surface-sunk)">
+        <input type="checkbox" data-req="${k}" aria-label="Incluir requerimiento ${esc(q.codigos)}"><b style="color:var(--brand-ink)">${esc(q.codigos)}</b><span style="font-weight:600;font-size:13px;line-height:18px">${esc(q.nombre)}</span><span class="mut2" style="font-size:12px">${plural(q.acts.length, 'actividad', 'actividades')}</span></div>
+        ${q.acts.map((e) => { const n = lista.indexOf(e); const s = sitDe(e); const h = (e.hallazgos || []).length; return `<div data-fila-act="${n}" style="display:grid;grid-template-columns:28px minmax(0,1fr) 150px 170px 60px;gap:10px;align-items:center;padding:7px 12px 7px 50px;border-top:1px dashed var(--line);font-size:13px;line-height:18px">
+          <input type="checkbox" data-act="${n}" data-de-req="${k}" ${e.__fuera ? '' : 'checked'} aria-label="Incluir actividad">
+          <span${h ? ` title="${esc(e.hallazgos.join(' · '))}"` : ''}>${h ? '<span style="color:var(--warn-ink);font-weight:700">▲ </span>' : ''}${esc(e.nombre)}</span>
+          <span class="mut2">${esc(e.responsable || '—')}</span><span>${insigniaSit(s, true)}</span>
+          <span style="text-align:right;font-weight:600">${Math.round(Number(e.avance_corte ?? 0))} %${e.avance_inferido ? '*' : ''}</span></div>`; }).join('')}`).join('')}
+      </div></div>
+      <span class="mut2" style="font-size:12px">Lo concluido y validado entra como referencia: muestra lo hecho, pero no se asigna ni se exige en el plan.${lista.some((e) => e.avance_inferido) ? ' * Avance inferido: el documento no trae porcentaje.' : ''}</span>
+    </div>`;
+}
+
+/** Casillas de la vista previa: el requerimiento marca o desmarca todas sus actividades. Actualiza sin repintar. */
+export function enlazarTablaLineaBase(raiz, lista, alCambiar = () => {}) {
+  const reqs = porRequerimiento(lista);
+  const actualizar = () => {
+    reqs.forEach((q, k) => {
+      const c = raiz.querySelector(`[data-req="${k}"]`); if (!c) return;
+      const n = q.acts.filter((e) => !e.__fuera).length;
+      c.checked = n > 0; c.indeterminate = n > 0 && n < q.acts.length;
+    });
+    raiz.querySelectorAll('[data-fila-act]').forEach((fila) => { fila.style.opacity = lista[Number(fila.dataset.filaAct)].__fuera ? '.45' : ''; });
+    const g = raiz.querySelector('#lb-grupos'); if (g) g.innerHTML = gruposLb(lista);
+    const c = raiz.querySelector('#lb-contador'); if (c) c.textContent = `${incluidas(lista).length} de ${lista.length} actividades incluidas`;
+    alCambiar();
+  };
+  raiz.querySelectorAll('[data-act]').forEach((c) => { c.onchange = () => { lista[Number(c.dataset.act)].__fuera = !c.checked; actualizar(); }; });
+  raiz.querySelectorAll('[data-req]').forEach((c) => { c.onchange = () => { reqs[Number(c.dataset.req)].acts.forEach((e) => { e.__fuera = !c.checked; }); raiz.querySelectorAll(`[data-de-req="${c.dataset.req}"]`).forEach((x) => { x.checked = c.checked; }); actualizar(); }; });
+  actualizar();
 }
 
 /** Zona de carga de un documento (clic o arrastrar). */
@@ -37,26 +104,34 @@ const zona = (tipo, nombre, detalle, accept = 'application/pdf,.pdf') => `<label
 
 function formContinuo(areas, mods, v) {
   const mod = mods.find((m) => m.codigo === v.modalidad) || mods[0];
-  return `<div class="reg">
-    <p class="mut" style="margin:0 0 4px"><b>Proyecto continuo:</b> continúa uno anterior. Registre sus datos y su periodo; los documentos los complementan y la <b>línea base</b> guiará la incorporación de los profesionales y sus planes de trabajo.</p>
+  return `<div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start"><div class="reg" style="flex:999 1 560px;min-width:0">
+    <p class="mut" style="margin:0 0 4px"><b>Proyecto continuo:</b> continúa uno anterior. Registre sus datos y su periodo; los documentos los complementan y la <b>línea base</b> (opcional) guiará la incorporación de los profesionales y sus planes de trabajo.</p>
     <section class="reg-paso"><span class="reg-num">1</span><div class="reg-cont"><h3>Datos del proyecto</h3><div class="form">
       <div class="campo ancho"><label for="c-nombre">Nombre del proyecto</label><input id="c-nombre" name="nombre" value="${esc(v.nombre || '')}" maxlength="300" required placeholder="Denominación del proyecto o servicio"></div>
       <div class="campo"><label for="c-unidad">Unidad usuaria (quien requiere)</label><input id="c-unidad" name="unidad_usuaria" value="${esc(v.unidad_usuaria || '')}" maxlength="200"></div>
       <div class="campo"><label for="c-fin">Financiador / cooperante</label><input id="c-fin" name="financiador" value="${esc(v.financiador || '')}" maxlength="150" placeholder="Ej.: Presupuesto OTI, KfW, BID"></div>
       <div class="campo"><label for="c-area">Gestión del proyecto</label><select id="c-area" name="area_tecnica"><option value="">— Seleccione —</option>${opciones(areas.map((x) => [x, x]), v.area_tecnica)}</select></div>
     </div></div></section>
-    <section class="reg-paso"><span class="reg-num">2</span><div class="reg-cont"><h3>Periodo</h3><div class="form form-3">
-      <div class="campo"><label for="c-ini">Inicio</label><input id="c-ini" type="date" name="fecha_inicio" value="${esc(v.fecha_inicio || '')}"></div>
-      <div class="campo"><label for="c-plazo">Plazo (días calendario)</label><input id="c-plazo" type="number" min="1" max="3650" step="1" name="plazo_dias" value="${esc(v.plazo_dias ?? '')}"></div>
-      <div class="campo"><span class="lbl">Fin (calculado)</span><output class="reg-fin" id="c-fin-calc" aria-live="polite">—</output></div>
-    </div><p class="mut2">Fin = inicio + plazo − 1, en días calendario.</p></div></section>
-    <section class="reg-paso"><span class="reg-num">3</span><div class="reg-cont"><h3>Línea base <span class="etq-oblig">· obligatoria</span></h3>
-      <p class="mut2">Documento con los entregables del proyecto anterior (cronograma en Excel, CSV o XML de MS Project, o informe en PDF o Word). El asistente lo lee al subirlo y propone sus entregables: desmarque los que no correspondan. Quedan en el proyecto y se asignan a cada profesional cuando se incorpore.</p>
-      <div class="reg-docs">${zona('LINEA_BASE', 'Documento de línea base', 'Excel, CSV, XML de MS Project, PDF o Word · hasta 15 MB', FORMATOS_LB)}</div>
-      <p class="mut2" id="lb-estado" role="status"></p><div id="lb-tabla"></div><ul class="reg-adv" id="lb-adv" hidden></ul></div></section>
+    <section class="reg-paso"><span class="reg-num">2</span><div class="reg-cont" style="min-width:0"><h3>Línea base <span class="etq-oblig">· opcional</span></h3>
+      <p class="mut2">Documento con lo trabajado en el proyecto anterior (Excel, CSV, XML de MS Project, PDF o Word). Se lee al subirlo; revise lo propuesto y desmarque lo que no corresponda. Si aún no lo tiene, cárguelo después desde «Línea base».</p>
+      <div class="reg-docs" id="lb-zona">${zona('LINEA_BASE', 'Documento de línea base', 'Excel, CSV, XML de MS Project, PDF o Word · hasta 15 MB', FORMATOS_LB)}</div>
+      <p class="mut2" id="lb-estado" role="status"></p><div id="lb-tabla" style="min-width:0"></div><ul class="reg-adv" id="lb-adv" hidden></ul></div></section>
+    <section class="reg-paso"><span class="reg-num">3</span><div class="reg-cont"><h3>Periodo</h3>
+      <p class="mut2">La fecha de registro es la del alta del proyecto en el sistema; la de inicio es cuando empieza el proyecto y puede ser otra o quedar para después.</p>
+      <div class="form form-3">
+        <div class="campo"><label for="c-reg">Fecha de registro</label><input id="c-reg" type="date" name="fecha_registro" value="${esc(v.fecha_registro || hoy())}" max="${hoy()}"></div>
+        <div class="campo" style="grid-column: span 2"><label for="c-igual">¿La fecha de inicio es la misma que la de registro?</label><select id="c-igual" name="__inicio_igual">${opciones([['SI', 'Sí, el proyecto inicia en la fecha de registro'], ['NO', 'No, inicia en otra fecha']], v.__inicio_igual || 'SI')}</select></div>
+      </div>
+      <div class="campo" id="c-cuando-campo" hidden><label for="c-cuando">Fecha de inicio</label><select id="c-cuando" name="__inicio_cuando">${opciones([['AHORA', 'Registrarla ahora'], ['DESPUES', 'Dejarla para registrarla después']], v.__inicio_cuando || 'AHORA')}</select></div>
+      <div class="form form-3" id="c-periodo">
+        <div class="campo"><label for="c-ini">Inicio</label><input id="c-ini" type="date" name="fecha_inicio" value="${esc(v.fecha_inicio || '')}"></div>
+        <div class="campo"><label for="c-plazo">Plazo (días calendario)</label><input id="c-plazo" type="number" min="1" max="3650" step="1" name="plazo_dias" value="${esc(v.plazo_dias ?? '')}"></div>
+        <div class="campo"><span class="lbl">Fin (calculado)</span><output class="reg-fin" id="c-fin-calc" aria-live="polite">—</output></div>
+      </div>
+      <p class="mut2" id="c-periodo-nota">Fin = inicio + plazo − 1, en días calendario.</p></div></section>
     <section class="reg-paso"><span class="reg-num">4</span><div class="reg-cont"><h3>Documentos que complementan <span class="etq-oblig">· opcionales</span></h3>
-      <p class="mut2">Orden de Servicio, Términos de Referencia${mod.codigo === 'CONTRATO_ADENDAS' ? ' y adenda' : ''}. Al subir cada uno, el asistente completa los datos que falten y avisa dónde el documento difiere de lo escrito (lo escrito no se reemplaza).</p>
-      <div class="reg-docs">${DOCS.map(([t, n]) => `<span data-envoltura="${t}" ${t === 'ADENDA' && mod.codigo !== 'CONTRATO_ADENDAS' ? 'hidden' : ''}>${zona(t, n, t === 'ORDEN_SERVICIO' ? 'PDF · confidencial: la ven el Director OTI y el equipo' : 'PDF, hasta 15 MB')}</span>`).join('')}</div>
+      <p class="mut2">Orden de Servicio, Términos de Referencia, contrato y adenda. Al subir cada uno, el asistente completa los datos que falten y avisa dónde el documento difiere de lo escrito (lo escrito no se reemplaza).</p>
+      <div class="reg-docs" style="grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))">${DOCS.map(([t, n]) => zona(t, n, DETALLE_DOC[t])).join('')}</div>
       <p class="mut2" id="doc-estado" role="status"></p>
       <ul class="reg-dif" id="doc-dif" hidden aria-label="Diferencias con lo registrado"></ul><ul class="reg-info" id="doc-info" hidden></ul><ul class="reg-adv" id="doc-adv" hidden></ul></div></section>
     <section class="reg-paso"><span class="reg-num">5</span><div class="reg-cont"><h3>Modalidad</h3>
@@ -68,7 +143,8 @@ function formContinuo(areas, mods, v) {
       <div class="campo"><label for="c-desc">Descripción</label><textarea id="c-desc" name="descripcion" maxlength="1000" rows="4">${esc(v.descripcion || '')}</textarea></div></div></section>
     <p class="reg-nota mut2">El código (PRY-AAAA-NNN) lo asigna el sistema. Después de registrarlo, asigne su equipo, incorpore a sus profesionales y asígneles sus entregables desde «Línea base».</p>
     <p class="reg-error" id="reg-error" role="alert" hidden></p>
-  </div>`;
+  </div>
+  <aside aria-label="Resumen del registro" id="c-resumen" style="flex:1 1 240px;min-width:220px;max-width:340px;position:sticky;top:0;background:var(--surface);border:1px solid var(--line-strong);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px"></aside></div>`;
 }
 
 function enlazarContinuo(velo, { mods, archivos, subidos, lb }) {
@@ -78,12 +154,23 @@ function enlazarContinuo(velo, { mods, archivos, subidos, lb }) {
   const modalidad = () => el('modalidad').value;
   // periodo
   const pintarFin = () => { const ini = el('fecha_inicio').value; const n = Number(el('plazo_dias').value); $('#c-fin-calc').textContent = ini && Number.isInteger(n) && n >= 1 ? ff(deDia(aDiaN(ini) + n - 1)) : ini ? 'Indique el plazo' : 'Indique el inicio'; };
-  el('fecha_inicio').addEventListener('input', pintarFin); el('plazo_dias').addEventListener('input', pintarFin); pintarFin();
+  // fecha de inicio: igual a la de registro (se copia y no se edita), otra registrada ahora, o para después
+  const inicioIgual = () => el('__inicio_igual').value === 'SI';
+  const inicioDespues = () => !inicioIgual() && el('__inicio_cuando').value === 'DESPUES';
+  const pintarPeriodo = () => {
+    $('#c-cuando-campo').hidden = inicioIgual();
+    $('#c-periodo').hidden = inicioDespues();
+    el('fecha_inicio').readOnly = inicioIgual();
+    if (inicioIgual()) el('fecha_inicio').value = el('fecha_registro').value;
+    $('#c-periodo-nota').textContent = inicioDespues() ? 'La fecha de inicio y el plazo se registran después, con «Editar» en Administrar proyectos.' : 'Fin = inicio + plazo − 1, en días calendario.';
+    pintarFin();
+  };
+  el('fecha_registro').addEventListener('input', pintarPeriodo); el('__inicio_igual').addEventListener('change', pintarPeriodo); el('__inicio_cuando').addEventListener('change', pintarPeriodo);
+  el('fecha_inicio').addEventListener('input', pintarFin); el('plazo_dias').addEventListener('input', pintarFin); pintarPeriodo();
   // modalidad
   el('modalidad').addEventListener('change', () => {
     const m = mods.find((x) => x.codigo === modalidad());
     $('#c-desc-mod').textContent = m ? m.descripcion : ''; $('#c-atipico').hidden = !(m && m.atipico);
-    $('[data-envoltura="ADENDA"]').hidden = modalidad() !== 'CONTRATO_ADENDAS';
   });
   // lo propuesto por un documento se resalta hasta que el usuario lo edita; lo ya escrito no se reemplaza
   form.addEventListener('input', (e) => { if (e.target.classList.contains('leido')) { e.target.classList.remove('leido'); const etq = e.target.closest('.campo')?.querySelector('.etq-leido'); if (etq) etq.remove(); } });
@@ -95,19 +182,21 @@ function enlazarContinuo(velo, { mods, archivos, subidos, lb }) {
 
   // línea base: al elegir el archivo se sube y se lee
   const pintarLb = () => {
-    $('#lb-tabla').innerHTML = lb.entregables ? tablaLineaBase(lb.entregables) : '';
-    $('#lb-tabla').querySelectorAll('[data-incluir]').forEach((c) => { c.onchange = () => { lb.entregables[Number(c.dataset.incluir)].__fuera = !c.checked; contarLb(); }; });
-    contarLb();
+    const hay = !!(lb.entregables && lb.entregables.length);
+    $('#lb-tabla').innerHTML = lb.entregables ? tablaLineaBase(lb.entregables, lb) : '';
+    $('#lb-zona').hidden = hay;
+    $('#lb-estado').textContent = hay ? `Leído con ${ORIGEN[lb.origen] || 'el documento'}.` : $('#lb-estado').textContent;
+    const cambiar = $('#lb-tabla [data-cambiar-lb]'); if (cambiar) cambiar.onclick = () => $('#lb-zona input').click();
+    enlazarTablaLineaBase($('#lb-tabla'), lb.entregables || [], pintarResumen);
   };
-  const contarLb = () => { if (!lb.entregables) return; const n = lb.entregables.filter((e) => !e.__fuera).length; $('#lb-estado').textContent = `${n} de ${lb.entregables.length} entregable(s) leído(s) con ${ORIGEN[lb.origen] || 'el documento'}${lb.fecha_corte ? ` · corte al ${ff(lb.fecha_corte)}` : ''}.`; };
   const leerLineaBase = async (archivo) => {
-    $('#lb-estado').textContent = 'El asistente está leyendo la línea base…'; $('#lb-adv').hidden = true; $('#lb-tabla').innerHTML = '';
+    $('#lb-estado').textContent = 'El asistente está analizando la línea base…'; $('#lb-adv').hidden = true; $('#lb-tabla').innerHTML = '';
     try {
       lb.token = await subirArchivo(archivo, 'el documento de línea base', 'linea_base');
       const r = await api('POST', '/proyectos/leer-linea-base', { documento: lb.token });
-      Object.assign(lb, { entregables: r.entregables, origen: r.origen, fecha_corte: r.fecha_corte });
+      Object.assign(lb, { entregables: r.entregables, origen: r.origen, fecha_corte: r.fecha_corte, columnas: r.columnas || null, hoja: r.hoja || null });
       $('#lb-adv').innerHTML = (r.advertencias || []).map((a) => `<li>${esc(a)}</li>`).join(''); $('#lb-adv').hidden = !(r.advertencias || []).length;
-      if (!r.entregables.length) $('#lb-estado').textContent = 'No se identificaron entregables en el documento.';
+      if (!r.entregables.length) $('#lb-estado').textContent = 'No se identificaron requerimientos en el documento.';
       pintarLb();
     } catch (e) { lb.token = null; lb.entregables = null; $('#lb-estado').textContent = ''; fallo(e); }
   };
@@ -131,7 +220,7 @@ function enlazarContinuo(velo, { mods, archivos, subidos, lb }) {
       $('#doc-estado').textContent = puestos ? `${puestos} dato(s) completado(s) con ${fuente}: revíselos.` : distintos.length ? `Revise las diferencias con ${fuente}.` : 'Lo registrado coincide con los documentos.';
       dif.innerHTML = distintos.map((k) => `<li><span><b>${ETIQUETAS[k]}</b> según el documento: «${esc(String(r[k]).length > 160 ? `${String(r[k]).slice(0, 160)}…` : r[k])}»</span><button type="button" class="btn peq contorno" data-usar="${k}" data-valor="${esc(r[k])}">Usar</button></li>`).join(''); dif.hidden = !distintos.length;
       const ad = r.adenda;
-      const datos = [r.numero_os ? `Orden de Servicio N.° ${r.numero_os}` : null,
+      const datos = [r.numero_os ? `Orden de Servicio N.° ${r.numero_os}` : null, r.numero_contrato ? `Contrato N.° ${r.numero_contrato}` : null,
         ad ? `Adenda${ad.numero ? ` N.° ${String(ad.numero).padStart(2, '0')}` : ''}${ad.contrato ? ` al Contrato N.° ${ad.contrato}` : ''}${ad.fecha_inicio && ad.fecha_fin ? ` · del ${ff(ad.fecha_inicio)} al ${ff(ad.fecha_fin)}` : ''}${ad.plazo_dias ? ` · ${ad.plazo_dias} días calendario` : ''}` : null,
         Array.isArray(r.entregables) && r.entregables.length ? `Entregables del TDR: ${r.entregables.map((x) => `${x.nombre}${x.plazo_dias ? ` (día ${x.plazo_dias})` : ''}`).join('; ')}. Se registran con la Orden de Servicio de cada profesional.` : null].filter(Boolean);
       $('#doc-info').innerHTML = datos.map((a) => `<li>${esc(a)}</li>`).join(''); $('#doc-info').hidden = !datos.length;
@@ -148,7 +237,7 @@ function enlazarContinuo(velo, { mods, archivos, subidos, lb }) {
       if (!f) return;
       if (t === 'LINEA_BASE') { lb.archivo = f; pintarZona(f); leerLineaBase(f); return; }
       if (!/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') { aviso('Solo se admiten archivos PDF', 'error'); return; }
-      archivos[t] = f; pintarZona(f); analizarDocumentos();
+      archivos[t] = f; pintarZona(f); analizarDocumentos(); pintarResumen();
     };
     if (t === 'LINEA_BASE' ? lb.archivo : archivos[t]) pintarZona(t === 'LINEA_BASE' ? lb.archivo : archivos[t]);
     input.addEventListener('change', () => elegido(input.files[0]));
@@ -156,17 +245,40 @@ function enlazarContinuo(velo, { mods, archivos, subidos, lb }) {
     z.addEventListener('dragleave', () => z.classList.remove('sobre'));
     z.addEventListener('drop', (e) => { e.preventDefault(); z.classList.remove('sobre'); elegido(e.dataTransfer.files[0]); });
   });
-  if (lb.entregables) pintarLb();
+  if (lb.entregables) setTimeout(pintarLb, 0); // después de definir el resumen
+
+  // resumen fijo a la derecha: lo listo (✓), lo que falta (●) y lo opcional (–)
+  function pintarResumen() {
+    const linea = (marca, texto, sub = '') => `<div style="display:flex;gap:10px;font-size:13px;line-height:18px"><span style="font-weight:700;color:${marca === '✓' ? 'var(--ok)' : marca === '●' ? 'var(--warn)' : 'var(--ink-muted)'}">${marca}</span><span>${texto}${sub ? `<span class="mut2" style="display:block;font-size:12px">${sub}</span>` : ''}</span></div>`;
+    const nombreOk = String(el('nombre').value || '').trim().length >= 5;
+    const inc = (lb.entregables || []).filter((e) => !e.__fuera);
+    const nReq = porRequerimiento(inc).length;
+    const g = (k) => enGrupo(inc, k).length;
+    const per = inicioDespues() ? ['–', 'Periodo: inicio por registrar después'] : !el('fecha_inicio').value ? ['●', 'Periodo: falta la fecha de inicio'] : !el('plazo_dias').value ? ['●', 'Periodo: falta el plazo'] : ['✓', `Periodo: ${ff(el('fecha_inicio').value)} · ${el('plazo_dias').value} días`];
+    const docs = DOCS.filter(([k]) => archivos[k]).map(([, n]) => n);
+    $('#c-resumen').innerHTML = `<h3 style="margin:0;font-size:15px">Resumen</h3>
+      ${linea(nombreOk ? '✓' : '●', nombreOk ? 'Datos del proyecto' : 'Datos: falta el nombre')}
+      ${inc.length ? linea('✓', `Línea base: <b>${nReq} requerimientos, ${inc.length} actividades</b>`, `${g('T')} trabajadas · ${g('P')} por completar · ${g('N')} no completadas`) : linea('–', 'Línea base (opcional)', 'Se puede cargar después')}
+      ${linea(per[0], per[1])}
+      ${docs.length ? linea('✓', `Documentos: ${docs.join(', ')}`) : linea('–', 'Orden de Servicio, TDR, contrato y adenda')}
+      ${linea('✓', `Modalidad: ${esc((mods.find((m) => m.codigo === modalidad()) || {}).nombre || '')}`)}
+      <div style="border-top:1px solid var(--line);padding-top:10px;font-size:12px;line-height:16px" class="mut2">Al registrar, las actividades de la línea base quedan en el proyecto sin profesional. Se asignan a cada uno cuando se incorpora, y su plan de trabajo se coteja con ellas.</div>`;
+  }
+  form.addEventListener('input', pintarResumen); form.addEventListener('change', pintarResumen); pintarResumen();
 
   // validación antes de cerrar
   const err = $('#reg-error');
   const validar = () => {
     const faltan = [];
     if (String(el('nombre').value || '').trim().length < 5) faltan.push('el nombre del proyecto (al menos 5 caracteres)');
-    const n = el('plazo_dias').value;
+    const reg = el('fecha_registro').value;
+    if (!reg) faltan.push('la fecha de registro del proyecto');
+    else if (reg > hoy()) faltan.push('una fecha de registro que no sea posterior a hoy');
+    if (!inicioIgual() && !inicioDespues() && !el('fecha_inicio').value) faltan.push('la fecha de inicio (o elija dejarla para después)');
+    const n = inicioDespues() ? '' : el('plazo_dias').value;
     if (n !== '' && (!Number.isInteger(Number(n)) || Number(n) < 1 || Number(n) > 3650)) faltan.push('un plazo válido (de 1 a 3650 días)');
     if (n !== '' && !el('fecha_inicio').value) faltan.push('la fecha de inicio (para calcular el periodo)');
-    if (!lb.entregables || !lb.entregables.some((e) => !e.__fuera)) faltan.push('la línea base: adjunte el documento y deje marcado al menos un entregable');
+    if (lb.entregables && lb.entregables.length && !lb.entregables.some((e) => !e.__fuera)) faltan.push('al menos una actividad marcada en la línea base (o cambie el documento)');
     if (!$('#c-atipico').hidden && String(el('motivo_atipico').value || '').trim().length < 15) faltan.push('el motivo del caso atípico (al menos 15 caracteres)');
     if (!faltan.length) { err.hidden = true; return true; }
     err.textContent = `Falta: ${faltan.join('; ')}.`; err.hidden = false; err.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -182,13 +294,17 @@ export async function registrarProyectoContinuo(previo = {}, archivos = {}, subi
   try { [areas, mods] = await Promise.all([api('GET', '/proyectos/areas'), api('GET', '/modalidades').then((c) => c.modalidades)]); } catch (err) { fallo(err); return false; }
   mods = mods.filter((m) => MODALIDADES_CONTINUO.includes(m.codigo));
   const v = { modalidad: 'ORDEN_SERVICIO', ...previo };
-  const espera = modal({ titulo: 'Registrar proyecto continuo', ancho: 920, contenido: formContinuo(areas, mods, v), botones: [{ texto: 'Cancelar', valor: null }, { texto: 'Registrar proyecto', clase: 'prim', valor: 'ok' }] });
+  const espera = modal({ titulo: 'Registrar proyecto continuo', ancho: 1180, contenido: formContinuo(areas, mods, v), botones: [{ texto: 'Cancelar', valor: null }, { texto: 'Registrar proyecto', clase: 'prim', valor: 'ok' }] });
   const velo = [...document.querySelectorAll('.velo')].pop();
   if (velo) { velo.querySelector('.modal').classList.add('modal-reg'); enlazarContinuo(velo, { mods, archivos, subidos, lb }); }
   const r = await espera;
   if (r.valor !== 'ok') return false;
   const datos = { ...r.datos };
+  // fecha de inicio: la de registro, la indicada o ninguna (se registra después con «Editar»)
+  if (datos.__inicio_igual === 'SI') datos.fecha_inicio = datos.fecha_registro;
+  else if (datos.__inicio_cuando === 'DESPUES') { delete datos.fecha_inicio; datos.plazo_dias = null; }
   for (const k of Object.keys(datos)) if (k.startsWith('__')) delete datos[k];
+  if (!datos.fecha_inicio) delete datos.fecha_inicio;
   if (datos.plazo_dias === null) delete datos.plazo_dias; else datos.plazo_dias = Number(datos.plazo_dias);
   try {
     const documentos = {};
@@ -197,9 +313,10 @@ export async function registrarProyectoContinuo(previo = {}, archivos = {}, subi
       if (!subidos[t] || subidos[t].archivo !== archivos[t]) subidos[t] = { archivo: archivos[t], token: await subirArchivo(archivos[t], rotulo) };
       documentos[t] = subidos[t].token;
     }
-    const entregables = lb.entregables.filter((e) => !e.__fuera).map(({ __fuera, ...e }) => e);
-    const n = await api('POST', '/proyectos', { ...datos, tipo_registro: 'CONTINUO', documentos, linea_base: { documento: lb.token, entregables, fecha_corte: lb.fecha_corte || null } });
-    aviso(`Proyecto continuo registrado con el código ${n.codigo}${n.linea_base ? ` y ${n.linea_base.entregables} entregable(s) de línea base` : ''}. Asigne su equipo, incorpore a sus profesionales y asígneles sus entregables desde «Línea base».`, 'exito');
+    // la línea base es opcional: solo se envía si se cargó el documento y quedó algún entregable marcado
+    const entregables = (lb.entregables || []).filter((e) => !e.__fuera).map(({ __fuera, ...e }) => e);
+    const n = await api('POST', '/proyectos', { ...datos, tipo_registro: 'CONTINUO', documentos, ...(entregables.length ? { linea_base: { documento: lb.token, entregables, fecha_corte: lb.fecha_corte || null } } : {}) });
+    aviso(`Proyecto continuo registrado con el código ${n.codigo}${n.linea_base ? ` y ${n.linea_base.entregables} requerimiento(s) de línea base` : ''}. Asigne su equipo e incorpore a sus profesionales${n.linea_base ? '; asígneles sus requerimientos desde «Línea base»' : '; la línea base la puede cargar después desde «Línea base»'}.`, 'exito');
     if (n.documentos_pendientes && n.documentos_pendientes.length) aviso(`No se pudo guardar: ${n.documentos_pendientes.join('; ')}.`, 'error');
     await cargarProyectos(); pintarSelectorProyecto();
     return true;
@@ -210,14 +327,20 @@ export async function registrarProyectoContinuo(previo = {}, archivos = {}, subi
   }
 }
 
+// Tarjetas de la pregunta inicial: cada tipo con su color (solo tokens: verde SERFOR el continuo, azul andino el
+// inmediato), título centrado en mayúsculas y texto justificado al ancho
+const tarjetaTipo = (fondo, borde) => `padding:14px 16px;background:var(${fondo});border:1px solid var(${borde});border-top:4px solid var(${borde})`;
+const tituloTipo = (color) => `margin:0 0 8px;text-align:center;text-transform:uppercase;letter-spacing:.06em;font-size:.95rem;color:var(${color})`;
+const TEXTO_TIPO = 'margin:0;text-align:justify;hyphens:auto;color:var(--ink, inherit)';
+
 /** Pregunta qué tipo de proyecto se registra: 'CONTINUO', 'INMEDIATO' o null (cancelado). */
 export async function elegirTipoProyecto() {
   const r = await modal({
     titulo: 'Registrar proyecto', ancho: 720,
     contenido: `<p style="margin:0 0 10px">¿Qué tipo de proyecto va a registrar?</p>
       <div class="form">
-        <div class="tarjeta" style="padding:12px 14px"><b>Proyecto continuo</b><p class="mut2" style="margin:4px 0 0">Continúa uno anterior. Se registra con todos sus datos, que la Orden de Servicio y los TDR complementan, y con su <b>línea base</b>: el documento que guía y controla la incorporación de los profesionales y sus planes de trabajo. Los profesionales se registran después.</p></div>
-        <div class="tarjeta" style="padding:12px 14px"><b>Proyecto inmediato</b><p class="mut2" style="margin:4px 0 0">El registro de siempre: la Orden de Servicio y los TDR son requisito y el sistema propone los datos del proyecto a partir de ellos.</p></div>
+        <div class="tarjeta" style="${tarjetaTipo('--brand-soft', '--brand')}"><h3 style="${tituloTipo('--brand-ink')}">Proyecto continuo</h3><p style="${TEXTO_TIPO}">Continúa uno anterior. Se registra con todos sus datos, que la Orden de Servicio y los TDR complementan, y, si la tiene, con su <b>línea base</b>: el documento que guía y controla la incorporación de los profesionales y sus planes de trabajo. Los profesionales se registran después.</p></div>
+        <div class="tarjeta" style="${tarjetaTipo('--today-fill', '--today')}"><h3 style="${tituloTipo('--today')}">Proyecto inmediato</h3><p style="${TEXTO_TIPO}">El registro de siempre: la Orden de Servicio y los TDR son requisito y el sistema propone los datos del proyecto a partir de ellos.</p></div>
       </div>`,
     botones: [{ texto: 'Cancelar', valor: null }, { texto: 'Proyecto inmediato', clase: 'contorno', valor: 'INMEDIATO' }, { texto: 'Proyecto continuo', clase: 'prim', valor: 'CONTINUO' }],
   });
@@ -230,23 +353,38 @@ export async function elegirTipoProyecto() {
  */
 export async function asignarLineaBase(proyectoId, lb, profesionales, preelegido = null) {
   if (!profesionales.length) { aviso('El proyecto aún no tiene profesionales: regístrelos primero', 'error'); return false; }
-  const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
-  const coincide = (e, p) => { const r = norm(e.responsable); return !!r && [p.perfil, p.nombres, p.clave].some((x) => { const n = norm(x); return n && (r.includes(n) || n.includes(r)); }); };
-  const candidatos = lb.filter((e) => e.sin_asignar || e.consultor_id === Number(preelegido));
-  const filas = (pid) => candidatos.map((e) => `<tr><td><input type="checkbox" name="lb_${e.entregable_id}" ${e.consultor_id === Number(pid) || (e.sin_asignar && coincide(e, profesionales.find((p) => p.consultor_id === Number(pid)) || {})) ? 'checked' : ''} aria-label="${esc(e.edt)}"></td>
-    <td class="num">${esc(e.edt)}</td><td class="desc">${esc(e.nombre)}</td><td>${esc(e.responsable || '—')}</td><td>${e.sin_asignar ? '<span class="mut2">Sin asignar</span>' : esc(e.clave || '')}</td></tr>`).join('');
+  // solo las actividades del profesional elegido: las que ya son suyas y las sin asignar cuyo responsable en el
+  // documento es él (por su nombre). Lo concluido y validado es solo referencia: no se asigna ni se exige en el plan.
+  const prof = (pid) => profesionales.find((p) => p.consultor_id === Number(pid)) || {};
+  const abiertas = lb.filter((e) => sitDe(e) !== 'CONCLUIDO');
+  const suyas = (pid) => abiertas.filter((e) => e.consultor_id === Number(pid) || (e.sin_asignar && responsableEs(e.responsable, prof(pid).nombres)));
+  const otras = (pid) => abiertas.filter((e) => e.sin_asignar && !responsableEs(e.responsable, prof(pid).nombres));
+  const fila = (e, marcada) => `<tr><td><input type="checkbox" name="lb_${e.entregable_id}" ${marcada ? 'checked' : ''} aria-label="${esc(e.edt)}"></td>
+    <td class="num">${esc(e.requerimiento_codigo || e.edt)}</td><td class="desc">${esc(e.nombre)}${e.requerimiento_nombre ? `<br><small class="mut2">${esc(e.requerimiento_nombre)}</small>` : ''}</td><td>${insigniaSit(sitDe(e), true)}</td><td>${esc(e.responsable || '—')}</td><td>${e.sin_asignar ? '<span class="mut2">Sin asignar</span>' : esc(e.clave || '')}</td></tr>`;
+  const filas = (pid, conOtras) => {
+    const s = suyas(pid); const o = conOtras ? otras(pid) : [];
+    if (!s.length && !o.length) return `<tr><td colspan="6" class="mut2" style="text-align:center;padding:14px">No hay actividades abiertas de ${esc(prof(pid).nombres || 'este profesional')} en la línea base (por su nombre como responsable). Si figura con otro nombre, active «Mostrar también las de otros responsables».</td></tr>`;
+    return s.map((e) => fila(e, true)).join('') + (o.length ? `<tr><td colspan="6" class="mut2" style="background:var(--surface-sunk);font-weight:600">Sin asignar, de otros responsables (${o.length})</td></tr>${o.map((e) => fila(e, false)).join('')}` : '');
+  };
   const inicial = preelegido || profesionales[0].consultor_id;
   const espera = modal({
-    titulo: 'Asignar entregables de la línea base', ancho: 860,
+    titulo: 'Asignar actividades de la línea base', ancho: 980,
     contenido: `<div class="campo"><label>Profesional</label><select name="consultor_id">${opciones(profesionales.map((p) => [p.consultor_id, `${p.clave} · ${p.nombres}${p.perfil ? ` (${p.perfil})` : ''}`]), inicial)}</select></div>
-      <p class="mut2" style="margin:4px 0 6px">Se marcan los entregables sin asignar cuyo responsable coincide con el perfil o el nombre del profesional; revise y confirme. Desmarcar uno que ya era suyo lo deja sin asignar.</p>
-      <div class="tabla-env" style="max-height:340px;overflow:auto"><table><thead><tr><th><span class="sr">Elegir</span></th><th>EDT</th><th>Entregable</th><th>Responsable (documento)</th><th>Asignado a</th></tr></thead><tbody id="asg-filas">${filas(inicial)}</tbody></table></div>
+      <p class="mut2" style="margin:4px 0 6px" id="asg-nota"></p>
+      <div class="tabla-env" style="max-height:340px;overflow:auto"><table><thead><tr><th><span class="sr">Elegir</span></th><th>Código</th><th>Actividad de la línea base</th><th>Situación</th><th>Responsable (documento)</th><th>Asignada a</th></tr></thead><tbody id="asg-filas">${filas(inicial, false)}</tbody></table></div>
+      <label class="mut2" style="display:flex;gap:6px;align-items:center;margin:6px 0"><input type="checkbox" id="asg-otras"> Mostrar también las de otros responsables (sin asignar)</label>
       <div class="campo"><label>Motivo (opcional, queda en la bitácora)</label><input name="motivo" maxlength="300"></div>`,
     botones: [{ texto: 'Cancelar', valor: null }, { texto: 'Asignar', clase: 'prim', valor: 'ok' }],
   });
   const velo = [...document.querySelectorAll('.velo')].pop();
   const sel = velo && velo.querySelector('select[name="consultor_id"]');
-  if (sel) sel.onchange = () => { velo.querySelector('#asg-filas').innerHTML = filas(sel.value); };
+  const otrasChk = velo && velo.querySelector('#asg-otras');
+  const pintar = () => {
+    velo.querySelector('#asg-filas').innerHTML = filas(sel.value, otrasChk.checked);
+    const n = suyas(sel.value).length;
+    velo.querySelector('#asg-nota').textContent = `${n} actividad(es) de ${prof(sel.value).nombres || 'este profesional'}: las que ya son suyas y las sin asignar en las que el documento lo indica como responsable. Revise y confirme; desmarcar una que ya era suya la deja sin asignar. Lo concluido y validado no se asigna: queda como referencia.`;
+  };
+  if (sel) { sel.onchange = pintar; otrasChk.onchange = pintar; pintar(); }
   const r = await espera;
   if (r.valor !== 'ok') return false;
   const cid = Number(r.datos.consultor_id);
@@ -257,8 +395,8 @@ export async function asignarLineaBase(proyectoId, lb, profesionales, preelegido
   try {
     if (elegidas.length) await api('POST', `/proyectos/${proyectoId}/linea-base/asignar`, { consultor_id: cid, entregables: elegidas.map(rev), motivo: r.datos.motivo || undefined });
     if (quitar.length) await api('POST', `/proyectos/${proyectoId}/linea-base/asignar`, { consultor_id: null, entregables: quitar.map(rev), motivo: r.datos.motivo || undefined });
-    if (!elegidas.length && !quitar.length) { aviso('No eligió ningún entregable', 'error'); return false; }
-    aviso(`Línea base actualizada: ${elegidas.length} entregable(s) asignado(s)${quitar.length ? ` y ${quitar.length} liberado(s)` : ''}`, 'exito');
+    if (!elegidas.length && !quitar.length) { aviso('No eligió ninguna actividad', 'error'); return false; }
+    aviso(`Línea base actualizada: ${elegidas.length} actividad(es) asignada(s)${quitar.length ? ` y ${quitar.length} liberado(s)` : ''}`, 'exito');
     return true;
   } catch (err) { fallo(err); return false; }
 }
@@ -268,9 +406,9 @@ export async function cargarLineaBase(proyectoId) {
   const lb = {};
   const espera = modal({
     titulo: 'Cargar línea base', ancho: 880,
-    contenido: `<p class="mut2" style="margin:0">El asistente lee el documento al subirlo y propone sus entregables: desmarque los que no correspondan.</p>
+    contenido: `<p class="mut2" style="margin:0">Documento con lo trabajado a la fecha, lo pendiente por completar y lo que no se llegó a completar. El asistente lo analiza al subirlo y completa cada requerimiento; revise su estado y desmarque lo que no corresponda.</p>
       <div class="reg-docs" style="margin-top:8px">${zona('LINEA_BASE', 'Documento de línea base', 'Excel, CSV, XML de MS Project, PDF o Word · hasta 15 MB', FORMATOS_LB)}</div>
-      <p class="mut2" id="lb-estado" role="status"></p><div id="lb-tabla"></div><ul class="reg-adv" id="lb-adv" hidden></ul>`,
+      <p class="mut2" id="lb-estado" role="status"></p><div id="lb-tabla" style="min-width:0"></div><ul class="reg-adv" id="lb-adv" hidden></ul>`,
     botones: [{ texto: 'Cancelar', valor: null }, { texto: 'Registrar línea base', clase: 'prim', valor: 'ok' }],
   });
   const velo = [...document.querySelectorAll('.velo')].pop();
@@ -284,9 +422,10 @@ export async function cargarLineaBase(proyectoId) {
       lb.token = await subirArchivo(f, 'el documento de línea base', 'linea_base');
       const r = await api('POST', '/proyectos/leer-linea-base', { documento: lb.token });
       Object.assign(lb, { entregables: r.entregables, origen: r.origen, fecha_corte: r.fecha_corte });
-      $('#lb-tabla').innerHTML = tablaLineaBase(r.entregables);
-      $('#lb-tabla').querySelectorAll('[data-incluir]').forEach((c) => { c.onchange = () => { lb.entregables[Number(c.dataset.incluir)].__fuera = !c.checked; }; });
-      $('#lb-estado').textContent = `${r.entregables.length} entregable(s) leído(s) con ${ORIGEN[r.origen] || 'el documento'}.`;
+      Object.assign(lb, { columnas: r.columnas || null, hoja: r.hoja || null, archivo: f });
+      $('#lb-tabla').innerHTML = tablaLineaBase(lb.entregables, lb); enlazarTablaLineaBase($('#lb-tabla'), lb.entregables);
+      const cambiar = $('#lb-tabla [data-cambiar-lb]'); if (cambiar) cambiar.onclick = () => input.click();
+      $('#lb-estado').textContent = `${r.entregables.length} requerimiento(s) leído(s) con ${ORIGEN[r.origen] || 'el documento'}.`;
       $('#lb-adv').innerHTML = (r.advertencias || []).map((a) => `<li>${esc(a)}</li>`).join(''); $('#lb-adv').hidden = !(r.advertencias || []).length;
     } catch (e) { $('#lb-estado').textContent = ''; fallo(e); }
   };
@@ -297,10 +436,10 @@ export async function cargarLineaBase(proyectoId) {
   const r = await espera;
   if (r.valor !== 'ok') return false;
   const entregables = (lb.entregables || []).filter((e) => !e.__fuera).map(({ __fuera, ...e }) => e);
-  if (!entregables.length) { aviso('Adjunte el documento y deje marcado al menos un entregable', 'error'); return false; }
+  if (!entregables.length) { aviso('Adjunte el documento y deje marcado al menos un requerimiento', 'error'); return false; }
   try {
     const n = await api('POST', `/proyectos/${proyectoId}/linea-base`, { documento: lb.token, entregables, fecha_corte: lb.fecha_corte || null });
-    aviso(`Línea base registrada: ${n.entregables} entregable(s)`, 'exito');
+    aviso(`Línea base registrada: ${n.entregables} requerimiento(s)`, 'exito');
     if (n.pendientes && n.pendientes.length) aviso(n.pendientes.join('; '), 'error');
     return true;
   } catch (err) { fallo(err); return false; }
@@ -315,10 +454,10 @@ export async function ofrecerAsignacion(p) {
   if (!p || Number(p.con_linea_base) !== 1 || p.codigo === 'GF2026') return false;
   let lb = []; let profesionales = [];
   try { [lb, profesionales] = await Promise.all([api('GET', `/linea-base?proyecto_id=${p.proyecto_id}`), api('GET', `/proyectos/${p.proyecto_id}/profesionales`)]); } catch { return false; }
-  const libres = lb.filter((e) => e.sin_asignar).length;
+  const libres = lb.filter((e) => e.sin_asignar && sitDe(e) !== 'CONCLUIDO').length;
   if (!libres || !profesionales.length) return false;
   const nuevo = profesionales.reduce((a, b) => (b.consultor_id > a.consultor_id ? b : a));
-  const r = await modal({ titulo: 'Línea base del proyecto', contenido: `<p style="margin:0">La línea base tiene <b>${libres}</b> entregable(s) sin profesional. ¿Desea asignar ahora los que le corresponden a <b>${esc(nuevo.nombres)}</b>?</p>`, botones: [{ texto: 'Más tarde', valor: null }, { texto: 'Asignar ahora', clase: 'prim', valor: 'ok' }] });
+  const r = await modal({ titulo: 'Línea base del proyecto', contenido: `<p style="margin:0">La línea base tiene <b>${libres}</b> actividad(es) pendiente(s) sin profesional. ¿Desea asignar ahora los que le corresponden a <b>${esc(nuevo.nombres)}</b>?</p>`, botones: [{ texto: 'Más tarde', valor: null }, { texto: 'Asignar ahora', clase: 'prim', valor: 'ok' }] });
   if (r.valor !== 'ok') return false;
   return asignarLineaBase(p.proyecto_id, lb, profesionales, nuevo.consultor_id);
 }

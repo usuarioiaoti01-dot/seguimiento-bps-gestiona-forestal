@@ -20,6 +20,7 @@ const { generarPdfPlan } = require('./plan-trabajo-pdf');
 const { planDeTablas, normalizarPlan } = require('./documentos/plan');
 const { componerPlan, dictaminar, pedidos, asignarHitosPorDias } = require('./documentos/asistente-plan');
 const { claveHito, resumenHitos, faltantesHitos, tituloHito } = require('./hitos');
+const { cotejoPuro } = require('./linea-base');
 
 const error = (estado, mensaje) => Object.assign(new Error(mensaje), { estado });
 const esFecha = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
@@ -158,6 +159,10 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
       hitos: resumenHitos(actividades, entregablesDe({ d, consultor }), per),
       aprobacion_fechas: plan && plan.estado === 'EN_REVISION_ADMIN' ? opcionesAprobacion({ d, plan, adenda }) : null,
       entregables: entregablesDe({ d, consultor }).map((e) => ({ entregable_servicio_id: e.entregable_servicio_id, numero: e.numero, nombre: e.nombre, plazo_dias: e.plazo_dias, fecha_limite: e.fecha_limite || null })),
+      // cotejo con la línea base (proyecto continuo): huecos que impiden pasar a aprobación
+      cotejo: (() => { const h = huecosLineaBase({ d, consultor, plan }); return { huecos: h.length, proyecto_id: consultor.proyecto_id }; })(),
+      // requerimientos de la línea base asignados al profesional y si alguna actividad del plan los cubre
+      requerimientos: requerimientosDe({ d, consultor }).map((e) => ({ entregable_id: e.entregable_id, edt: e.edt, requerimiento_codigo: e.requerimiento_codigo || null, situacion_lb: e.situacion_lb || null, nombre: e.nombre, estado: e.estado || null, avance_corte: Number(e.avance_corte) || 0, pendiente: e.pendiente || null, cubierto: actividades.some((a) => a.entregable_id === e.entregable_id) })),
     };
   }
 
@@ -204,7 +209,9 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
       f: { descripcion: String(e.descripcion ?? '').trim(), producto: subs.length ? subs.map((s) => s.p).filter(Boolean).join('; ') : String(e.producto ?? '').trim(), dias_plan: Number(e.dias_plan), subactividades: subs.length ? JSON.stringify(subs) : null,
         entregable_servicio_id: e.entregable_servicio_id === '' || e.entregable_servicio_id === undefined || e.entregable_servicio_id === null ? null : Number(e.entregable_servicio_id),
         // HITO 0 (plan de trabajo) se indica así; el hito de un entregable se deriva de él en validarActividad
-        hito_numero: e.hito_numero === 0 || e.hito_numero === '0' ? 0 : null },
+        hito_numero: e.hito_numero === 0 || e.hito_numero === '0' ? 0 : null,
+        // requerimiento de la línea base (proyecto continuo) que cubre la actividad
+        entregable_id: e.entregable_id === '' || e.entregable_id === undefined || e.entregable_id === null ? null : Number(e.entregable_id) },
     };
   }
 
@@ -214,8 +221,30 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     return (c.d.entregables_servicio || []).filter((e) => ks.includes(e.contrato_id) && vivo(e) && e.estado !== 'ANULADO').sort((a, b) => a.contrato_id - b.contrato_id || a.numero - b.numero);
   };
 
+  /**
+   * Cotejo con la línea base del proyecto continuo (db/24): actividades pendientes asignadas al profesional que no tienen
+   * actividad en el plan ni exclusión justificada. GF2026 (línea base sin situación) no se coteja.
+   */
+  const huecosLineaBase = (c) => {
+    if (!c.plan) return [];
+    const asignadas = (c.d.linea_base || []).filter((e) => e.consultor_id === c.consultor.consultor_id && vivo(e) && e.situacion_lb);
+    if (!asignadas.length) return [];
+    const actividades = c.d.actividades.filter((a) => a.plan_id === c.plan.plan_id && vivo(a) && a.estado !== 'ANULADA');
+    const exclusiones = (c.d.controles_cambio || []).filter((x) => x.consultor_id === c.consultor.consultor_id && x.tipo === 'EXCLUSION' && vivo(x) && x.estado !== 'RECHAZADO');
+    return cotejoPuro({ asignadas, actividades, exclusiones }).filas.filter((f) => f.tipo === 'HUECO').map((f) => f.entregable);
+  };
+  /** Regla del cotejo: el plan no pasa a aprobación mientras haya huecos sin actividad ni exclusión justificada. */
+  const exigirCotejo = (c) => {
+    const huecos = huecosLineaBase(c);
+    if (huecos.length) throw error(409, `El plan no pasa a aprobación: ${huecos.length} actividad(es) pendiente(s) de la línea base no tienen actividad en el plan ni exclusión justificada (${huecos.slice(0, 5).map((e) => e.requerimiento_codigo ? `${e.edt} · ${e.requerimiento_codigo}` : e.edt).join(', ')}${huecos.length > 5 ? '…' : ''}). Revise el cotejo con la línea base.`);
+  };
+
+  /** Requerimientos de la línea base asignados al profesional (proyecto continuo o GF2026), para vincular sus actividades. */
+  const requerimientosDe = (c) => (c.d.linea_base || []).filter((e) => e.consultor_id === c.consultor.consultor_id && vivo(e));
+
   function validarActividad(f, subs, c, otrasDias) {
     if (!f.descripcion) throw error(400, 'Indique la actividad');
+    if (f.entregable_id !== null && f.entregable_id !== undefined && !requerimientosDe(c).some((e) => e.entregable_id === f.entregable_id)) throw error(400, 'El requerimiento elegido no es de la línea base asignada al profesional');
     const ents = entregablesDe(c);
     if (f.hito_numero === 0) f.entregable_servicio_id = null;
     if (f.entregable_servicio_id !== null && f.entregable_servicio_id !== undefined) {
@@ -666,6 +695,7 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     } else if (accion === 'APROBAR_JEFE') {
       if (!p.puedeAprobarJefe) throw error(409, 'El plan no está en revisión del Jefe de Proyecto o su perfil no lo permite');
       exigirHitos(c);
+      exigirCotejo(c);
       campos = { estado: 'EN_REVISION_ADMIN', fecha_aprobacion_jefe: hoy, aprobado_jefe_por: ctx.nombre || ctx.usuario, observacion_revision: null }; motivo = texto || 'Plan aprobado por el Jefe de Proyecto; pasa a revisión del Director OTI';
     } else if (accion === 'OBSERVAR') {
       if (!p.puedeRevisarAdmin) throw error(409, 'Solo el Director OTI puede observar un plan en su revisión');
@@ -675,6 +705,7 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     } else if (accion === 'APROBAR') {
       if (!p.puedeRevisarAdmin) throw error(409, 'Solo el Director OTI puede aprobar un plan en su revisión');
       exigirHitos(c);
+      exigirCotejo(c);
       const fechas = opciones.fechas === 'APROBACION' ? 'APROBACION' : 'PLAN';
       if (fechas === 'APROBACION') {
         const op = opcionesAprobacion(c);

@@ -2,6 +2,8 @@ import { api, esc, ff, titulo, modal, aviso, fallo, estado, puede, puedeProyecto
 import { subirPdf } from './profesionales-proyecto.js';
 import { registrarOrdenServicio } from './orden-servicio.js';
 import { elegirTipoProyecto, registrarProyectoContinuo, ofrecerAsignacion } from './proyecto-continuo.js';
+import { enlazarLecturaDocumento, subirPdfAdenda } from './lectura-documento.js';
+import { insigniaSit, sitDe } from './linea-base-comun.js';
 
 // Estados del proyecto (db/16) y su etiqueta
 export const ESTADO_PROYECTO = { REGISTRADO: ['Registrado', 'b-azul'], EN_EJECUCION: ['En ejecución', 'b-verde'], SUSPENDIDO: ['Suspendido', 'b-ambar'], CONCLUIDO: ['Concluido', 'b-azul'], CERRADO: ['Cerrado', 'b-gris'], ANULADO: ['Anulado', 'b-gris'] };
@@ -64,6 +66,9 @@ async function subirTemporal(archivo, rotulo) {
 }
 
 // ---------------------------------------------------------------- ventana Registrar / Editar proyecto
+// La línea base solo aplica al PROYECTO CONTINUO (se elige al registrar): el proyecto inmediato no muestra la casilla de
+// continuidad; al editar, solo la ve el proyecto que ya tiene línea base (para conservarla o retirarla).
+const conContinuidad = (p, modalidad) => !!p && Number(p.con_linea_base) === 1 && modalidad === 'ORDEN_SERVICIO';
 function formProyecto(p, areas, mods, previo) {
   const v = { ...(p || { modalidad: 'ORDEN_SERVICIO' }), ...previo };
   const plazo = previo.plazo_dias ?? plazoDe(p) ?? '';
@@ -90,7 +95,7 @@ function formProyecto(p, areas, mods, previo) {
       ${bloqueada ? `<input class="en-bloque" value="${esc(mod.nombre)}" readonly disabled title="Con profesionales registrados la modalidad ya no cambia"><input type="hidden" name="modalidad" value="${esc(v.modalidad)}">`
         : `<div class="campo"><select name="modalidad" aria-label="Modalidad">${opciones(mods.map((m) => [m.codigo, m.nombre]), v.modalidad)}</select></div>`}
       <p class="desc-mod" id="desc-mod">${esc(mod.descripcion)}</p>
-      <label class="opcion-continuidad" id="campo-continuidad" ${v.modalidad === 'ORDEN_SERVICIO' ? '' : 'hidden'}><input type="checkbox" name="es_continuidad" ${p && p.con_linea_base ? 'checked' : ''}><span><b>Es continuidad de un proyecto anterior</b><br><span class="mut2">Solo entonces se usa la <b>línea base</b>: los entregables del proyecto anterior sirven de referencia para clasificar las actividades (alineada, reasignada, nueva) y controlar los cambios.</span></span></label>
+      <label class="opcion-continuidad" id="campo-continuidad" ${conContinuidad(p, v.modalidad) ? '' : 'hidden'}><input type="checkbox" name="es_continuidad" ${p && p.con_linea_base ? 'checked' : ''}><span><b>Es continuidad de un proyecto anterior</b><br><span class="mut2">Solo entonces se usa la <b>línea base</b>: los entregables del proyecto anterior sirven de referencia para clasificar las actividades (alineada, reasignada, nueva) y controlar los cambios.</span></span></label>
       <div class="campo" id="campo-atipico" ${mod.atipico ? '' : 'hidden'}><label>Motivo del caso atípico (obligatorio)</label><textarea name="motivo_atipico" maxlength="500" placeholder="Por qué este proyecto no sigue el proceso estándar de Orden de Servicio">${esc(v.motivo_atipico || '')}</textarea></div></div></section>
     <section class="reg-paso"><span class="reg-num">3</span><div class="reg-cont"><h3>Datos del proyecto</h3><div class="form">
       <div class="campo ancho"><label for="f-nombre">Nombre del proyecto</label><input id="f-nombre" name="nombre" value="${esc(v.nombre || '')}" maxlength="300" required placeholder="Denominación del servicio, como figura en el TDR"></div>
@@ -136,7 +141,7 @@ function enlazarFormulario(velo, { p, mods, archivos, subidos }) {
     const m = mods.find((x) => x.codigo === sel.value);
     velo.querySelector('#desc-mod').textContent = m ? m.descripcion : '';
     velo.querySelector('#campo-atipico').hidden = !(m && m.atipico);
-    velo.querySelector('#campo-continuidad').hidden = !(m && m.codigo === 'ORDEN_SERVICIO');
+    velo.querySelector('#campo-continuidad').hidden = !conContinuidad(p, m && m.codigo);
     pintarOblig();
   });
   pintarOblig();
@@ -278,25 +283,40 @@ async function registrarProyecto(p, previo = {}, archivos = {}, subidos = {}) {
   }
 }
 
-async function registrarProfesional(p, previo = {}) {
+// Campos que se completan con lo leído de la adenda o el contrato del profesional (clave del servidor → campo del formulario)
+const CAMPOS_DOC = [
+  ['nombres', 'nombres', 'Nombres y apellidos'], ['perfil', 'perfil', 'Perfil / servicio'], ['contrato_numero', 'contrato_numero', 'N.° de contrato'],
+  ['adenda_numero', 'adenda_numero', 'N.° de adenda'], ['fecha_inicio', 'adenda_inicio', 'Inicio'],
+  ['fecha_fin', 'adenda_fin', 'Fin'], ['plazo_dias', 'adenda_plazo_dias', 'Plazo en días'], ['fecha_suscripcion', 'adenda_suscripcion', 'Suscripción'],
+];
+
+/**
+ * «Registrar profesional» (modalidad contrato con adendas; en la de Orden de Servicio se usa «Registrar Orden de Servicio»).
+ * Con adendas, primero se adjunta la adenda (o el contrato) del profesional: se analiza al adjuntarla y completa los campos
+ * vacíos; lo que no se pudo leer se ingresa a mano. La clave se genera con los nombres (se puede cambiar).
+ */
+async function registrarProfesional(p, previo = {}, archivoPrevio = null) {
   const os = p.con_orden_servicio === 1;
+  const conDoc = !os && p.con_adendas === 1; // adenda o contrato del profesional, según la definición del proyecto
   const doc = os ? 'Orden de Servicio' : 'contrato';
   const v = (n, d = '') => esc(previo[n] ?? d);
-  const r = await modal({
+  const promesa = modal({
     titulo: `Registrar profesional en ${p.codigo}`, ancho: 840,
-    contenido: `<p class="mut" style="margin:0">Se crea el profesional con su ${doc}${os ? ' y su periodo de vigencia, del que se controla el vencimiento' : ' y, si indica las fechas, su primera adenda'}.${p.con_adendas ? '' : ' Este proyecto no maneja adendas.'}</p>
+    contenido: `<p class="mut" style="margin:0">Se crea el profesional con su ${doc}${os ? ' y su periodo de vigencia, del que se controla el vencimiento' : ' y, si indica las fechas, su adenda vigente'}.${p.con_adendas ? '' : ' Este proyecto no maneja adendas.'}</p>
       <div class="form">
-        <div class="campo"><label>Clave (2 a 5 letras)</label><input name="clave" maxlength="5" value="${v('clave')}" placeholder="Ej.: JQZ" style="text-transform:uppercase" required></div>
-        <div class="campo"><label>Sede</label><input name="sede" maxlength="50" value="${v('sede')}" placeholder="Ej.: MIRAFLORES"></div>
+        ${conDoc ? `<div class="campo ancho"><b>1. Adenda o contrato del profesional</b> <span class="mut2">(PDF, hasta 15 MB; se analiza al adjuntarlo y completa los campos que estén vacíos)</span></div>
+        <div class="campo ancho"><input type="file" name="__doc" accept="application/pdf,.pdf"><div id="rp-lectura" class="mut2" style="margin-top:6px">${archivoPrevio ? `Documento adjunto: ${esc(archivoPrevio.name)} (vuelva a adjuntarlo si lo cambió)` : 'Lo que no se pueda leer del documento se ingresa a mano.'}</div></div>
+        <div class="campo ancho"><b>2. Datos del profesional</b> <span class="mut2">(revise lo leído y complete lo que falte)</span></div>` : ''}
         <div class="campo ancho"><label>Nombres y apellidos</label><input name="nombres" maxlength="150" value="${v('nombres')}" required></div>
+        <div class="campo"><label>Clave</label><input name="clave" title="Se genera con los nombres; puede cambiarla" maxlength="5" value="${v('clave')}" placeholder="Automática" style="text-transform:uppercase"></div>
+        <div class="campo"><label>Sede</label><input name="sede" maxlength="50" value="${v('sede')}" placeholder="Ej.: MIRAFLORES"></div>
         <div class="campo ancho"><label>Perfil / servicio contratado</label><input name="perfil" maxlength="200" value="${v('perfil')}" placeholder="Ej.: Analista de datos"></div>
-        <div class="campo"><label>Correo institucional</label><input name="correo_institucional" type="email" maxlength="150" value="${v('correo_institucional')}"></div>
-        ${p.con_linea_base ? `<div class="campo"><label>Recurso en el cronograma (MS Project)</label><input name="recurso_cronograma" maxlength="100" value="${v('recurso_cronograma')}"></div>` : ''}
+        <div class="campo"><label>Correo</label><input name="correo_institucional" type="email" maxlength="150" value="${v('correo_institucional')}"></div>
         <div class="campo"><label>N.° de ${os ? 'Orden de Servicio' : 'contrato'}</label><input name="contrato_numero" maxlength="60" value="${v('contrato_numero')}" required></div>
-        <div class="campo"><label>Expediente</label><input name="expediente" maxlength="40" value="${v('expediente')}"></div>
-        <div class="campo ancho"><b>${os ? 'Vigencia de la Orden de Servicio' : 'Primera adenda / periodo vigente'}</b> <span class="mut2">${os ? '(obligatorio: de aquí se controla el vencimiento)' : '(opcional; también puede agregarla después)'}</span></div>
+        <div class="campo ancho"><b>${os ? 'Vigencia de la Orden de Servicio' : 'Adenda vigente / periodo'}</b> <span class="mut2">${os ? '(obligatorio: de aquí se controla el vencimiento)' : '(opcional; también puede agregarla después)'}</span></div>
         ${!os && p.con_adendas ? `<div class="campo"><label>N.° de adenda</label><input type="number" min="0" name="adenda_numero" value="${v('adenda_numero', 1)}"></div>
-        <div class="campo"><label>Estado</label><select name="adenda_estado">${opciones([['FIRMADA', 'Firmada'], ['EN_TRAMITE', 'En trámite']], previo.adenda_estado || 'FIRMADA')}</select></div>` : ''}
+        <div class="campo"><label>Estado</label><select name="adenda_estado">${opciones([['FIRMADA', 'Firmada'], ['EN_TRAMITE', 'En trámite']], previo.adenda_estado || 'FIRMADA')}</select></div>
+        <div class="campo"><label>Suscripción</label><input type="date" name="adenda_suscripcion" value="${v('adenda_suscripcion')}"></div>` : ''}
         <div class="campo"><label>Inicio</label><input type="date" name="adenda_inicio" value="${v('adenda_inicio')}"></div>
         <div class="campo"><label>Fin</label><input type="date" name="adenda_fin" value="${v('adenda_fin')}"></div>
         <div class="campo"><label>o plazo en días</label><input type="number" min="1" name="adenda_plazo_dias" value="${v('adenda_plazo_dias')}" placeholder="Si no indica el fin"></div>
@@ -306,33 +326,100 @@ async function registrarProfesional(p, previo = {}) {
       </div>`,
     botones: [{ texto: 'Cancelar', valor: null }, { texto: 'Registrar profesional', clase: 'prim', valor: 'ok' }],
   });
+  const form = [...document.querySelectorAll('.velo form')].pop();
+  const el = form.elements;
+  // un campo se completa con lo leído si está vacío o si el usuario no lo escribió (p. ej., el N.° de adenda que trae 1)
+  for (const c of form.querySelectorAll('input, select')) c.addEventListener('input', () => { c.dataset.tocado = '1'; });
+  if (previo.clave) el.clave.dataset.tocado = '1';
+  // clave automática con los nombres (iniciales que no se repitan); si el usuario la escribe, se respeta
+  let pedido = 0;
+  const proponerClave = async () => {
+    if (el.clave.dataset.tocado) return;
+    const nombres = el.nombres.value.trim(); const n = ++pedido;
+    if (nombres.length < 5) { el.clave.value = ''; return; }
+    try { const r = await api('POST', '/profesionales/sugerir-clave', { nombres }); if (n === pedido && !el.clave.dataset.tocado) { el.clave.value = r.clave || ''; el.clave.dispatchEvent(new Event('rp-valor')); } } catch { /* se genera al registrar */ }
+  };
+  let espera = null;
+  el.nombres.addEventListener('input', () => { clearTimeout(espera); espera = setTimeout(proponerClave, 350); });
+  if (!el.clave.value && el.nombres.value) proponerClave();
+  // la adenda o el contrato completa el formulario (módulo común con «Registrar adenda»)
+  const lectura = conDoc ? enlazarLecturaDocumento({
+    form, archivo: el.__doc, estado: form.querySelector('#rp-lectura'), campos: CAMPOS_DOC, previo: archivoPrevio,
+    ruta: `/proyectos/${p.proyecto_id}/profesionales/leer-documento`, rotulo: 'la adenda o el contrato',
+    alLeer: (r, marcar, completados) => {
+      if (r.clave && !el.clave.dataset.tocado) { el.clave.value = r.clave; marcar(el.clave); } else if (completados.includes('Nombres y apellidos')) proponerClave();
+    },
+    alUsar: (nombre) => { if (nombre === 'nombres') { delete el.clave.dataset.tocado; proponerClave(); } },
+  }) : null;
+  const archivoDocActual = () => (lectura ? lectura.archivo() : null);
+  const r = await promesa;
   if (r.valor !== 'ok') return false;
+  const archivoDoc = archivoDocActual();
   const archivoOS = os ? r.form.elements.__os.files[0] : null;
   const archivoTDR = p.con_tdr ? r.form.elements.__tdr.files[0] : null;
-  const datos = { ...r.datos }; delete datos.__os; delete datos.__tdr;
+  const datos = { ...r.datos }; delete datos.__os; delete datos.__tdr; delete datos.__doc;
   const faltan = [os && !archivoOS ? 'la Orden de Servicio' : null, p.con_tdr && !archivoTDR ? 'los Términos de Referencia' : null].filter(Boolean);
-  if (faltan.length) { aviso(`Adjunte ${faltan.join(' y ')} (PDF) para registrar al profesional`, 'error'); return registrarProfesional(p, datos); }
+  if (faltan.length) { aviso(`Adjunte ${faltan.join(' y ')} (PDF) para registrar al profesional`, 'error'); return registrarProfesional(p, datos, archivoDoc); }
   try {
-    const n = await api('POST', `/proyectos/${p.proyecto_id}/profesionales`, datos);
+    let n;
+    try { n = await api('POST', `/proyectos/${p.proyecto_id}/profesionales`, datos); } catch (err) {
+      // la línea base tiene actividades de este profesional: el registro se completa solo si se le asignan
+      if (!(err.estado === 409 && err.datos && err.datos.requiereLineaBase)) throw err;
+      const elegidas = await elegirLineaBaseAlRegistrar(datos.nombres, err.datos.actividades || []);
+      if (!elegidas) { aviso('El profesional no se registró: asígnele sus actividades de la línea base para completar su registro', 'error'); return registrarProfesional(p, datos, archivoDoc); }
+      n = await api('POST', `/proyectos/${p.proyecto_id}/profesionales`, { ...datos, linea_base: elegidas });
+    }
     const pendientes = [];
     if (archivoOS) { try { await subirPdf(n.contrato.contrato_id, 'documento', archivoOS); } catch (e) { pendientes.push(`Orden de Servicio (${e.message})`); } }
     if (archivoTDR) { try { await subirPdf(n.contrato.contrato_id, 'tdr', archivoTDR); } catch (e) { pendientes.push(`Términos de Referencia (${e.message})`); } }
-    aviso(`${n.consultor.nombres} registrado en ${p.codigo}`, 'exito');
-    if (pendientes.length) aviso(`No se pudo adjuntar: ${pendientes.join('; ')}. Adjúntelo desde la lista de profesionales del proyecto.`, 'error');
-    return true;
-  } catch (err) { fallo(err); return registrarProfesional(p, datos); }
+    // la adenda leída queda como documento de la adenda registrada; sin adenda (o si era el contrato), como documento del contrato
+    if (archivoDoc) {
+      try {
+        if (n.adenda) {
+          await subirPdfAdenda(n.adenda.adenda_id, archivoDoc, `Documento de la adenda adjuntado al registrar al profesional ${n.consultor.clave}`);
+        } else await subirPdf(n.contrato.contrato_id, 'documento', archivoDoc);
+      } catch (e) { pendientes.push(`${n.adenda ? 'adenda' : 'contrato'} (${e.message})`); }
+    }
+    aviso(`${n.consultor.nombres} registrado en ${p.codigo} con la clave ${n.consultor.clave}${n.linea_base_asignada ? ` y ${n.linea_base_asignada} actividad(es) de la línea base` : ''}`, 'exito');
+    if (pendientes.length) aviso(`No se pudo adjuntar: ${pendientes.join('; ')}. Adjúntelo desde la lista de profesionales o desde Contratos y adendas.`, 'error');
+    return n.linea_base_asignada ? 'LB_ASIGNADA' : true;
+  } catch (err) { fallo(err); return registrarProfesional(p, datos, archivoDoc); }
+}
+
+/**
+ * Paso obligatorio del registro en un proyecto con línea base: las actividades abiertas y sin asignar cuyo responsable
+ * en el documento es el profesional. Se asignan en la misma operación del registro; sin ellas no se registra.
+ * Devuelve [{ entregable_id, revision }] o null si el usuario vuelve al formulario.
+ */
+async function elegirLineaBaseAlRegistrar(nombres, actividades) {
+  const filas = actividades.map((e) => `<tr><td><input type="checkbox" name="lb_${e.entregable_id}" checked aria-label="${esc(e.requerimiento_codigo || e.edt)}"></td>
+    <td class="num">${esc(e.requerimiento_codigo || e.edt)}</td><td class="desc">${esc(e.nombre)}${e.requerimiento_nombre ? `<br><small class="mut2">${esc(e.requerimiento_nombre)}</small>` : ''}</td><td>${insigniaSit(sitDe(e), true)}</td><td>${esc(e.responsable || '—')}</td></tr>`).join('');
+  for (;;) {
+    const r = await modal({
+      titulo: 'Actividades de la línea base del profesional', ancho: 900,
+      contenido: `<p style="margin:0 0 6px">La línea base del proyecto tiene <b>${actividades.length}</b> actividad(es) cuyo responsable es <b>${esc(nombres)}</b>. Para completar su registro deben quedar asignadas: revise y desmarque solo las que no le correspondan.</p>
+        <div class="tabla-env" style="max-height:360px;overflow:auto"><table><thead><tr><th><span class="sr">Asignar</span></th><th>Código</th><th>Actividad de la línea base</th><th>Situación</th><th>Responsable (documento)</th></tr></thead><tbody>${filas}</tbody></table></div>`,
+      botones: [{ texto: 'Volver al formulario', valor: null }, { texto: 'Asignar y registrar', clase: 'prim', valor: 'ok' }],
+    });
+    if (r.valor !== 'ok') return null;
+    const elegidas = actividades.filter((e) => r.datos[`lb_${e.entregable_id}`] === 1).map((e) => ({ entregable_id: e.entregable_id, revision: e.revision }));
+    if (elegidas.length) return elegidas;
+    aviso('Elija al menos una actividad: el registro se completa con la línea base del profesional', 'error');
+  }
 }
 
 // ---------------------------------------------------------------- lista de proyectos (una ficha por proyecto, sin desplazamiento horizontal)
 function cifraPeriodo(p) {
-  if (!p.fecha_inicio) return '<div class="pry-cifra doble"><span class="ov">Periodo</span><b>Por definir</b><small class="pry-alerta">Indique el inicio y el plazo con «Editar»</small></div>';
+  // db/23: la fecha de registro es independiente del inicio (que puede registrarse después)
+  const reg = p.fecha_registro ? ` · registrado el ${fecha(p.fecha_registro)}` : '';
+  if (!p.fecha_inicio) return `<div class="pry-cifra doble"><span class="ov">Periodo${reg}</span><b>Inicio por registrar</b><small class="pry-alerta">Indique el inicio y el plazo con «Editar»</small></div>`;
   const plazo = plazoDe(p);
-  if (!plazo || plazo < 1) return `<div class="pry-cifra doble"><span class="ov">Periodo</span><b>Desde el ${fecha(p.fecha_inicio)}</b><small class="pry-alerta">Falta el plazo para calcular el fin: indíquelo con «Editar»</small></div>`;
+  if (!plazo || plazo < 1) return `<div class="pry-cifra doble"><span class="ov">Periodo${reg}</span><b>Desde el ${fecha(p.fecha_inicio)}</b><small class="pry-alerta">Falta el plazo para calcular el fin: indíquelo con «Editar»</small></div>`;
   const hoy = aDiaN(hoyCorte()); const ini = aDiaN(p.fecha_inicio); const fin = aDiaN(p.fecha_fin);
   const corrido = Math.min(plazo, Math.max(0, hoy - ini + 1)); const pct = Math.round((corrido * 100) / plazo);
   const terminado = ['CONCLUIDO', 'CERRADO', 'ANULADO'].includes(p.estado);
   const txt = terminado ? 'Proyecto terminado' : hoy < ini ? `Empieza en ${ini - hoy} día(s)` : hoy <= fin ? `Día ${corrido} de ${plazo} · quedan ${fin - hoy}` : `Plazo vencido hace ${hoy - fin} día(s)`;
-  return `<div class="pry-cifra doble"><span class="ov">Periodo · ${plazo} días calendario</span><b>${fecha(p.fecha_inicio)} – ${fecha(p.fecha_fin)}</b>
+  return `<div class="pry-cifra doble"><span class="ov">Periodo · ${plazo} días calendario${reg}</span><b>${fecha(p.fecha_inicio)} – ${fecha(p.fecha_fin)}</b>
     <div class="pry-tiempo${!terminado && hoy > fin ? ' vencido' : ''}" role="img" aria-label="Transcurrido el ${pct} % del plazo"><i style="width:${terminado ? 100 : pct}%"></i></div><small>${txt}</small></div>`;
 }
 
@@ -391,10 +478,10 @@ export async function vistaProyectos(el) {
   const pintar = async () => {
     const lista = await cargarProyectos();
     pintarSelectorProyecto();
-    titulo('Proyectos', lista.length ? `${lista.length} proyecto${lista.length === 1 ? '' : 's'} registrado${lista.length === 1 ? '' : 's'} · documentos, periodo, equipo y profesionales de cada uno` : 'Cada proyecto se registra con su Orden de Servicio y sus TDR');
+    titulo('Proyectos', lista.length ? `${lista.length} proyecto${lista.length === 1 ? '' : 's'} registrado${lista.length === 1 ? '' : 's'} · documentos, periodo, equipo y profesionales de cada uno` : 'Proyecto continuo (con línea base) o inmediato (con su Orden de Servicio y sus TDR)');
     accionesCabecera(puede('ADMIN') ? `<button class="btn prim" id="b-nuevo-proy" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> Registrar proyecto</button>` : '');
     el.innerHTML = lista.length ? `<div class="pry-lista">${lista.map(fichaProyecto).join('')}</div>`
-      : `<div class="tarjeta pry-vacio">${ICONOS.adendas}<h2>Aún no hay proyectos</h2><p class="mut">Registre el primero con su Orden de Servicio y sus Términos de Referencia: el sistema lee los documentos y propone el plazo, el nombre, el objetivo y la descripción.</p>
+      : `<div class="tarjeta pry-vacio">${ICONOS.adendas}<h2>Aún no hay proyectos</h2><p class="mut">Al registrarlo elija el tipo: <b>continuo</b>, si continúa uno anterior (con sus datos y su línea base), o <b>inmediato</b> (con su Orden de Servicio y sus Términos de Referencia). En ambos casos el asistente lee los documentos y propone lo que encuentra.</p>
         ${puede('ADMIN') ? '<button class="btn prim" type="button" data-nuevo>Registrar el primer proyecto</button>' : '<p class="mut2">Los proyectos los registra el Director OTI.</p>'}</div>`;
     // «Ver más» solo cuando la descripción no cabe en cinco líneas
     el.querySelectorAll('.pry-desc').forEach((d) => {
@@ -421,7 +508,8 @@ export async function vistaProyectos(el) {
     el.querySelectorAll('[data-prof]').forEach((b) => {
       b.onclick = async () => {
         const p = buscar(b.dataset.prof);
-        if (await (p.modalidad === 'ORDEN_SERVICIO' ? registrarOrdenServicio(p) : registrarProfesional(p))) { await ofrecerAsignacion(p); pintar(); }
+        const hecho = await (p.modalidad === 'ORDEN_SERVICIO' ? registrarOrdenServicio(p) : registrarProfesional(p));
+        if (hecho) { if (hecho !== 'LB_ASIGNADA') await ofrecerAsignacion(p); pintar(); }
       };
     });
     const ir = (id, hash) => { fijarProyecto(id); pintarSelectorProyecto(); location.hash = hash; };

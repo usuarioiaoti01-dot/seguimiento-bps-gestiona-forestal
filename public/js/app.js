@@ -6,6 +6,7 @@ import { vistaSeguimiento } from './vistas/seguimiento.js';
 import { vistaAdendas } from './vistas/adendas.js';
 import { vistaFormular } from './vistas/formulacion.js';
 import { vistaLineaBase } from './vistas/lineabase.js';
+import { vistaCotejo } from './vistas/cotejo.js';
 import { vistaBitacora } from './vistas/bitacora.js';
 import { vistaConfiguracion } from './vistas/configuracion.js';
 import { vistaProyectos, cargarProyectos, fijarProyecto, pintarSelectorProyecto } from './vistas/proyectos.js';
@@ -31,6 +32,7 @@ const RUTAS = [
   { patron: /^#\/adendas$/, vista: vistaAdendas, menu: 'adendas' },
   { patron: /^#\/formular(?:\/(\d+))?$/, vista: vistaFormular, menu: 'formular' },
   { patron: /^#\/linea-base$/, vista: vistaLineaBase, menu: 'lb' },
+  { patron: /^#\/proyectos\/(\d+)\/cotejo\/(\d+)$/, vista: vistaCotejo, menu: 'lb' }, // cotejo del plan de un profesional con su línea base
   { patron: /^#\/proyectos$/, vista: vistaProyectos, menu: 'proyectos' },
   { patron: /^#\/actualizar-archivo$/, vista: vistaActualizarArchivo, menu: 'actualizar' },
   { patron: /^#\/supervision$/, vista: vistaSupervision, menu: 'supervision' },
