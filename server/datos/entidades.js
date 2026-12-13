@@ -43,7 +43,9 @@ const ENTIDADES = {
     // y los campos del requerimiento: descripción (alcance), estado (CONCLUIDO, PENDIENTE, NO_COMPLETADO), lo realizado y lo pendiente
     columnas: ['consultor_id', 'proyecto_id', 'edt', 'nombre', 'descripcion', 'estado', 'realizado', 'pendiente', 'responsable', 'inicio_lb', 'fin_lb', 'avance_corte', 'fecha_corte_lb', 'situacion', 'situacion_oti', 'fuente', 'activo',
       // db/24: requerimiento de la matriz, tipo, estados tal como vienen, situación, avance inferido y hallazgos (JSON)
-      'requerimiento_codigo', 'requerimiento_nombre', 'requerimiento_grupo', 'tipo', 'estado_desarrollo', 'estado_revision', 'situacion_lb', 'avance_inferido', 'hallazgos'],
+      'requerimiento_codigo', 'requerimiento_nombre', 'requerimiento_grupo', 'tipo', 'estado_desarrollo', 'estado_revision', 'situacion_lb', 'avance_inferido', 'hallazgos',
+      // db/25: tareas de la actividad (JSON, lista de textos en el orden del documento)
+      'tareas'],
   },
   // db/17: entregables del TDR de cada Orden de Servicio (plazo en días calendario desde la notificación)
   entregable_servicio: {

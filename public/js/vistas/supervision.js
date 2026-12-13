@@ -179,21 +179,42 @@ export async function vistaSupervision(el) {
     <section class="acc-seccion" aria-labelledby="t-sup-av"><div class="acc-seccion-cab"><h2 id="t-sup-av">Avance de las actividades por profesional <span class="acc-cuenta">${enServicio.length}</span></h2><span class="mut2">Lo atrasado primero · el avance esperado lo calcula el sistema con el plan aprobado</span></div>
       ${enServicio.map(tarjetaProfesional).join('') || '<div class="tarjeta"><div class="cuerpo vacio">El proyecto aún no tiene profesionales en servicio.</div></div>'}</section>
     ${puedeEd ? `<div class="tarjeta" id="t-parte"><div class="cab"><div><h2 id="tit-parte">REGISTRAR PARTE DE SUPERVISIÓN</h2><span class="mut2" id="sub-parte">Lo revisado con el profesional, el avance que constató, incidencias, riesgos y evidencias</span></div><button type="button" class="btn prim" id="b-abrir-parte" aria-expanded="false" aria-controls="f-parte">Registrar parte</button></div><div class="cuerpo" id="c-form-parte" hidden>
-      <form id="f-parte" class="form" novalidate>
-        <div class="campo ancho" id="c-rect" hidden></div>
-        <div class="campo"><label for="sp-prof">Profesional</label><select id="sp-prof" name="consultor_id"><option value="">— Seleccione —</option>${opciones(enServicio.map((c) => [c.consultor_id, `${c.nombres} (${c.clave})`]))}</select></div>
-        <div class="campo" data-rect-campo="fecha"><label for="sp-fecha">Fecha</label><input id="sp-fecha" type="date" name="fecha" value="${hoy()}" max="${hoy()}"></div>
-        <div class="campo ancho" id="c-prof-dia" hidden></div>
-        <div class="campo ancho" data-rect-campo="texto"><label for="sp-desc">Lo revisado o realizado en el día</label><textarea id="sp-desc" name="descripcion" maxlength="2000" placeholder="Ej.: Se revisó con el profesional el módulo de consultas; quedan pendientes las pruebas de integración"></textarea></div>
-        <div class="campo ancho sup-notas" data-rect-campo="notas">
-          <div class="campo"><label for="sp-inc">Incidencias (opcional)</label><textarea id="sp-inc" name="incidencias" maxlength="1000" placeholder="Hechos que afectaron el trabajo del día"></textarea></div>
-          <div class="campo"><label for="sp-rie">Riesgos (opcional)</label><textarea id="sp-rie" name="riesgos" maxlength="1000" placeholder="Lo que podría afectar el plazo o la calidad"></textarea></div>
+      <form id="f-parte" class="sp-form" novalidate>
+        <div class="sp-principal">
+        <div id="c-rect" hidden></div>
+        <section class="sp-paso" aria-labelledby="sp-t1"><header class="sp-paso-cab"><span class="sp-n" aria-hidden="true"></span><div><h3 id="sp-t1">Profesional y fecha</h3><small>A quién supervisó y qué día; debajo verá lo que él registró ese día</small></div></header>
+          <div class="sp-fila">
+            <div class="campo"><label for="sp-prof">Profesional</label><select id="sp-prof" name="consultor_id"><option value="">— Seleccione —</option>${opciones(enServicio.map((c) => [c.consultor_id, `${c.nombres} (${c.clave})`]))}</select></div>
+            <div class="campo" data-rect-campo="fecha"><label for="sp-fecha">Fecha</label><div class="sp-fecha"><input id="sp-fecha" type="date" name="fecha" value="${hoy()}" max="${hoy()}"><button type="button" class="chip-fecha" data-dias-atras="0">Hoy</button><button type="button" class="chip-fecha" data-dias-atras="1">Ayer</button></div></div>
+          </div>
+          <div class="campo" id="c-just" hidden><label for="sp-just">Justificación del registro tardío <span class="etq-oblig">· obligatoria</span></label><textarea id="sp-just" name="justificacion" maxlength="500" placeholder="El parte es de hace más de 3 días hábiles: explique por qué se registra recién (mínimo 10 caracteres)"></textarea></div>
+          <div id="c-prof-dia" hidden></div>
+        </section>
+        <section class="sp-paso" data-rect-campo="texto" aria-labelledby="sp-t2"><header class="sp-paso-cab"><span class="sp-n" aria-hidden="true"></span><div><h3 id="sp-t2">Lo revisado en el día</h3><small>Qué revisó con el profesional, qué encontró y qué queda pendiente</small></div></header>
+          <div class="campo"><label for="sp-desc" class="solo-lector">Lo revisado o realizado en el día</label><textarea id="sp-desc" name="descripcion" maxlength="2000" rows="4" placeholder="Ej.: Se revisó con el profesional el módulo de consultas; quedan pendientes las pruebas de integración"></textarea><small class="sp-cuenta mut2" id="sp-cuenta" aria-live="polite"></small></div>
+        </section>
+        <section class="sp-paso" data-rect-campo="avance" aria-labelledby="sp-t3"><header class="sp-paso-cab"><span class="sp-n" aria-hidden="true"></span><div><h3 id="sp-t3">Avance que constató</h3><small>Agregue solo las actividades cuyo avance revisó; las demás no cambian</small></div></header>
+          <div id="c-avance"><span class="mut2">Elija al profesional para ver las actividades de su plan aprobado.</span></div>
+        </section>
+        <section class="sp-paso" data-rect-campo="notas" aria-labelledby="sp-t4"><header class="sp-paso-cab"><span class="sp-n" aria-hidden="true"></span><div><h3 id="sp-t4">Incidencias y riesgos <span class="sp-opc">opcional</span></h3><small>Lo que afectó el día y lo que podría afectar el plazo o la calidad</small></div></header>
+          <div class="sup-notas">
+            <div class="campo sp-nota inc"><label for="sp-inc">Incidencias</label><textarea id="sp-inc" name="incidencias" maxlength="1000" placeholder="Hechos que afectaron el trabajo del día"></textarea></div>
+            <div class="campo sp-nota rie"><label for="sp-rie">Riesgos</label><textarea id="sp-rie" name="riesgos" maxlength="1000" placeholder="Lo que podría afectar el plazo o la calidad"></textarea></div>
+          </div>
+        </section>
+        <section class="sp-paso" data-rect-campo="evid" aria-labelledby="sp-t5"><header class="sp-paso-cab"><span class="sp-n" aria-hidden="true"></span><div><h3 id="sp-t5">Evidencias <span class="sp-opc">opcional</span></h3><small>PDF, JPG, PNG, Word o Excel · hasta 10 archivos de 15 MB</small></div></header>
+          <input id="sp-evid" type="file" name="evidencias" multiple accept=".pdf,.jpg,.jpeg,.png,.docx,.xlsx,application/pdf,image/jpeg,image/png" class="visual-oculto">
+          <label for="sp-evid" class="sp-zona" id="sp-zona"><b>Arrastre aquí los archivos</b><span>o pulse para elegirlos</span></label>
+          <ul class="sp-archivos" id="sp-archivos"></ul>
+        </section>
         </div>
-        <div class="campo ancho" id="c-just" hidden><label for="sp-just">Justificación del registro tardío</label><textarea id="sp-just" name="justificacion" maxlength="500" placeholder="Obligatoria si el parte es de hace más de 3 días hábiles"></textarea></div>
-        <div class="campo ancho" id="c-avance" data-rect-campo="avance"><span class="mut2">Elija al profesional para ver las actividades de su plan aprobado.</span></div>
-        <div class="campo ancho" data-rect-campo="evid"><label for="sp-evid">Evidencias (PDF, JPG, PNG, Word o Excel; hasta 10 de 15 MB)</label><input id="sp-evid" type="file" name="evidencias" multiple accept=".pdf,.jpg,.jpeg,.png,.docx,.xlsx,application/pdf,image/jpeg,image/png"></div>
-        <p class="reg-error campo ancho" id="sp-error" role="alert" hidden></p>
-        <div class="campo ancho"><div class="acciones"><button type="button" class="btn" id="b-cancelar-rect" hidden>Cancelar la rectificación</button><button type="button" class="btn" id="b-cerrar-parte">Cerrar</button><button type="submit" class="btn prim" id="b-enviar-parte">Registrar parte</button></div></div>
+        <aside class="sp-resumen" aria-labelledby="sp-tr">
+          <h3 id="sp-tr">Resumen del parte</h3>
+          <ul class="sp-check" id="sp-check"></ul>
+          <p class="reg-error" id="sp-error" role="alert" hidden></p>
+          <div class="sp-acciones"><button type="submit" class="btn prim" id="b-enviar-parte">Registrar parte</button><button type="button" class="btn" id="b-cancelar-rect" hidden>Cancelar la rectificación</button><button type="button" class="btn" id="b-cerrar-parte">Cerrar</button></div>
+          <p class="mut2 sp-nota-pie">El parte no se modifica una vez registrado: se corrige con otro que lo rectifica.</p>
+        </aside>
       </form></div></div>` : `<div class="tarjeta"><div class="vacio">${p.estado !== 'EN_EJECUCION' ? 'El proyecto no está en ejecución: no recibe partes diarios.' : 'Solo el equipo del proyecto registra partes diarios; usted puede consultarlos.'}</div></div>`}
     <div class="tarjeta" id="t-bitacora"><div class="cab"><div><h2>BITÁCORA DE SUPERVISIÓN</h2><span class="mut2" id="bit-resumen"></span></div>
       <div class="sup-filtros"><div class="segmentado" role="group" aria-label="Filtrar por autor">${[['', 'Todos'], ['EQUIPO', 'Del equipo'], ['PROFESIONAL', 'Del profesional']].map(([v, t]) => `<button type="button" data-autor="${v}" aria-pressed="${filtro.autor === v}">${t}</button>`).join('')}</div>
@@ -355,7 +376,56 @@ export async function vistaSupervision(el) {
     error('');
   };
 
+  // ---- presentación del formulario (rediseño 02/12/2026): fecha rápida, contador, zona de evidencias y resumen
+  const MAX_EVID = 10;
+  const pintarArchivos = () => {
+    const ul = form.querySelector('#sp-archivos'); const inp = form.elements.evidencias;
+    const lista = [...(inp.files || [])];
+    ul.innerHTML = lista.map((a, i) => `<li class="${a.size > MAX_ARCHIVO || i >= MAX_EVID ? 'excede' : ''}"><span class="sp-arch-n">${esc(a.name)}</span><small>${a.size > MAX_ARCHIVO ? 'supera 15 MB' : i >= MAX_EVID ? 'excede el máximo de 10' : `${Math.max(1, Math.round(a.size / 1024))} KB`}</small><button type="button" class="btn-icono" data-quitar-arch="${i}" aria-label="Quitar ${esc(a.name)}" title="Quitar">✕</button></li>`).join('');
+    ul.querySelectorAll('[data-quitar-arch]').forEach((b) => { b.onclick = () => { const dt = new DataTransfer(); lista.forEach((x, k) => { if (k !== Number(b.dataset.quitarArch)) dt.items.add(x); }); inp.files = dt.files; pintarArchivos(); resumen(); }; });
+  };
+  const resumen = () => {
+    const ul = form.querySelector('#sp-check'); if (!ul) return;
+    const sel = form.elements.consultor_id; const prof = sel.value ? sel.options[sel.selectedIndex].textContent : '';
+    const fe = form.elements.fecha.value; const desc = form.elements.descripcion.value.trim().length;
+    const conAv = elegidas.filter((x) => x.av !== '').length; const sinAv = elegidas.length - conAv;
+    const nArch = (form.elements.evidencias.files || []).length;
+    const tardio = !form.querySelector('#c-just').hidden; const just = form.elements.justificacion.value.trim().length;
+    const ops = rectifica ? [...form.querySelectorAll('[data-rect]')].filter((x) => x.checked).map((x) => x.dataset.rect) : null;
+    const mot = rectifica && form.elements.motivo_rectificacion ? form.elements.motivo_rectificacion.value.trim().length : 0;
+    const li = (estadoItem, titulo, valor) => `<li class="${estadoItem}"><span class="sp-ico" aria-hidden="true">${estadoItem === 'ok' ? '✓' : estadoItem === 'falta' ? '●' : '–'}</span><span><b>${titulo}</b><small>${valor}</small></span></li>`;
+    ul.innerHTML = [
+      rectifica ? li(ops.length && mot >= 5 ? 'ok' : 'falta', `Rectifica el parte N.° ${rectifica}`, !ops.length ? 'Marque qué desea rectificar' : mot < 5 ? 'Indique el motivo (mínimo 5 caracteres)' : `${plural(ops.length, 'aspecto', 'aspectos')} a corregir`) : '',
+      li(prof ? 'ok' : 'falta', 'Profesional', prof ? esc(prof) : 'Elija al profesional'),
+      li(fe ? (tardio && just < 10 ? 'falta' : 'ok') : 'falta', 'Fecha', fe ? `${rotuloDia(fe)}/${fe.slice(0, 4)}${fe === hoy() ? ' · hoy' : ''}${tardio ? (just < 10 ? ' · justifique el registro tardío' : ' · registro tardío justificado') : ''}` : 'Indique la fecha'),
+      li(desc >= 10 ? 'ok' : 'falta', 'Lo revisado', desc >= 10 ? `${desc} caracteres` : `Describa lo revisado (mínimo 10 caracteres${desc ? `; lleva ${desc}` : ''})`),
+      li(sinAv ? 'falta' : conAv ? 'ok' : 'opc', 'Avance constatado', sinAv ? `Falta el avance de ${plural(sinAv, 'actividad', 'actividades')}` : conAv ? plural(conAv, 'actividad', 'actividades') : 'Ninguna actividad (opcional)'),
+      li(form.elements.incidencias.value.trim() || form.elements.riesgos.value.trim() ? 'ok' : 'opc', 'Incidencias y riesgos', [form.elements.incidencias.value.trim() && 'con incidencias', form.elements.riesgos.value.trim() && 'con riesgos'].filter(Boolean).join(' · ') || 'Sin registrar (opcional)'),
+      li(nArch ? 'ok' : 'opc', 'Evidencias', nArch ? plural(nArch, 'archivo') : 'Sin archivos (opcional)'),
+    ].join('');
+    const c = form.querySelector('#sp-cuenta'); if (c) c.textContent = `${form.elements.descripcion.value.length} / 2000${desc < 10 ? ' · mínimo 10 caracteres' : ''}`;
+  };
+  let resumenPend = false;
+  const pedirResumen = () => { if (resumenPend) return; resumenPend = true; requestAnimationFrame(() => { resumenPend = false; resumen(); }); };
+
   if (form) {
+    form.addEventListener('input', pedirResumen);
+    form.addEventListener('change', pedirResumen);
+    form.addEventListener('click', pedirResumen);
+    form.addEventListener('reset', () => setTimeout(() => { pintarArchivos(); resumen(); }, 0));
+    form.elements.evidencias.addEventListener('change', pintarArchivos);
+    form.querySelectorAll('[data-dias-atras]').forEach((b) => {
+      b.onclick = () => { const f = new Date(`${hoy()}T00:00:00Z`); f.setUTCDate(f.getUTCDate() - Number(b.dataset.diasAtras)); form.elements.fecha.value = f.toISOString().slice(0, 10); form.elements.fecha.dispatchEvent(new Event('change', { bubbles: true })); };
+    });
+    const zona = form.querySelector('#sp-zona');
+    ['dragenter', 'dragover'].forEach((t) => zona.addEventListener(t, (ev) => { ev.preventDefault(); zona.classList.add('encima'); }));
+    ['dragleave', 'drop'].forEach((t) => zona.addEventListener(t, () => zona.classList.remove('encima')));
+    zona.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      const dt = new DataTransfer(); [...(form.elements.evidencias.files || []), ...(ev.dataTransfer.files || [])].forEach((x) => dt.items.add(x));
+      form.elements.evidencias.files = dt.files; form.elements.evidencias.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    resumen();
     el.querySelector('#b-abrir-parte').onclick = () => abrirForm(true);
     el.querySelector('#b-cerrar-parte').onclick = () => { salirRectificacion(); abrirForm(false); };
     form.elements.consultor_id.addEventListener('change', pintarAvance);

@@ -106,6 +106,30 @@ test('almacén: valida el contenido, versiona, guarda la huella y nunca deja arc
   assert.equal(otra.vigente('TDR', 'contrato', 7).documento_id, v1.documento_id);
 });
 
+test('almacén: si la base se reinició con el servicio en marcha (la versión anterior ya no existe), relee el índice y guarda', async () => {
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'sgf-alm-'));
+  const repo = crearRepositorioMemoria({ semilla });
+  const alm = crearAlmacen({ repo, raices: { ALMACEN: raiz }, resolverProyecto: async () => 1 });
+  await alm.cargar();
+  const base = { tipo: 'ADENDA', entidad: 'adenda', entidad_id: 1, consultor_id: 3 };
+  const v1 = await alm.guardar({ ...base, buffer: PDF, nombre: 'adenda-02.pdf' }, ctxSistema);
+  // la base se vacía por fuera (reinicio) y, como SQL Server, rechaza una referencia a un documento que ya no existe
+  const borrados = new Set([v1.documento_id]);
+  const crear = repo.crear.bind(repo);
+  repo.crear = async (ent, fila, o) => {
+    if (ent === 'documento' && borrados.has(fila.reemplaza_id)) throw new Error('The INSERT statement conflicted with the FOREIGN KEY SAME TABLE constraint "FK_documento_reemplaza"');
+    return crear(ent, fila, o);
+  };
+  const listar = repo.listarDocumentos.bind(repo);
+  repo.listarDocumentos = async () => (await listar()).filter((d) => !borrados.has(d.documento_id));
+  const nuevo = await alm.guardar({ ...base, buffer: Buffer.concat([PDF, Buffer.from('%nuevo')]), nombre: 'adenda-02 (nueva).pdf' }, ctxSistema);
+  assert.deepEqual([nuevo.version, nuevo.reemplaza_id], [1, null], 'se guarda como primera versión');
+  assert.equal(alm.vigente('ADENDA', 'adenda', 1).documento_id, nuevo.documento_id);
+  // otro error de la base no se oculta
+  repo.crear = async () => { throw new Error('base caída'); };
+  await assert.rejects(alm.guardar({ ...base, buffer: Buffer.concat([PDF, Buffer.from('%x')]) }, ctxSistema), /base caída/);
+});
+
 test('migración: indexa los archivos de las carpetas anteriores sin moverlos y es idempotente', () => {
   const { execFileSync } = require('child_process');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sgf-mig-'));

@@ -45,7 +45,8 @@ export const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&a
 export const ff = (s) => (s ? String(s).slice(0, 10).split('-').reverse().join('/') : '—');
 export const ffc = (s) => { if (!s) return '—'; const [, m, d] = String(s).slice(0, 10).split('-'); return `${d}/${m}`; };
 export const fh = (s) => { if (!s) return '—'; const d = new Date(s); return Number.isNaN(d.getTime()) ? String(s) : d.toLocaleString('es-PE', { dateStyle: 'short', timeStyle: 'short' }); };
-export const pct = (n) => (n === null || n === undefined ? '—' : `${Math.round(Number(n) * 10) / 10} %`);
+// coma decimal en los textos (81,8 %), como el resto de la interfaz
+export const pct = (n) => (n === null || n === undefined ? '—' : `${String(Math.round(Number(n) * 10) / 10).replace('.', ',')} %`);
 export const dia = (s) => Math.round(Date.parse(`${String(s).slice(0, 10)}T00:00:00Z`) / 86400000);
 // Perfiles: PROFESIONAL (1) < JEFE_PROYECTO (2) < ADMIN (3). LECTOR y EDITOR son alias de nivel (1 y 2) que usan las vistas.
 const NIVEL = { PROFESIONAL: 1, LECTOR: 1, JEFE_PROYECTO: 2, EDITOR: 2, ADMIN: 3 };

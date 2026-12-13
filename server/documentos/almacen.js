@@ -105,7 +105,16 @@ function crearAlmacen({ repo, raices, resolverProyecto = async () => null }) {
   async function crearFila(fila, ctx, e) {
     const motivo = ctx.motivo || `Documento ${fila.tipo}: ${fila.nombre_original}`;
     const opts = { usuario: ctx.usuario, motivo, origen: ctx.origen || 'UI', consultor_id: e.consultor_id ?? null };
-    const nueva = ctx.tx ? await ctx.tx.crear('documento', fila, opts) : await repo.crear('documento', fila, opts);
+    const crear = (x) => (ctx.tx ? ctx.tx.crear('documento', x, opts) : repo.crear('documento', x, opts));
+    let nueva;
+    try { nueva = await crear(fila); } catch (err) {
+      // El índice en memoria quedó desactualizado (p. ej., la base se reinició con el servicio en marcha y los ids
+      // volvieron a empezar): la versión «anterior» ya no existe. Se relee el índice y se reintenta una vez.
+      if (ctx.tx || !fila.reemplaza_id || !/FK_documento_reemplaza/i.test(String(err && err.message))) throw err;
+      await cargar();
+      const previa = e.reemplazar === false ? null : vigente(fila.tipo, fila.entidad, fila.entidad_id);
+      nueva = await crear({ ...fila, version: previa ? previa.version + 1 : 1, reemplaza_id: previa ? previa.documento_id : null });
+    }
     indexar(nueva);
     return nueva;
   }

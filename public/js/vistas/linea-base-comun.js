@@ -24,6 +24,13 @@ export const TIPO = { ANALISIS: ['Análisis', 'var(--today-fill)', 'var(--today)
 export const sitDe = (e) => e.situacion_lb || ({ CONCLUIDO: 'CONCLUIDO', PENDIENTE: 'EN_DESARROLLO', NO_COMPLETADO: 'POR_INICIAR' })[e.estado] || 'POR_INICIAR';
 export const estiloSit = (s) => `background:${SIT[s].bg};color:${SIT[s].fg}`;
 export const insigniaSit = (s, corto = false) => `<span class="badge" style="${estiloSit(s)}">${esc(corto ? SIT[s].corto : SIT[s].l)}</span>`;
+/** Tareas de la actividad (db/25), plegadas: «N tareas» y al abrir la lista en el orden del documento (cada tarea conserva su numeración). */
+export function listaTareas(e, abierta = false) {
+  const t = Array.isArray(e && e.tareas) ? e.tareas : [];
+  if (!t.length) return '';
+  return `<details class="lb-tareas"${abierta ? ' open' : ''} style="font-size:12px;line-height:17px"><summary style="cursor:pointer;color:var(--brand-ink);font-weight:600">${t.length} ${t.length === 1 ? 'tarea' : 'tareas'}</summary>
+    <ul style="margin:4px 0 0;padding-left:18px;list-style:disc;display:flex;flex-direction:column;gap:3px;color:var(--ink)">${t.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>`;
+}
 export const insigniaTipo = (t) => { const x = TIPO[t] || TIPO.DESARROLLO; return `<span class="badge" style="background:${x[1]};color:${x[2]}">${x[0]}</span>`; };
 
 /** Qué implica la actividad para el plan de trabajo del profesional. */

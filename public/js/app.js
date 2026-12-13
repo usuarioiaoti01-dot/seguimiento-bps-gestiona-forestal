@@ -255,7 +255,16 @@ async function cargarSemaforos() {
   if (esProfesional()) return;
   try { guardarSemaforos(await api('GET', '/portafolio')); } catch { /* el menú queda con «–» */ }
 }
+// El avance y el semáforo del menú se vuelven a leer al navegar (cada 15 s como máximo) y al instante cuando una acción
+// refresca la aplicación (p. ej., aprobar el plan): antes se leían una sola vez al ingresar y quedaban desactualizados.
+let semaforosLeidos = 0;
+function refrescarSemaforos(forzar = false) {
+  if (esProfesional() || (!forzar && Date.now() - semaforosLeidos < 15000)) return;
+  semaforosLeidos = Date.now();
+  cargarSemaforos();
+}
 function guardarSemaforos(portafolio) {
+  semaforosLeidos = Date.now();
   estado.semaforos = Object.fromEntries((portafolio.proyectos || []).map((p) => [p.proyecto_id, { semaforo: p.semaforo, terminado: p.terminado }]));
   estado.portafolio = Object.fromEntries((portafolio.proyectos || []).map((p) => [p.proyecto_id, p])); // tarjeta y etapas del proyecto en el menú
   pintarMenuProyectos();
@@ -442,8 +451,9 @@ async function enrutar() {
   }
   pintarCorte();
   cargarFranjaProfesional();
+  refrescarSemaforos();
 }
-window.sgfRefrescar = enrutar;
+window.sgfRefrescar = () => { refrescarSemaforos(true); return enrutar(); };
 
 async function iniciar() {
   try {

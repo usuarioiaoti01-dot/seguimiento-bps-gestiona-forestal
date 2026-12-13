@@ -795,6 +795,8 @@ async function crearApp() {
   app.post('/api/proyectos/leer-linea-base', seg.requiere('EDITOR'), h((req) => lineaBase.leer((req.body || {}).documento, ctx(req))));
   app.post('/api/proyectos/:id/linea-base', seg.requiere('EDITOR'), h((req) => lineaBase.registrar(req.params.id, req.body || {}, ctx(req))));
   app.post('/api/proyectos/:id/linea-base/asignar', seg.requiere('EDITOR'), h((req) => lineaBase.asignar(req.params.id, req.body || {}, ctx(req))));
+  // Separar una actividad de la línea base con varios requerimientos o responsables (Revisión de consistencia)
+  app.post('/api/linea-base/:id/separar', seg.requiere('EDITOR'), h((req) => lineaBase.separar(req.params.id, req.body || {}, ctx(req))));
   // Cotejo del plan de un profesional con su línea base (vista «Cotejo») y exclusión justificada de una actividad pendiente
   app.get('/api/proyectos/:id/cotejo/:consultor', seg.requiere('EDITOR'), h((req) => lineaBase.cotejo(req.params.id, req.params.consultor)));
   app.post('/api/proyectos/:id/cotejo/:consultor/exclusion', seg.requiere('EDITOR'), h((req) => lineaBase.excluir(req.params.id, req.params.consultor, req.body || {}, ctx(req))));
@@ -908,13 +910,19 @@ async function crearApp() {
   app.post('/api/ia/aplicar', seg.requiere('EDITOR'), h((req) => agente.aplicarPropuesta(req.body.propuesta_id, req.usuario)));
 
   // ------------------------------------------------------------ estáticos y errores
-  app.use(express.static(path.join(config.raiz, 'public'), { index: 'index.html', maxAge: config.produccion ? '1h' : 0 }));
+  // Interfaz: el navegador vuelve a validar cada archivo al abrir la aplicación (no-cache: responde 304 si no cambió),
+  // así un cambio publicado se ve sin Ctrl+F5. Antes, con max-age, el navegador seguía usando las pantallas anteriores
+  // (en producción, hasta una hora después de actualizar). Las imágenes y fuentes sí se guardan un día.
+  app.use(express.static(path.join(config.raiz, 'public'), {
+    index: 'index.html',
+    setHeaders: (res, ruta) => res.setHeader('Cache-Control', /\.(png|jpe?g|svg|webp|ico|woff2?)$/i.test(ruta) ? 'public, max-age=86400' : 'no-cache'),
+  }));
   app.use('/api', (req, res) => res.status(404).json({ error: 'Ruta no encontrada' }));
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, _next) => {
     const estado = err.estado || (err.status >= 400 && err.status < 500 ? err.status : 0) || (err.codigo === 'CICLO_DEPENDENCIAS' ? 400 : 500);
     if (estado >= 500) console.error('[error]', err);
-    res.status(estado).json({ error: estado >= 500 && config.produccion ? 'Error interno. Revise el registro del servidor.' : err.message, requiereMotivo: err.requiereMotivo, actual: err.actual, requiereLineaBase: err.requiereLineaBase, actividades: err.actividades });
+    res.status(estado).json({ error: estado >= 500 && config.produccion ? 'Error interno. Revise el registro del servidor.' : err.message, requiereMotivo: err.requiereMotivo, actual: err.actual, requiereLineaBase: err.requiereLineaBase, actividades: err.actividades, pendientes: err.pendientes });
   });
 
   return { app, repo, servicio, generarReporteCorreo };

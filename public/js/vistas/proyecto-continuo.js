@@ -4,7 +4,7 @@
 // tablas y del texto) y propone lo útil; nada se graba hasta confirmar. El proyecto inmediato sigue en proyectos.js.
 import { api, esc, ff, modal, aviso, fallo, opciones, ICONOS } from '../util.js';
 import { cargarProyectos, pintarSelectorProyecto } from './proyectos.js';
-import { SIT, ORDEN_SIT, GRUPOS_SIT, sitDe, estiloSit, insigniaSit, contarSit, enGrupo, porRequerimiento, responsableEs } from './linea-base-comun.js';
+import { SIT, ORDEN_SIT, GRUPOS_SIT, sitDe, estiloSit, insigniaSit, contarSit, enGrupo, porRequerimiento, responsableEs, listaTareas } from './linea-base-comun.js';
 
 const DIA = 86400000;
 const aDiaN = (s) => Math.floor(Date.parse(`${String(s).slice(0, 10)}T00:00:00Z`) / DIA);
@@ -70,7 +70,7 @@ export function tablaLineaBase(lista, lb = {}) {
         <input type="checkbox" data-req="${k}" aria-label="Incluir requerimiento ${esc(q.codigos)}"><b style="color:var(--brand-ink)">${esc(q.codigos)}</b><span style="font-weight:600;font-size:13px;line-height:18px">${esc(q.nombre)}</span><span class="mut2" style="font-size:12px">${plural(q.acts.length, 'actividad', 'actividades')}</span></div>
         ${q.acts.map((e) => { const n = lista.indexOf(e); const s = sitDe(e); const h = (e.hallazgos || []).length; return `<div data-fila-act="${n}" style="display:grid;grid-template-columns:28px minmax(0,1fr) 150px 170px 60px;gap:10px;align-items:center;padding:7px 12px 7px 50px;border-top:1px dashed var(--line);font-size:13px;line-height:18px">
           <input type="checkbox" data-act="${n}" data-de-req="${k}" ${e.__fuera ? '' : 'checked'} aria-label="Incluir actividad">
-          <span${h ? ` title="${esc(e.hallazgos.join(' · '))}"` : ''}>${h ? '<span style="color:var(--warn-ink);font-weight:700">▲ </span>' : ''}${esc(e.nombre)}</span>
+          <span style="display:flex;flex-direction:column;gap:3px"><span${h ? ` title="${esc(e.hallazgos.join(' · '))}"` : ''}>${h ? '<span style="color:var(--warn-ink);font-weight:700">▲ </span>' : ''}${esc(e.nombre)}</span>${listaTareas(e)}</span>
           <span class="mut2">${esc(e.responsable || '—')}</span><span>${insigniaSit(s, true)}</span>
           <span style="text-align:right;font-weight:600">${Math.round(Number(e.avance_corte ?? 0))} %${e.avance_inferido ? '*' : ''}</span></div>`; }).join('')}`).join('')}
       </div></div>
@@ -358,13 +358,19 @@ export async function asignarLineaBase(proyectoId, lb, profesionales, preelegido
   const prof = (pid) => profesionales.find((p) => p.consultor_id === Number(pid)) || {};
   const abiertas = lb.filter((e) => sitDe(e) !== 'CONCLUIDO');
   const suyas = (pid) => abiertas.filter((e) => e.consultor_id === Number(pid) || (e.sin_asignar && responsableEs(e.responsable, prof(pid).nombres)));
-  const otras = (pid) => abiertas.filter((e) => e.sin_asignar && !responsableEs(e.responsable, prof(pid).nombres));
+  // sin responsable en el documento (p. ej., la línea base de requerimientos nuevos): no son de nadie, se muestran sin marcar
+  const sinResponsable = (e) => !String(e.responsable || '').trim();
+  const libres = () => abiertas.filter((e) => e.sin_asignar && sinResponsable(e));
+  const otras = (pid) => abiertas.filter((e) => e.sin_asignar && !sinResponsable(e) && !responsableEs(e.responsable, prof(pid).nombres));
   const fila = (e, marcada) => `<tr><td><input type="checkbox" name="lb_${e.entregable_id}" ${marcada ? 'checked' : ''} aria-label="${esc(e.edt)}"></td>
-    <td class="num">${esc(e.requerimiento_codigo || e.edt)}</td><td class="desc">${esc(e.nombre)}${e.requerimiento_nombre ? `<br><small class="mut2">${esc(e.requerimiento_nombre)}</small>` : ''}</td><td>${insigniaSit(sitDe(e), true)}</td><td>${esc(e.responsable || '—')}</td><td>${e.sin_asignar ? '<span class="mut2">Sin asignar</span>' : esc(e.clave || '')}</td></tr>`;
+    <td class="num">${esc(e.requerimiento_codigo || e.edt)}</td><td class="desc">${esc(e.nombre)}${e.requerimiento_nombre ? `<br><small class="mut2">${esc(e.requerimiento_nombre)}</small>` : ''}${listaTareas(e)}</td><td>${insigniaSit(sitDe(e), true)}</td><td>${esc(e.responsable || '—')}</td><td>${e.sin_asignar ? '<span class="mut2">Sin asignar</span>' : esc(e.clave || '')}</td></tr>`;
   const filas = (pid, conOtras) => {
-    const s = suyas(pid); const o = conOtras ? otras(pid) : [];
-    if (!s.length && !o.length) return `<tr><td colspan="6" class="mut2" style="text-align:center;padding:14px">No hay actividades abiertas de ${esc(prof(pid).nombres || 'este profesional')} en la línea base (por su nombre como responsable). Si figura con otro nombre, active «Mostrar también las de otros responsables».</td></tr>`;
-    return s.map((e) => fila(e, true)).join('') + (o.length ? `<tr><td colspan="6" class="mut2" style="background:var(--surface-sunk);font-weight:600">Sin asignar, de otros responsables (${o.length})</td></tr>${o.map((e) => fila(e, false)).join('')}` : '');
+    const s = suyas(pid); const l = libres(); const o = conOtras ? otras(pid) : [];
+    if (!s.length && !l.length && !o.length) return `<tr><td colspan="6" class="mut2" style="text-align:center;padding:14px">No hay actividades abiertas de ${esc(prof(pid).nombres || 'este profesional')} en la línea base (por su nombre como responsable). Si figura con otro nombre, active «Mostrar también las de otros responsables».</td></tr>`;
+    const grupo = (t, n) => `<tr><td colspan="6" class="mut2" style="background:var(--surface-sunk);font-weight:600">${t} (${n})</td></tr>`;
+    return s.map((e) => fila(e, true)).join('')
+      + (l.length ? grupo('Sin asignar y sin responsable en el documento: marque las que le corresponden', l.length) + l.map((e) => fila(e, false)).join('') : '')
+      + (o.length ? grupo('Sin asignar, de otros responsables', o.length) + o.map((e) => fila(e, false)).join('') : '');
   };
   const inicial = preelegido || profesionales[0].consultor_id;
   const espera = modal({

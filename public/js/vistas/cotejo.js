@@ -3,7 +3,7 @@
 // sin ninguna es un hueco, con la sugerencia según su situación. Lo que el plan agrega sin base es «Nueva» y requiere
 // control de cambios. Mientras haya huecos, el plan no pasa a aprobación (lo impone el servidor).
 import { api, esc, ff, titulo, accionesCabecera, aviso, fallo, modal, puedeProyecto } from '../util.js';
-import { SIT, insigniaSit } from './linea-base-comun.js';
+import { SIT, insigniaSit, listaTareas } from './linea-base-comun.js';
 
 const T11 = 'font-size:11px;line-height:14px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-muted)';
 const EST = {
@@ -31,7 +31,7 @@ export async function vistaCotejo(el, [proyectoId, consultorId]) {
       const e = EST[f.tipo]; const lb = f.entregable; const cab = f.tipo !== previa; previa = f.tipo;
       const izquierda = lb ? `<div style="${caja}">
           <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center"><b style="color:var(--sidebar-inst)">${esc(lb.requerimiento_codigo || lb.edt)}</b>${insigniaSit(f.situacion)}<span class="mut2" style="font-size:12px;margin-left:auto">Avance ${Math.round(lb.avance_corte)} %${lb.avance_inferido ? '*' : ''}</span></div>
-          <span style="font-weight:600;font-size:13px;line-height:18px">${esc(lb.nombre)}</span>
+          <span style="font-weight:600;font-size:13px;line-height:18px">${esc(lb.nombre)}</span>${listaTareas(lb)}
           <span class="mut2" style="font-size:12px;line-height:16px">${(lb.hallazgos || []).length ? `<span style="color:var(--warn-ink)">▲ ${esc(lb.hallazgos.join(' · '))}</span>` : esc(SIT[f.situacion] ? SIT[f.situacion].imp : '')}</span></div>`
         : `<div style="border:1.5px dashed var(--line-strong);border-radius:10px;padding:12px 14px;font-size:13px;display:flex;align-items:center" class="mut2">Sin base en el documento</div>`;
       const plan = (a) => `<div style="${caja}">

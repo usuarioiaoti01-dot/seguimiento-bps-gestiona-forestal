@@ -26,7 +26,7 @@ const DOC_ADENDA = ['ADENDA', 'Adenda', 'la adenda'];
 const conAdenda = (modalidad) => modalidad === 'CONTRATO_ADENDAS';
 const docsDe = (modalidad) => (conAdenda(modalidad) ? [...DOCS, DOC_ADENDA] : DOCS);
 const tituloDocs = (modalidad) => (conAdenda(modalidad) ? 'Orden de Servicio, Términos de Referencia y Adenda' : 'Orden de Servicio y Términos de Referencia');
-const textoDocs = (modalidad, p) => `Son requisito para registrar el proyecto. Cargue ${conAdenda(modalidad) ? 'los tres PDF' : 'los dos PDF'} y pulse «Analizar documentos»: el sistema propone el plazo, el nombre, el objetivo, la descripción y la unidad usuaria${conAdenda(modalidad) ? ', lee el número, el contrato y el periodo de la adenda' : ''}, y la primera Orden de Servicio del proyecto se registra con ellos. Revise lo propuesto antes de ${p ? 'guardar' : 'registrar'}.`;
+const textoDocs = (modalidad, p) => `${p ? 'Al editar no son obligatorios: adjúntelos cuando los tenga o para reemplazar los vigentes.' : 'Son requisito para registrar el proyecto.'} Cargue ${conAdenda(modalidad) ? 'los tres PDF' : 'los dos PDF'} y pulse «Analizar documentos»: el sistema propone el plazo, el nombre, el objetivo, la descripción y la unidad usuaria${conAdenda(modalidad) ? ', lee el número, el contrato y el periodo de la adenda' : ''}, y la primera Orden de Servicio del proyecto se registra con ellos. Revise lo propuesto antes de ${p ? 'guardar' : 'registrar'}.`;
 
 /** Los proyectos vigentes (menú lateral y lista); se vuelve a leer tras registrar o cambiar uno. */
 export async function cargarProyectos() {
@@ -122,14 +122,14 @@ function enlazarFormulario(velo, { p, mods, archivos, subidos }) {
   const form = velo.querySelector('form');
   const el = (n) => form.elements[n];
   const err = velo.querySelector('#reg-error');
-  // La OS y los TDR (y la adenda, en contrato con adendas) son requisito del proyecto: al registrarlo y, al editar, si
-  // aún no los tiene (los anteriores a este cambio)
+  // La OS y los TDR (y la adenda, en contrato con adendas) son requisito al REGISTRAR el proyecto; al editarlo no se
+  // exigen (decisión del usuario del 12/12/2026: cambiar solo el nombre no debe pedirlos), se adjuntan cuando se tengan
   const vigentes = (p && p.documentos) || [];
   const falta = (t) => !archivos[t] && !vigentes.some((d) => d.tipo === t);
   const modalidad = () => (el('modalidad') ? el('modalidad').value : (p && p.modalidad) || 'ORDEN_SERVICIO');
   const pintarOblig = () => {
     const m = modalidad();
-    velo.querySelector('#docs-oblig').textContent = docsDe(m).every(([t]) => vigentes.some((d) => d.tipo === t)) ? '· vigentes; elija otro PDF solo para reemplazarlos' : '· obligatorios';
+    velo.querySelector('#docs-oblig').textContent = docsDe(m).every(([t]) => vigentes.some((d) => d.tipo === t)) ? '· vigentes; elija otro PDF solo para reemplazarlos' : p ? '· opcionales al editar' : '· obligatorios';
     velo.querySelector('#docs-titulo').textContent = tituloDocs(m);
     velo.querySelector('#docs-texto').textContent = textoDocs(m, p);
     velo.querySelector('.zona[data-zona="ADENDA"]').hidden = !conAdenda(m);
@@ -234,7 +234,7 @@ function enlazarFormulario(velo, { p, mods, archivos, subidos }) {
   const validar = () => {
     const faltan = [];
     if (String(el('nombre').value || '').trim().length < 5) faltan.push('el nombre del proyecto (al menos 5 caracteres)');
-    for (const [t, , rotulo] of docsDe(modalidad())) if (falta(t)) faltan.push(`${rotulo} (PDF)`);
+    if (!p) for (const [t, , rotulo] of docsDe(modalidad())) if (falta(t)) faltan.push(`${rotulo} (PDF)`);
     const n = el('plazo_dias').value;
     if (n !== '' && (!Number.isInteger(Number(n)) || Number(n) < 1 || Number(n) > 3650)) faltan.push('un plazo válido (de 1 a 3650 días)');
     if (n !== '' && !el('fecha_inicio').value) faltan.push('la fecha de inicio (para calcular el periodo)');
@@ -498,7 +498,7 @@ export async function vistaProyectos(el) {
     const bNuevo = document.getElementById('b-nuevo-proy'); if (bNuevo) bNuevo.onclick = nuevo;
     el.querySelectorAll('[data-nuevo]').forEach((b) => { b.onclick = nuevo; });
     el.querySelectorAll('[data-editar]').forEach((b) => { b.onclick = async () => { if (await registrarProyecto(buscar(b.dataset.editar))) pintar(); }; });
-    el.querySelectorAll('[data-equipo]').forEach((b) => { b.onclick = () => editarEquipo(Number(b.dataset.equipo)).then(pintar).catch(fallo); });
+    el.querySelectorAll('[data-equipo]').forEach((b) => { b.onclick = () => editarEquipo(Number(b.dataset.equipo), pintar).then(pintar).catch(fallo); });
     el.querySelectorAll('[data-cerrar]').forEach((b) => { b.onclick = async () => { if (await cerrarProyecto(Number(b.dataset.cerrar))) pintar(); }; });
     el.querySelectorAll('[data-informe]').forEach((b) => {
       b.onclick = async () => {
@@ -552,8 +552,9 @@ async function cerrarProyecto(id) {
 /**
  * Equipo del proyecto (db/15): Jefes de Proyecto del Equipo de Desarrollo que registran y supervisan el proyecto.
  * Todos lo consultan; solo el Director OTI agrega, quita o cambia al responsable (el servidor lo vuelve a validar).
+ * `alCambiar` repinta la ficha de atrás tras cada cambio, para que no quede «Sin responsable» con la ventana abierta.
  */
-async function editarEquipo(id) {
+async function editarEquipo(id, alCambiar = null) {
   const p = (estado.proyectos || []).find((x) => x.proyecto_id === Number(id)) || { codigo: '' };
   for (;;) {
     const miembros = await api('GET', `/proyectos/${id}/equipo`);
@@ -578,8 +579,16 @@ async function editarEquipo(id) {
     });
     if (!r.valor) return;
     try {
+      // «Agregar» sin cuenta elegida pero con un integrante marcado y «Agregar como responsable»: lo que se quiere es
+      // hacerlo responsable (ya está en el equipo)
+      if (r.valor === 'agregar' && !r.datos.usuario_id && r.datos.miembro_id && r.datos.es_responsable) r.valor = 'responsable';
       if (r.valor === 'agregar') {
-        if (!r.datos.usuario_id) { aviso('Elija la cuenta que se agrega al equipo', 'error'); continue; }
+        if (!r.datos.usuario_id) {
+          aviso(usuarios.length
+            ? 'Para agregar, elija una cuenta en «Agregar al equipo». Para que un integrante actual sea el responsable, márquelo en la lista y pulse «Marcar como responsable».'
+            : 'No hay otras cuentas de Jefe de Proyecto para agregar. Para que un integrante actual sea el responsable, márquelo en la lista y pulse «Marcar como responsable».', 'error');
+          continue;
+        }
         await api('POST', `/proyectos/${id}/equipo`, { usuario_id: Number(r.datos.usuario_id), es_responsable: !!r.datos.es_responsable });
         aviso('Integrante agregado al equipo', 'exito');
       } else {
@@ -589,6 +598,7 @@ async function editarEquipo(id) {
         else await api('POST', `/proyectos/${id}/equipo/${m.miembro_id}/quitar`, { revision: m.revision });
         aviso(r.valor === 'responsable' ? `${m.nombre} es ahora el responsable del proyecto` : `${m.nombre} salió del equipo`, 'exito');
       }
+      if (alCambiar) await alCambiar().catch(() => {});
     } catch (e) { fallo(e); }
   }
 }

@@ -11,7 +11,7 @@ export async function vistaAdendas(el) {
     ${puedeProyecto() ? '<div class="acciones"><button class="btn peq prim" id="b-agregar">Registrar adenda</button></div>' : ''}
     <div class="filtros"><select id="f-est"><option value="">Todos los estados</option><option value="FIRMADA">Firmada</option><option value="EN_TRAMITE">En trámite</option><option value="ANUNCIADA">Anunciada</option><option value="ANULADA">Anulada</option></select></div></div>
     <div class="cuerpo sin tabla-env"><table class="tabla-adendas"><tbody id="cuerpo"></tbody></table></div></div>
-  <p class="mut2">Pulse un profesional para desplegar sus adendas; «Ver ficha» abre su ficha completa. «Registrar adenda» pide primero el documento (PDF): lo analiza, completa los datos y resalta lo que hay que ingresar a mano. Todos los cambios quedan en el historial y la bitácora.</p>`;
+  <p class="mut2">Pulse un profesional para desplegar sus adendas; «Ver ficha» abre su ficha completa. Pulse una adenda para ver su PDF y «Editar» para cambiar su estado (p. ej., a Firmada cuando ya se suscribió), sus fechas o su documento. «Registrar adenda» pide primero el documento (PDF): lo analiza, completa los datos y resalta lo que hay que ingresar a mano. Todos los cambios quedan en el historial y la bitácora.</p>`;
   const ba = el.querySelector('#b-agregar');
   if (ba) {
     ba.onclick = async () => {
@@ -112,14 +112,28 @@ export async function vistaAdendas(el) {
     el.querySelector('#cuerpo').innerHTML = [...grupos.values()].map((lista) => {
       const p = lista[0];
       const abierto = abiertos.has(p.consultor_id);
-      const cab = `<tr class="grupo clic" data-id="${p.consultor_id}" aria-expanded="${abierto}"><td colspan="8"><span class="flecha">${abierto ? '▾' : '▸'}</span> <b>${esc(p.nombres.toUpperCase())}</b> <a href="#/contrato/${p.consultor_id}" class="ver-ficha">Ver ficha</a>${editor ? `<button type="button" class="btn peq b-peligro eliminar-reg" data-id="${p.consultor_id}" title="Para un registro que no se completó: lo da de baja (no se borra) y libera su clave y su número de contrato" style="margin-left:10px">Eliminar registro</button>` : ''}</td></tr>`;
+      const cab = `<tr class="grupo clic" data-id="${p.consultor_id}" aria-expanded="${abierto}"><td colspan="${editor ? 9 : 8}"><span class="flecha">${abierto ? '▾' : '▸'}</span> <b>${esc(p.nombres.toUpperCase())}</b> <a href="#/contrato/${p.consultor_id}" class="ver-ficha">Ver ficha</a>${editor ? `<button type="button" class="btn peq b-peligro eliminar-reg" data-id="${p.consultor_id}" title="Para un registro que no se completó: lo da de baja (no se borra) y libera su clave y su número de contrato" style="margin-left:10px">Eliminar registro</button>` : ''}</td></tr>`;
       if (!abierto) return cab;
-      const enc = '<tr class="enc"><th>Contrato</th><th class="c">Adenda</th><th>Estado</th><th>Inicio</th><th>Fin</th><th>Documento</th><th>Expediente</th><th>Observación</th></tr>';
-      return cab + enc + lista.map((a) => `<tr class="hija clic" data-adenda="${a.adenda_id}" title="Clic para ver el PDF de la adenda"><td class="num mut2">${esc(a.contrato)}</td><td class="c num">${String(a.numero).padStart(2, '0')}</td><td>${badge(a.estado)}</td><td class="num">${ff(a.fecha_inicio)}</td><td class="num">${ff(a.fecha_fin)}</td><td class="mut2">${largo(a.documento_ref, `Documento · ${p.nombres} · Adenda ${String(a.numero).padStart(2, '0')}`)}${a.plan_aprobado ? `<div><a href="#" class="ver-plan" data-plan="${a.plan_aprobado.plan_id}" data-nombre="${esc(p.nombres)}" title="Ver el plan de trabajo aprobado">Plan Aprobado</a></div>` : ''}</td><td class="num mut2">${esc(a.expediente || '')}</td><td class="mut2 desc">${largo(a.observacion, `Observación · ${p.nombres} · Adenda ${String(a.numero).padStart(2, '0')}`)}</td></tr>`).join('');
-    }).join('') || '<tr><td colspan="8" class="vacio">Sin resultados</td></tr>';
+      const enc = '<tr class="enc"><th>Contrato</th><th class="c">Adenda</th><th>Estado</th><th>Inicio</th><th>Fin</th><th>Documento</th><th>Expediente</th><th>Observación</th>' + (editor ? '<th><span class="sr">Acciones</span></th>' : '') + '</tr>';
+      return cab + enc + lista.map((a) => `<tr class="hija clic" data-adenda="${a.adenda_id}" title="Clic para ver el PDF de la adenda"><td class="num mut2">${esc(a.contrato)}</td><td class="c num">${String(a.numero).padStart(2, '0')}</td><td>${badge(a.estado)}</td><td class="num">${ff(a.fecha_inicio)}</td><td class="num">${ff(a.fecha_fin)}</td><td class="mut2">${largo(a.documento_ref, `Documento · ${p.nombres} · Adenda ${String(a.numero).padStart(2, '0')}`)}${a.plan_aprobado ? `<div><a href="#" class="ver-plan" data-plan="${a.plan_aprobado.plan_id}" data-nombre="${esc(p.nombres)}" title="Ver el plan de trabajo aprobado">Plan Aprobado</a></div>` : ''}</td><td class="num mut2">${esc(a.expediente || '')}</td><td class="mut2 desc">${largo(a.observacion, `Observación · ${p.nombres} · Adenda ${String(a.numero).padStart(2, '0')}`)}</td>${editor ? `<td><button type="button" class="btn peq b-editar editar-adenda" data-adenda="${a.adenda_id}" title="Cambiar el estado (p. ej., a Firmada), las fechas, la suscripción o el documento de la adenda">Editar</button></td>` : ''}</tr>`).join('');
+    }).join('') || `<tr><td colspan="${editor ? 9 : 8}" class="vacio">Sin resultados</td></tr>`;
   };
   el.querySelector('#cuerpo').onclick = async (ev) => {
     if (ev.target.closest('.ver-ficha')) return; // el enlace navega solo
+    // «Editar» de cada adenda: la misma ventana de la ficha del profesional (estado, fechas, suscripción, documento),
+    // con la revisión vigente leída de la ficha (concurrencia optimista)
+    const ed = ev.target.closest('.editar-adenda');
+    if (ed) {
+      ev.stopPropagation();
+      const a = adendas.find((x) => x.adenda_id === Number(ed.dataset.adenda));
+      try {
+        const d = await api('GET', `/consultores/${a.consultor_id}${estado.corte ? `?corte=${estado.corte}` : ''}`);
+        const ad = (d.adendas || []).find((x) => x.adenda_id === a.adenda_id);
+        if (!ad) { aviso('No se encontró la adenda en la ficha del profesional', 'error'); return; }
+        await editarAdenda(ad, d, true);
+      } catch (err) { fallo(err); }
+      return;
+    }
     const elim = ev.target.closest('.eliminar-reg');
     if (elim) { ev.stopPropagation(); await eliminarRegistro(Number(elim.dataset.id)); return; }
     const vp = ev.target.closest('.ver-plan');

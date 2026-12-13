@@ -227,7 +227,7 @@ const HERRAMIENTA_ADENDA_PROFESIONAL = {
     perfil: { type: 'string', description: 'Cargo o servicio contratado, breve (p. ej. «Analista programador»)' },
     contrato_numero: { type: 'string', description: 'Número del contrato al que pertenece la adenda' },
     expediente: { type: 'string', description: 'Número de expediente, si consta' },
-    adenda_numero: { type: 'integer', description: 'Número de la adenda (1, 2, 3…); omítelo si el documento es el contrato' },
+    adenda_numero: { type: 'integer', description: 'Número de ESTA adenda, el del título («ADENDA N° 04 AL CONTRATO…»), no el de las adendas anteriores que el documento cita como antecedente («suscribieron la Adenda N° 03…»); omítelo si el documento es el contrato' },
     fecha_inicio: { type: 'string', description: 'Inicio del periodo que fija el documento (AAAA-MM-DD)' },
     fecha_fin: { type: 'string', description: 'Fin del periodo (AAAA-MM-DD)' },
     plazo_dias: { type: 'integer', description: 'Plazo en días calendario' },

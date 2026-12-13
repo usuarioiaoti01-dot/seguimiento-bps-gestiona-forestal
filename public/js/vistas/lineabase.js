@@ -1,7 +1,7 @@
 import { api, esc, ff, pct, titulo, badge, puedeProyecto, aviso, fallo, modal, estado, accionesCabecera, opciones } from '../util.js';
 import { asignarLineaBase, cargarLineaBase } from './proyecto-continuo.js';
 import { cargarProyectos } from './proyectos.js';
-import { SIT, ORDEN_SIT, GRUPOS_SIT, sitDe, estiloSit, insigniaSit, insigniaTipo, implica, barraSit, contarSit, porRequerimiento } from './linea-base-comun.js';
+import { SIT, ORDEN_SIT, GRUPOS_SIT, sitDe, estiloSit, insigniaSit, insigniaTipo, implica, barraSit, contarSit, porRequerimiento, listaTareas } from './linea-base-comun.js';
 
 // Línea base del proyecto en pantalla. En GF2026, los entregables del cronograma MS Project v3. En un proyecto continuo
 // (db/23), los REQUERIMIENTOS del proyecto anterior con su estado (concluido, pendiente por completar, no completado),
@@ -67,7 +67,17 @@ async function vistaContinuo(el, lb, proy) {
   accionesCabecera(escribe ? `<button class="btn contorno" id="b-cargar-lb" type="button">${lb.length ? 'Cargar nueva versión' : 'Cargar línea base'}</button>${lb.length ? '<button class="btn prim" id="b-asignar-lb" type="button">Asignar actividades</button>' : ''}` : '');
   let profesionales = [];
   try { profesionales = await api('GET', `/proyectos/${proy.proyecto_id}/profesionales`); } catch { profesionales = []; }
-  const st = { tab: 'req', sit: null, grupo: null, abiertos: new Set() };
+  const st = { tab: 'req', sit: null, grupo: null, abiertos: new Set(), resaltar: new Set() };
+  // Tras «Separar», las actividades resultantes ya no tienen hallazgos y salen de «Revisión de consistencia»: la vista
+  // abre su requerimiento en «Por requerimiento» y las resalta para que se vea el resultado
+  try {
+    const r = JSON.parse(sessionStorage.getItem('lb_resaltar') || 'null');
+    sessionStorage.removeItem('lb_resaltar');
+    if (r && Array.isArray(r.edts) && r.edts.length) {
+      st.tab = 'req'; st.resaltar = new Set(r.edts);
+      porRequerimiento(lb).forEach((q, k) => { if (q.acts.some((e) => st.resaltar.has(e.edt))) st.abiertos.add(k); });
+    }
+  } catch { /* sin resaltado */ }
   const pasa = (e) => (st.sit ? sitDe(e) === st.sit : st.grupo ? SIT[sitDe(e)].g === st.grupo : true);
 
   const banda = () => {
@@ -138,10 +148,10 @@ async function vistaContinuo(el, lb, proy) {
         <span class="mut2" style="font-size:13px">${plural(q.acts.length, 'actividad', 'actividades')}</span>
         <span style="display:flex;align-items:center;gap:8px"><span style="flex:1;height:8px;border-radius:4px;background:var(--bar-fill);overflow:hidden"><span style="display:block;height:8px;width:${av}%;background:var(--progress)"></span></span><span style="font-size:13px;font-weight:600;min-width:38px;text-align:right">${av} %</span></span>
         <span style="display:flex;flex-wrap:wrap;gap:4px">${ORDEN_SIT.filter((s) => c[s]).map((s) => `<span class="badge" style="${estiloSit(s)}">${c[s] > 1 ? `${c[s]} · ` : ''}${esc(SIT[s].l)}</span>`).join('')}</span></button>
-        ${abierto ? `<div style="display:grid;grid-template-columns:96px minmax(0,1fr) 150px 170px 70px 200px;gap:12px;padding:8px 20px 6px 176px;background:var(--surface-sunk)"><span style="${T11}">Tipo</span><span style="${T11}">Actividad de la línea base</span><span style="${T11}">Responsable</span><span style="${T11}">Estado en el documento</span><span style="${T11}">Avance</span><span style="${T11}">Qué implica para el plan</span></div>
-          ${acts.map((e) => `<div style="display:grid;grid-template-columns:96px minmax(0,1fr) 150px 170px 70px 200px;gap:12px;align-items:start;padding:10px 20px 10px 176px;border-top:1px dashed var(--line);font-size:13px;line-height:18px;background:var(--surface-sunk)">
-            <span>${insigniaTipo(e.tipo)}</span>
-            <span style="display:flex;flex-direction:column;gap:4px"><span>${esc(e.nombre)}</span>${(e.hallazgos || []).length ? `<span style="font-size:12px;line-height:16px;color:var(--warn-ink)">▲ ${esc(e.hallazgos.join(' · '))}</span>` : ''}${e.consultor_id ? `<span class="mut2" style="font-size:12px">Asignada a ${esc(e.clave)}${e.actividades.length ? ` · plan: ${e.actividades.map((a) => esc(a.numero)).join(', ')}` : ''}</span>` : ''}</span>
+        ${abierto ? `<div style="display:grid;grid-template-columns:96px minmax(0,1fr) 150px 170px 70px 200px;gap:12px;padding:8px 20px 6px 176px;background:var(--surface-sunk)"><span style="${T11}">Tipo · código</span><span style="${T11}">Actividad de la línea base</span><span style="${T11}">Responsable</span><span style="${T11}">Estado en el documento</span><span style="${T11}">Avance</span><span style="${T11}">Qué implica para el plan</span></div>
+          ${acts.map((e) => `<div ${st.resaltar.has(e.edt) ? 'data-resaltada' : ''} style="display:grid;grid-template-columns:96px minmax(0,1fr) 150px 170px 70px 200px;gap:12px;align-items:start;padding:10px 20px 10px 176px;border-top:1px dashed var(--line);font-size:13px;line-height:18px;background:${st.resaltar.has(e.edt) ? 'var(--today-fill);box-shadow:inset 4px 0 0 var(--today)' : 'var(--surface-sunk)'}">
+            <span style="display:flex;flex-direction:column;gap:4px;align-items:flex-start">${insigniaTipo(e.tipo)}<span style="font-size:12px;line-height:16px;font-weight:700;color:var(--sidebar-inst)" title="Código del requerimiento · EDT de la actividad">${esc(e.requerimiento_codigo || '—')}<span class="mut2" style="font-weight:500"> · ${esc(e.edt)}</span></span>${st.resaltar.has(e.edt) ? `<span class="badge" style="background:var(--today);color:var(--on-brand)">${esc(e.edt)} · separada</span>` : ''}</span>
+            <span style="display:flex;flex-direction:column;gap:4px"><span>${esc(e.nombre)}</span>${listaTareas(e)}${(e.hallazgos || []).length ? `<span style="font-size:12px;line-height:16px;color:var(--warn-ink)">▲ ${esc(e.hallazgos.join(' · '))}</span>` : ''}${e.consultor_id ? `<span class="mut2" style="font-size:12px">Asignada a ${esc(e.clave)}${e.actividades.length ? ` · plan: ${e.actividades.map((a) => esc(a.numero)).join(', ')}` : ''}</span>` : ''}</span>
             <span>${esc(e.responsable || '—')}</span>
             <span style="display:flex;flex-direction:column;gap:2px"><span style="font-weight:600">${esc(e.estado_desarrollo || '—')}</span><span class="mut2">${esc(e.estado_revision || '—')}</span></span>
             <span style="font-weight:600">${Math.round(Number(e.avance_corte || 0))} %${e.avance_inferido && !['TRASLADADO', 'POR_INICIAR', 'BLOQUEADO'].includes(sitDe(e)) ? '*' : ''}</span>
@@ -190,7 +200,7 @@ async function vistaContinuo(el, lb, proy) {
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr));gap:10px">${cat.map((k) => `<div style="border:1px solid var(--line);border-radius:10px;padding:12px"><span style="display:block;font-size:22px;font-weight:700;color:var(--warn-ink)">${k.n}</span><span class="mut2" style="font-size:12px;line-height:16px">${k.t}</span></div>`).join('')}</div>
       <div style="overflow-x:auto"><table style="width:100%;min-width:900px;border-collapse:collapse;font-size:13px;line-height:18px">
         <thead><tr style="text-align:left;background:var(--surface-sunk)"><th style="${T11};padding:10px 12px">Actividad</th><th style="${T11};padding:10px 12px">Código</th><th style="${T11};padding:10px 12px">Descripción</th><th style="${T11};padding:10px 12px">Responsable</th><th style="${T11};padding:10px 12px">Hallazgo</th><th style="padding:10px 12px"></th></tr></thead>
-        <tbody>${con.map((e) => `<tr style="border-top:1px solid var(--line);vertical-align:top"><td style="padding:10px 12px" class="num">${esc(e.edt)}</td><td style="padding:10px 12px;font-weight:700;color:var(--sidebar-inst)">${esc(e.requerimiento_codigo || '—')}</td><td style="padding:10px 12px">${esc(e.nombre)}</td><td style="padding:10px 12px">${esc(e.responsable || '—')}</td><td style="padding:10px 12px;color:var(--warn-ink)">${esc(e.hallazgos.join(' · '))}</td><td style="padding:10px 12px;white-space:nowrap">${escribe ? `<button type="button" class="btn peq" data-corregir="${e.entregable_id}">Corregir</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="vacio">Sin filas por depurar.</td></tr>'}</tbody></table></div></div>`;
+        <tbody>${con.map((e) => `<tr style="border-top:1px solid var(--line);vertical-align:top"><td style="padding:10px 12px" class="num">${esc(e.edt)}</td><td style="padding:10px 12px;font-weight:700;color:var(--sidebar-inst)">${esc(e.requerimiento_codigo || '—')}</td><td style="padding:10px 12px">${esc(e.nombre)}</td><td style="padding:10px 12px">${esc(e.responsable || '—')}</td><td style="padding:10px 12px;color:var(--warn-ink)">${esc(e.hallazgos.join(' · '))}</td><td style="padding:10px 12px;white-space:nowrap">${escribe ? `<span style="display:inline-flex;flex-direction:column;gap:6px"><button type="button" class="btn peq" data-corregir="${e.entregable_id}">Corregir</button>${partesDe(e).length > 1 ? `<button type="button" class="btn peq b-editar" data-separar="${e.entregable_id}" title="Una actividad por requerimiento o por responsable">Separar</button>` : ''}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="vacio">Sin filas por depurar.</td></tr>'}</tbody></table></div></div>`;
   };
 
   const pintar = () => {
@@ -213,12 +223,66 @@ async function vistaContinuo(el, lb, proy) {
     const qf = el.querySelector('#b-quitar-filtro'); if (qf) qf.onclick = () => { st.sit = null; st.grupo = null; pintar(); };
     el.querySelectorAll('[data-asignar]').forEach((b) => { b.onclick = async () => { if (await asignarLineaBase(proy.proyecto_id, lb, profesionales, Number(b.dataset.asignar))) window.sgfRefrescar(); }; });
     el.querySelectorAll('[data-corregir]').forEach((b) => { b.onclick = () => corregirActividad(lb.find((x) => x.entregable_id === Number(b.dataset.corregir))); });
+    el.querySelectorAll('[data-separar]').forEach((b) => { b.onclick = () => separarActividad(lb.find((x) => x.entregable_id === Number(b.dataset.separar))); });
+    const marcada = el.querySelector('[data-resaltada]'); if (marcada && !st.desplazado) { st.desplazado = true; marcada.scrollIntoView({ block: 'center' }); }
   };
   pintar();
   const bA = document.getElementById('b-asignar-lb');
   if (bA) bA.onclick = async () => { if (await asignarLineaBase(proy.proyecto_id, lb, profesionales.filter((p) => p.estado === 'ACTIVO' || !p.estado))) window.sgfRefrescar(); };
   const bC = document.getElementById('b-cargar-lb');
   if (bC) bC.onclick = async () => { if (await cargarLineaBase(proy.proyecto_id)) window.sgfRefrescar(); };
+}
+
+/** Partes de una fila con varios códigos («17A y 18», «38/39») o varios responsables («Ana Ruiz, Luis Paz»), emparejados por orden. */
+const separarTexto = (s) => String(s || '').split(/\s*(?:,|\/|;|\s+y\s+)\s*/i).map((x) => x.trim()).filter(Boolean);
+function partesDe(e) {
+  const cods = separarTexto(e.requerimiento_codigo); const resp = separarTexto(e.responsable);
+  const n = Math.max(cods.length, resp.length);
+  if (n < 2) return [];
+  return Array.from({ length: n }, (_, i) => ({ requerimiento_codigo: cods.length > 1 ? (cods[i] || '') : (e.requerimiento_codigo || ''), responsable: resp.length > 1 ? (resp[i] || '') : (e.responsable || ''), nombre: e.nombre }));
+}
+
+/**
+ * Separar una actividad con varios requerimientos o responsables en una por parte (Revisión de consistencia): cada parte
+ * con su código, su responsable y su actividad, que se pueden ajustar; la primera se queda en la fila original.
+ */
+async function separarActividad(x) {
+  let partes = partesDe(x);
+  const fila = (p, i) => `<fieldset class="sep-parte" data-parte="${i}"><legend>Parte ${i + 1}${i === 0 ? ' · se queda en ' + esc(x.edt) : ' · actividad nueva'}</legend>
+    <div class="sep-campos">
+      <label><span>Código</span><input name="codigo_${i}" maxlength="40" value="${esc(p.requerimiento_codigo)}"></label>
+      <label><span>Responsable</span><input name="responsable_${i}" maxlength="200" value="${esc(p.responsable)}"></label>
+      <label class="sep-act"><span>Actividad</span><textarea name="nombre_${i}" maxlength="400" rows="2">${esc(p.nombre)}</textarea></label>
+    </div></fieldset>`;
+  for (;;) {
+    const espera = modal({
+      titulo: `Separar ${x.edt}${x.requerimiento_codigo ? ` · ${x.requerimiento_codigo}` : ''}`, ancho: 820,
+      contenido: `<p style="margin:0"><b>${esc(x.nombre)}</b></p>
+        ${(x.hallazgos || []).length ? `<p style="margin:6px 0 0;color:var(--warn-ink);font-size:13px">▲ ${esc(x.hallazgos.join(' · '))}</p>` : ''}
+        <p class="mut2" style="margin:8px 0 0;font-size:13px">Cada parte queda como una actividad de la línea base, con el mismo estado, avance y tareas. Ajuste el código, el responsable o la actividad de cada una (por ejemplo, «RF01–RF04» para una y «RF05–RF08» para la otra).</p>
+        <div class="sep-lista">${partes.map(fila).join('')}</div>
+        <div><button type="button" class="btn peq" id="sep-mas">Agregar otra parte</button></div>
+        <div class="campo"><label>Motivo de la separación (obligatorio, queda en la bitácora)</label><input name="motivo" maxlength="300" placeholder="Ej.: Son dos requerimientos de la matriz: 17A (postulación) y 18 (evaluación)"></div>`,
+      botones: [{ texto: 'Cancelar', valor: null }, { texto: `Separar en ${partes.length} actividades`, clase: 'prim', valor: 'ok' }],
+    });
+    const velo = [...document.querySelectorAll('.velo')].pop();
+    let mas = false;
+    velo.querySelector('#sep-mas').onclick = () => { mas = true; velo.querySelector('.cerrar').click(); };
+    const leer = (form) => partes.map((_, i) => ({ requerimiento_codigo: form.querySelector(`[name=codigo_${i}]`).value.trim(), responsable: form.querySelector(`[name=responsable_${i}]`).value.trim(), nombre: form.querySelector(`[name=nombre_${i}]`).value.trim() }));
+    const formAntes = velo.querySelector('form');
+    const r = await espera;
+    if (mas) { partes = [...leer(formAntes), { requerimiento_codigo: x.requerimiento_codigo || '', responsable: x.responsable || '', nombre: x.nombre }]; continue; }
+    if (r.valor !== 'ok') return;
+    const motivo = String(r.datos.motivo || '').trim();
+    if (motivo.length < 5) { aviso('Indique el motivo de la separación (al menos 5 caracteres)', 'error'); partes = leer(r.form); continue; }
+    partes = leer(r.form);
+    try {
+      const res = await api('POST', `/linea-base/${x.entregable_id}/separar`, { partes, motivo, revision: x.revision });
+      aviso(`${x.edt} separada en ${[res.original, ...res.nuevas].join(' y ')}: se muestran resaltadas en «Por requerimiento» (sus hallazgos quedaron resueltos)`, 'exito');
+      sessionStorage.setItem('lb_resaltar', JSON.stringify({ edts: [res.original, ...res.nuevas] }));
+      window.sgfRefrescar(); return;
+    } catch (err) { fallo(err); }
+  }
 }
 
 /** Corregir una actividad de la línea base (Revisión de consistencia): con motivo, revisión optimista y bitácora. */

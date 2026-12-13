@@ -231,12 +231,17 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     if (!asignadas.length) return [];
     const actividades = c.d.actividades.filter((a) => a.plan_id === c.plan.plan_id && vivo(a) && a.estado !== 'ANULADA');
     const exclusiones = (c.d.controles_cambio || []).filter((x) => x.consultor_id === c.consultor.consultor_id && x.tipo === 'EXCLUSION' && vivo(x) && x.estado !== 'RECHAZADO');
-    return cotejoPuro({ asignadas, actividades, exclusiones }).filas.filter((f) => f.tipo === 'HUECO').map((f) => f.entregable);
+    return cotejoPuro({ asignadas, actividades, exclusiones }).filas.filter((f) => f.tipo === 'HUECO').map((f) => ({ ...f.entregable, sugerencia: f.sugerencia }));
   };
   /** Regla del cotejo: el plan no pasa a aprobación mientras haya huecos sin actividad ni exclusión justificada. */
   const exigirCotejo = (c) => {
     const huecos = huecosLineaBase(c);
-    if (huecos.length) throw error(409, `El plan no pasa a aprobación: ${huecos.length} actividad(es) pendiente(s) de la línea base no tienen actividad en el plan ni exclusión justificada (${huecos.slice(0, 5).map((e) => e.requerimiento_codigo ? `${e.edt} · ${e.requerimiento_codigo}` : e.edt).join(', ')}${huecos.length > 5 ? '…' : ''}). Revise el cotejo con la línea base.`);
+    if (huecos.length) {
+      throw Object.assign(error(409, `El plan no pasa a aprobación: ${huecos.length} actividad(es) pendiente(s) de la línea base no tienen actividad en el plan ni exclusión justificada (${huecos.slice(0, 5).map((e) => e.requerimiento_codigo ? `${e.edt} · ${e.requerimiento_codigo}` : e.edt).join(', ')}${huecos.length > 5 ? '…' : ''}). Revise el cotejo con la línea base.`), {
+        // qué corregir y dónde: cada actividad de la línea base sin actividad en el plan ni exclusión, con su sugerencia
+        pendientes: { tipo: 'COTEJO', proyecto_id: c.consultor.proyecto_id, consultor_id: c.consultor.consultor_id, items: huecos.map((e) => ({ entregable_id: e.entregable_id, edt: e.edt, codigo: e.requerimiento_codigo || null, nombre: e.nombre, requerimiento: e.requerimiento_nombre || null, situacion: e.situacion_lb || null, avance: Number(e.avance_corte) || 0, sugerencia: e.sugerencia ? e.sugerencia.texto : null, acciones: e.sugerencia ? e.sugerencia.acciones || [] : [] })) },
+      });
+    }
   };
 
   /** Requerimientos de la línea base asignados al profesional (proyecto continuo o GF2026), para vincular sus actividades. */
@@ -552,7 +557,7 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
   /** Antes de enviar o aprobar: cada actividad en su hito y cada entregable (hito) con al menos una actividad. */
   const exigirHitos = (c) => {
     const faltan = faltantesHitos(activasDe(c.d, c.plan), entregablesDe(c));
-    if (faltan.length) throw error(400, `Complete los hitos del plan: ${faltan.join('; ')}`);
+    if (faltan.length) throw Object.assign(error(400, `Complete los hitos del plan: ${faltan.join('; ')}`), { pendientes: { tipo: 'HITOS', consultor_id: c.consultor.consultor_id, items: faltan.map((texto) => ({ texto })) } });
   };
 
   /** Agrega una actividad (se graba al registrarla). */

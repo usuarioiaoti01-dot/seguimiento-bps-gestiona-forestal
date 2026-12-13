@@ -376,6 +376,7 @@ function crearServicio(repo) {
       if (f.situacion_lb !== undefined && f.situacion_lb !== null && !['CONCLUIDO', 'POR_CONFORMIDAD', 'OBSERVADO', 'EN_DESARROLLO', 'POR_INICIAR', 'BLOQUEADO', 'TRASLADADO'].includes(f.situacion_lb)) throw error(400, 'Situación de la línea base no válida');
       if (f.tipo !== undefined && f.tipo !== null && !['ANALISIS', 'DESARROLLO', 'AJUSTE'].includes(f.tipo)) throw error(400, 'Tipo de actividad no válido (ANALISIS, DESARROLLO o AJUSTE)');
       if (Array.isArray(f.hallazgos)) f.hallazgos = JSON.stringify(f.hallazgos);
+      if (Array.isArray(f.tareas)) f.tareas = f.tareas.length ? JSON.stringify(f.tareas) : null;
       for (const [k, max] of [['descripcion', 1000], ['realizado', 1000], ['pendiente', 1000], ['responsable', 200]]) if (typeof f[k] === 'string' && f[k].length > max) throw error(400, `El campo ${k} admite hasta ${max} caracteres`);
     },
     contrato: (f) => {
@@ -868,7 +869,8 @@ function crearServicio(repo) {
     return d.linea_base.filter(deProyecto).map((lb) => {
       const c = lb.consultor_id ? d.consultores.find((x) => x.consultor_id === lb.consultor_id) : null;
       let hallazgos = []; try { hallazgos = lb.hallazgos ? JSON.parse(lb.hallazgos) : []; } catch { hallazgos = []; }
-      return { ...lb, hallazgos: Array.isArray(hallazgos) ? hallazgos : [], proyecto_id: proyectoDe(lb), sin_asignar: !lb.consultor_id, clave: c && c.clave, nombres: c && c.nombres, perfil: c && c.perfil, cobertura: coberturaLineaBase(lb, d), actividades: d.actividades.filter((a) => a.entregable_id === lb.entregable_id && a.estado !== 'ANULADA').map((a) => ({ actividad_id: a.actividad_id, numero: a.numero, clave: c && c.clave })) };
+      let tareas = []; try { tareas = lb.tareas ? JSON.parse(lb.tareas) : []; } catch { tareas = []; }
+      return { ...lb, hallazgos: Array.isArray(hallazgos) ? hallazgos : [], tareas: Array.isArray(tareas) ? tareas : [], proyecto_id: proyectoDe(lb), sin_asignar: !lb.consultor_id, clave: c && c.clave, nombres: c && c.nombres, perfil: c && c.perfil, cobertura: coberturaLineaBase(lb, d), actividades: d.actividades.filter((a) => a.entregable_id === lb.entregable_id && a.estado !== 'ANULADA').map((a) => ({ actividad_id: a.actividad_id, numero: a.numero, clave: c && c.clave })) };
     });
   }
 

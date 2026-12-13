@@ -157,7 +157,8 @@ function normalizarEntregables(lista, { existentes = [] } = {}) {
     const detalle = situacionLb ? { requerimiento_codigo: limpio(x.requerimiento_codigo, 40), requerimiento_nombre: limpio(x.requerimiento_nombre, 400), requerimiento_grupo: Number.isInteger(Number(x.requerimiento_grupo)) ? Number(x.requerimiento_grupo) : null,
       tipo: ['ANALISIS', 'DESARROLLO', 'AJUSTE'].includes(x.tipo) ? x.tipo : null, estado_desarrollo: limpio(x.estado_desarrollo, 100), estado_revision: limpio(x.estado_revision, 200), situacion_lb: situacionLb,
       avance_inferido: x.avance_inferido ? 1 : 0, hallazgos: Array.isArray(x.hallazgos) ? x.hallazgos : [], fila: x.fila ?? null } : {};
-    filas.push({ ...detalle, edt, nombre, descripcion: limpio(x.descripcion, 1000), estado, realizado: limpio(x.realizado, 1000), pendiente: limpio(x.pendiente, 1000), inicio_lb: inicio, fin_lb: fin, responsable: limpio(x.responsable, 200), avance_corte: avance ?? 0 });
+    const tareas = Array.isArray(x.tareas) ? x.tareas.map((y) => limpio(y, 1000)).filter(Boolean).slice(0, 100) : [];
+    filas.push({ ...detalle, tareas, edt, nombre, descripcion: limpio(x.descripcion, 1000), estado, realizado: limpio(x.realizado, 1000), pendiente: limpio(x.pendiente, 1000), inicio_lb: inicio, fin_lb: fin, responsable: limpio(x.responsable, 200), avance_corte: avance ?? 0 });
   }
   if ((lista || []).length > MAX_ENTREGABLES) advertencias.push(`Solo se toman los primeros ${MAX_ENTREGABLES} entregables`);
   return { filas, advertencias };
@@ -177,10 +178,14 @@ const COLUMNAS_CONSOLIDADO = [
   ['requerimiento', 'Requerimiento', 'Requerimiento', (c) => /^requerimiento/.test(c)],
   ['responsable', 'Desarrollador / Analista', 'Responsable', (c) => /desarrollador|analista|responsable/.test(c)],
   ['actividad', 'Actividad', 'Actividad de la línea base', (c) => /^actividad/.test(c)],
+  // opcional (db/25): las tareas de la actividad, una por línea de la celda
+  ['tareas', 'Tareas', 'Tareas de la actividad', (c) => /^tareas?\b/.test(c)],
   ['estado_desarrollo', 'Estado desarrollo', 'Estado de desarrollo', (c) => /^estado\s+(de\s+)?desarrollo/.test(c)],
   ['estado_revision', 'Estado', 'Estado de revisión', (c) => /^estado$/.test(c) || /^estado\s+(de\s+)?revision/.test(c)],
   ['avance', 'Porcentaje desarrollo', 'Avance al corte', (c) => /porcentaje|avance|%/.test(c)],
 ];
+/** Tareas de una celda: una por línea (sin líneas vacías), a lo más 100 de hasta 1000 caracteres. */
+const tareasDoc = (v) => String(v ?? '').split(/\r?\n/).map((l) => limpio(l, 1000)).filter((l) => l && !/^[-–—.]+$/.test(l)).slice(0, 100);
 const vacioDoc = (v) => { const t = String(v ?? '').replace(/\s+/g, ' ').trim(); return !t || /^[-–—.]+$/.test(t) ? '' : t; };
 
 /** Fila de encabezados del consolidado: la que tiene «Estado desarrollo», o código del requerimiento y actividad. */
@@ -222,10 +227,10 @@ function situacionDe(estadoDesarrollo, estadoRevision, avance) {
   return 'POR_INICIAR';
 }
 
-/** Tipo de actividad: «Análisis…» → ANALISIS; contiene «ajuste» → AJUSTE; si no, DESARROLLO. */
+/** Tipo de actividad: «Análisis…» o «Analizar…» → ANALISIS; contiene «ajuste» → AJUSTE; si no, DESARROLLO. */
 function tipoDe(actividad) {
   const a = sinTildes(actividad).trim();
-  if (/^analisis/.test(a)) return 'ANALISIS';
+  if (/^anali[sz]/.test(a)) return 'ANALISIS';
   if (/ajuste/.test(a)) return 'AJUSTE';
   return 'DESARROLLO';
 }
@@ -311,7 +316,8 @@ function lineaBaseConsolidado(hoja) {
     const respTexto = vacioDoc(celda(f, 'responsable'));
     const ed = vacioDoc(celda(f, 'estado_desarrollo')); const er = vacioDoc(celda(f, 'estado_revision'));
     const pctCrudo = celda(f, 'avance');
-    if (![n, codigo, req, actividad, respTexto, ed, er, vacioDoc(pctCrudo)].some(Boolean)) return; // fila vacía
+    const tareas = tareasDoc(celda(f, 'tareas'));
+    if (![n, codigo, req, actividad, respTexto, ed, er, vacioDoc(pctCrudo)].some(Boolean) && !tareas.length) return; // fila vacía
     // requerimiento: un N° nuevo, o la base numérica del código cambia (con el N° heredado de la celda combinada)
     const base = conCodigo(codigo) ? baseCodigo(codigo) : null;
     // (si el N° viene, manda; si está vacío —celda combinada—, un código con otra base numérica abre otro requerimiento)
@@ -347,7 +353,7 @@ function lineaBaseConsolidado(hoja) {
       else if (/^pendiente/.test(edN.trim()) && avance > 0) hallazgos.push(`«Pendiente» con ${avance} % de avance`);
       if (situacion === 'TRASLADADO' && avance >= 100) hallazgos.push(`«Terminado» al 100 % pero con estado «${er}»`);
     }
-    salida.push({ fila: filaDoc, requerimiento_grupo: grupo, requerimiento_codigo: cod || null, requerimiento_nombre: nombreReq, nombre: actividad || '(sin actividad)', __responsables: responsables, hallazgos,
+    salida.push({ fila: filaDoc, requerimiento_grupo: grupo, requerimiento_codigo: cod || null, requerimiento_nombre: nombreReq, nombre: actividad || '(sin actividad)', tareas, __responsables: responsables, hallazgos,
       tipo: tipoDe(actividad), estado_desarrollo: ed || null, estado_revision: er || null, situacion_lb: situacion, avance, avance_inferido: inferido });
   });
   resolverResponsables(salida);
@@ -357,7 +363,8 @@ function lineaBaseConsolidado(hoja) {
     enGrupo[x.requerimiento_grupo] = (enGrupo[x.requerimiento_grupo] || 0) + 1;
     return { ...x, responsable: responsables.join(', ') || null, estado: ESTADO_DE_GRUPO[GRUPO_SITUACION[x.situacion_lb]], edt: `R${String(x.requerimiento_grupo).padStart(2, '0')}.${enGrupo[x.requerimiento_grupo]}` };
   });
-  const columnas = COLUMNAS_CONSOLIDADO.map(([k, doc, app]) => ({ campo: k, doc: enc.doc[k] || doc, app, reconocida: enc.mapa[k] !== undefined }));
+  // la columna de tareas es opcional: solo se informa si el documento la trae
+  const columnas = COLUMNAS_CONSOLIDADO.filter(([k]) => k !== 'tareas' || enc.mapa.tareas !== undefined).map(([k, doc, app]) => ({ campo: k, doc: enc.doc[k] || doc, app, reconocida: enc.mapa[k] !== undefined }));
   return { formato: 'CONSOLIDADO', hoja: hoja.nombre || null, columnas, filas: filasFinales };
 }
 
@@ -491,8 +498,8 @@ function crearLineaBase({ servicio, repo, almacen, contrataciones, leerDocumento
     const creados = await repo.transaccion(async (t) => {
       const r = [];
       for (const f of filas) {
-        const { fila, hallazgos, ...resto } = f; // la fila del documento solo se usa en la vista previa
-        r.push(await t.crear('linea_base_entregable', { ...resto, hallazgos: Array.isArray(hallazgos) && hallazgos.length ? JSON.stringify(hallazgos) : null, proyecto_id: p.proyecto_id, consultor_id: null, fecha_corte_lb: corte, fuente: doc ? limpio(doc.nombre, 200) : 'Registro del proyecto continuo' }, opts));
+        const { fila, hallazgos, tareas, ...resto } = f; // la fila del documento solo se usa en la vista previa
+        r.push(await t.crear('linea_base_entregable', { ...resto, ...(tareas && tareas.length ? { tareas: JSON.stringify(tareas) } : {}), hallazgos: Array.isArray(hallazgos) && hallazgos.length ? JSON.stringify(hallazgos) : null, proyecto_id: p.proyecto_id, consultor_id: null, fecha_corte_lb: corte, fuente: doc ? limpio(doc.nombre, 200) : 'Registro del proyecto continuo' }, opts));
       }
       return r;
     });
@@ -542,6 +549,50 @@ function crearLineaBase({ servicio, repo, almacen, contrataciones, leerDocumento
     return { asignados: filas.length, consultor_id: consultorId };
   }
 
+  /**
+   * Separar una actividad de la línea base que trae varios requerimientos («17A y 18») o varios responsables
+   * («Eduardo Ramírez, Carlos Alvarez») en una actividad por parte (Revisión de consistencia, 12/12/2026).
+   * entrada: { partes: [{ requerimiento_codigo, responsable, nombre }], motivo, revision } (dos o más partes).
+   * La primera parte se queda en la fila original (conserva su EDT y su vínculo con el plan); las demás son actividades
+   * nuevas del mismo requerimiento, con el mismo estado, avance y tareas, y el EDT siguiente del grupo (R06.1 → R06.3).
+   * Los hallazgos de «varios requerimientos» y «más de un responsable» quedan resueltos; los demás se conservan.
+   */
+  async function separar(entregable_id, entrada, ctx) {
+    const d = await servicio.datos(true);
+    const lb = (d.linea_base || []).find((e) => e.entregable_id === Number(entregable_id) && e.activo !== 0);
+    if (!lb) throw error(404, 'Actividad de la línea base no encontrada');
+    if (entrada && entrada.revision !== undefined && entrada.revision !== null && Number(entrada.revision) !== Number(lb.revision)) throw error(409, `Otro usuario modificó la actividad ${lb.edt}. Recargue y vuelva a intentar.`);
+    const partes = (Array.isArray(entrada && entrada.partes) ? entrada.partes : []).map((p) => ({ requerimiento_codigo: limpio(p && p.requerimiento_codigo, 40), responsable: limpio(p && p.responsable, 200), nombre: limpio(p && p.nombre, 400) }));
+    if (partes.length < 2) throw error(400, 'Indique al menos dos partes para separar la actividad');
+    if (partes.length > 10) throw error(400, 'Se separa en a lo más 10 partes');
+    if (partes.some((p) => !p.nombre || p.nombre.length < 3)) throw error(400, 'Cada parte necesita su actividad (al menos 3 caracteres)');
+    const motivo = limpio(entrada && entrada.motivo, 300);
+    if (!motivo || motivo.length < 5) throw error(400, 'Indique el motivo de la separación (al menos 5 caracteres)');
+    const proyecto_id = lb.proyecto_id ? Number(lb.proyecto_id) : ((d.consultores.find((c) => c.consultor_id === lb.consultor_id) || {}).proyecto_id ?? null);
+    const delProyecto = (d.linea_base || []).filter((e) => (e.proyecto_id ? Number(e.proyecto_id) : ((d.consultores.find((c) => c.consultor_id === e.consultor_id) || {}).proyecto_id)) === proyecto_id);
+    const usados = new Set(delProyecto.map((e) => String(e.edt).toUpperCase()));
+    const m = /^(.*\.)(\d+)$/.exec(String(lb.edt));
+    let n = m ? Math.max(...delProyecto.filter((e) => String(e.edt).startsWith(m[1])).map((e) => Number(String(e.edt).slice(m[1].length)) || 0)) : 1;
+    const siguiente = () => { let edt; do { n += 1; edt = m ? `${m[1]}${n}` : `${lb.edt}-${n}`; } while (usados.has(edt.toUpperCase())); usados.add(edt.toUpperCase()); return String(edt).slice(0, 20); };
+    let hallazgos = []; try { hallazgos = lb.hallazgos ? JSON.parse(lb.hallazgos) : []; } catch { hallazgos = []; }
+    const quedan = (Array.isArray(hallazgos) ? hallazgos : []).filter((h) => !/varios requerimientos|más de un responsable/i.test(h));
+    const hJson = quedan.length ? JSON.stringify(quedan) : null;
+    const opts = { usuario: ctx.usuario, origen: ctx.origen || 'UI', motivo: `Actividad ${lb.edt} de la línea base separada en ${partes.length}: ${motivo}`, consultor_id: lb.consultor_id ?? null };
+    const COPIA = ['consultor_id', 'proyecto_id', 'descripcion', 'estado', 'realizado', 'pendiente', 'inicio_lb', 'fin_lb', 'avance_corte', 'fecha_corte_lb', 'situacion', 'situacion_oti', 'fuente',
+      'requerimiento_nombre', 'requerimiento_grupo', 'tipo', 'estado_desarrollo', 'estado_revision', 'situacion_lb', 'avance_inferido', 'tareas'];
+    const base = Object.fromEntries(COPIA.filter((k) => lb[k] !== undefined).map((k) => [k, lb[k]]));
+    if (proyecto_id && !base.proyecto_id) base.proyecto_id = proyecto_id;
+    const creadas = await repo.transaccion(async (tx) => {
+      const [primera, ...resto] = partes;
+      await tx.actualizar('linea_base_entregable', lb.entregable_id, { requerimiento_codigo: primera.requerimiento_codigo, responsable: primera.responsable, nombre: primera.nombre, hallazgos: hJson }, { ...opts, revision: lb.revision });
+      const out = [];
+      for (const p of resto) out.push(await tx.crear('linea_base_entregable', { ...base, edt: siguiente(), requerimiento_codigo: p.requerimiento_codigo, responsable: p.responsable, nombre: p.nombre, hallazgos: hJson }, opts));
+      return out;
+    });
+    await servicio.recalcularYGuardar(ctx.usuario, opts.motivo);
+    return { ok: true, original: lb.edt, nuevas: creadas.map((x) => x.edt) };
+  }
+
   /** Datos del cotejo de un profesional: sus actividades de la línea base, las de su plan vigente y sus exclusiones. */
   function datosCotejo(d, consultor_id) {
     const cid = Number(consultor_id);
@@ -561,7 +612,7 @@ function crearLineaBase({ servicio, repo, almacen, contrataciones, leerDocumento
     const r = cotejoPuro({ asignadas, actividades, exclusiones });
     const subs = (a) => { try { const x = JSON.parse(a.subactividades || '[]'); return Array.isArray(x) ? x.map((s) => ({ texto: s.t, producto: s.p || '' })) : []; } catch { return []; } };
     const act = (a) => ({ actividad_id: a.actividad_id, numero: a.numero, descripcion: a.descripcion, producto: a.producto || '', clasificacion: a.clasificacion || null, entregable_id: a.entregable_id || null, subactividades: subs(a) });
-    const lbPublica = (e) => e && ({ entregable_id: e.entregable_id, edt: e.edt, revision: e.revision, requerimiento_codigo: e.requerimiento_codigo || null, requerimiento_nombre: e.requerimiento_nombre || null, nombre: e.nombre, situacion_lb: e.situacion_lb || null, estado: e.estado || null, avance_corte: Number(e.avance_corte) || 0, avance_inferido: e.avance_inferido ? 1 : 0, hallazgos: (() => { try { return e.hallazgos ? JSON.parse(e.hallazgos) : []; } catch { return []; } })() });
+    const lbPublica = (e) => e && ({ entregable_id: e.entregable_id, edt: e.edt, revision: e.revision, requerimiento_codigo: e.requerimiento_codigo || null, requerimiento_nombre: e.requerimiento_nombre || null, nombre: e.nombre, situacion_lb: e.situacion_lb || null, estado: e.estado || null, avance_corte: Number(e.avance_corte) || 0, avance_inferido: e.avance_inferido ? 1 : 0, hallazgos: (() => { try { return e.hallazgos ? JSON.parse(e.hallazgos) : []; } catch { return []; } })(), tareas: (() => { try { return e.tareas ? JSON.parse(e.tareas) : []; } catch { return []; } })() });
     return {
       consultor: { consultor_id: c.consultor_id, clave: c.clave, nombres: c.nombres },
       plan: plan && { plan_id: plan.plan_id, estado: plan.estado, nombre: plan.nombre },
@@ -593,7 +644,7 @@ function crearLineaBase({ servicio, repo, almacen, contrataciones, leerDocumento
     return { control_cambio_id: fila.control_cambio_id };
   }
 
-  return { leer, registrar, asignar, cotejo, excluir, huecosDelPlan };
+  return { leer, registrar, asignar, separar, cotejo, excluir, huecosDelPlan };
 }
 
 module.exports = { responsableEs, lineaBaseDelProfesional, cotejoPuro, lineaBaseConsolidado, leerTablasLineaBase, situacionDe, tipoDe, porcentajeDoc, SITUACIONES, GRUPO_SITUACION, crearLineaBase, normalizarEntregables, lineaBaseDeTablas, lineaBaseDeTexto, tablasATexto, estadoDe, fechaDe, avanceDe, FORMATOS_LINEA_BASE, ESTADOS };

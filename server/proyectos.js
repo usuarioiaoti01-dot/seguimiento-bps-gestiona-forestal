@@ -81,15 +81,27 @@ function aFechaTexto(s) {
  * Datos de una adenda leyendo su texto, sin IA: número, contrato, periodo («del … al …», «desde … hasta …») y plazo.
  * Si hay periodo y no plazo, el plazo es fin − inicio + 1 (días calendario). null si no reconoce nada.
  */
+/** Número de la adenda según el título del documento («ADENDA N° 04 AL CONTRATO N° …», al inicio del texto) o null. */
+function numeroDelTitulo(texto) {
+  const m = /adenda\s*(?:nro\.?|n[uú]mero|n[°ºo.]*)\s*:?\s*0*(\d{1,3})\s+al\s+contrato/i.exec(String(texto || '').slice(0, 800));
+  return m ? Number(m[1]) : null;
+}
+
 function datosAdendaSinIA(texto) {
   const t = limpiar(texto);
   if (!t) return null;
   const numero = (/adenda\s*(?:nro\.?|n[uú]mero|n[°ºo.]*)\s*:?\s*0*(\d{1,3})\b/i.exec(t) || [])[1] || null;
   const contrato = ((/contrato\s*(?:nro\.?|n[uú]mero|n[°ºo.]*)\s*:?\s*([A-Z0-9][\w./-]{1,40})/i.exec(t) || [])[1] || '').replace(/[.,;:/-]+$/, '') || null;
-  const per = new RegExp(`(?:del|desde(?:\\s+el)?)\\s+${FECHA_TXT}\\s+(?:al|hasta(?:\\s+el)?)\\s+${FECHA_TXT}`, 'i').exec(t);
+  // La adenda cita primero el periodo de la anterior («…ampliar el plazo… desde el 18 de mayo hasta el 15 de agosto») y
+  // después fija el suyo («A) PERIODO DE LA AMPLIACIÓN … es del 16 de agosto hasta el 14 de octubre»): si existe esa
+  // sección, manda su periodo y el plazo se calcula con él (el «(NN) días» que aparece primero es el de la anterior)
+  const reTramo = `(?:del|desde(?:\\s+el)?)\\s+${FECHA_TXT}\\s+(?:al|hasta(?:\\s+el)?)\\s+${FECHA_TXT}`;
+  const seccionAmpliacion = /periodo\s+de\s+(?:la\s+)?ampliaci[oó]n/i.exec(t);
+  const deAmpliacion = seccionAmpliacion ? new RegExp(reTramo, 'i').exec(t.slice(seccionAmpliacion.index, seccionAmpliacion.index + 400)) : null;
+  const per = deAmpliacion || new RegExp(reTramo, 'i').exec(t);
   let inicio = per ? aFechaTexto(per[1]) : null; let fin = per ? aFechaTexto(per[2]) : null;
   if (inicio && fin && fin < inicio) { inicio = null; fin = null; }
-  let plazo = plazoDe(t);
+  let plazo = deAmpliacion && inicio && fin ? aDia(fin) - aDia(inicio) + 1 : plazoDe(t);
   if (!plazo && inicio && fin) plazo = aDia(fin) - aDia(inicio) + 1;
   const r = { numero: numero ? String(Number(numero)) : null, contrato, fecha_inicio: inicio, fecha_fin: fin, plazo_dias: plazo && plazo <= PLAZO_MAX ? plazo : null };
   return Object.values(r).some((v) => v !== null) ? r : null;
@@ -423,6 +435,10 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
         if (r.truncado) advertencias.push('El documento es extenso: el asistente leyó solo la primera parte');
       } catch (e) { advertencias.push(`No se pudo usar el asistente de IA (${e.message}): los datos se tomaron del texto del documento`); }
     }
+    // el número de la adenda es el de su título («ADENDA N° 04 AL CONTRATO…»): el documento cita también las adendas
+    // anteriores («suscribieron la Adenda N° 03…») y el asistente puede confundirlas; el título manda
+    const delTitulo = numeroDelTitulo(texto);
+    if (delTitulo && Number(propuesta.adenda_numero) !== delTitulo) propuesta.adenda_numero = delTitulo;
     if (propuesta.fecha_inicio && propuesta.plazo_dias && !propuesta.fecha_fin) propuesta.fecha_fin = finPorPlazo(propuesta.fecha_inicio, propuesta.plazo_dias);
     const igual = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
     // nombre propuesto para el campo «Documento» de la adenda

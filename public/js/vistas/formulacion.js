@@ -1,5 +1,5 @@
 import { verPlanPdf } from './plan-pdf.js';
-import { api, estado, esc, ff, titulo, badge, puede, aviso, fallo, modal, esProfesional, avatarIA, ASISTENTES, dia } from '../util.js';
+import { api, estado, esc, ff, titulo, badge, puede, aviso, fallo, modal, esProfesional, avatarIA, ASISTENTES, dia, pedirTexto } from '../util.js';
 import { pistaAvance } from './acciones.js';
 import { abrirAsistentePlan } from './asistente-plan.js';
 import { nombreEntregable } from './orden-servicio.js';
@@ -229,9 +229,9 @@ ${lineaHitos(d)}
   };
 
   /** Registro de una actividad (nueva o existente) con sus subactividades y documentos PDF; se graba al aceptar. */
-  const pedirActividad = async (a) => {
+  const pedirActividad = async (a, preset = null) => {
     const per = d.periodo;
-    let v = a || { descripcion: '', producto: '', dias_plan: '', entregable_servicio_id: '', entregable_id: '' };
+    let v = a || { descripcion: '', producto: '', dias_plan: '', entregable_servicio_id: '', entregable_id: '', ...(preset || {}) };
     const ESTADO_REQ = { CONCLUIDO: 'concluido', PENDIENTE: 'pendiente por completar', NO_COMPLETADO: 'no se llegó a completar' };
     let subs = a ? subDe(a) : [];
     const fila = (t = '', dias = '', prod = '') => `<div class="fila-sub"><div class="sub-cab"><div class="sub-txt"><label class="sub-et">Subactividad</label><input name="sub" maxlength="300" value="${esc(t)}" placeholder="Subactividad"></div><div><label class="sub-et" style="text-align:center">Días</label><input class="dias2" name="sub_dias" type="number" min="1" max="99" step="1" value="${esc(dias)}" aria-label="Días hábiles de la subactividad"></div><button type="button" class="btn peq" data-quitar-sub>Quitar</button></div><label class="sub-et">Evidencia</label><textarea name="sub_prod" maxlength="500" placeholder="Producto / evidencia verificable de la subactividad">${esc(prod)}</textarea></div>`;
@@ -313,7 +313,7 @@ ${lineaHitos(d)}
       aviso(elegida.value === 'PLAN' ? 'Plan aprobado con sus fechas: inicia el seguimiento' : 'Plan aprobado con las fechas desde hoy: inicia el seguimiento', 'exito');
       pintar();
       if (window.sgfRefrescar) window.sgfRefrescar();
-    } catch (err) { fallo(err); await recargar(); }
+    } catch (err) { if (err.datos && err.datos.pendientes) { await recargar(); return mostrarPendientes(err.datos.pendientes, aprobarPlan); } fallo(err); await recargar(); }
   };
 
   /** Pregunta antes de pasar de etapa; con `comentario` pide el texto (obligatorio si `requerido`). */
@@ -330,8 +330,81 @@ ${lineaHitos(d)}
       aviso({ DEVOLVER: 'Plan devuelto al profesional para que lo modifique o complemente', ENVIAR: 'Plan enviado para revisión y aprobación', APROBAR_JEFE: 'Plan aprobado; el PDF fue generado y remitido al Director OTI', OBSERVAR: 'Observación registrada; el plan vuelve al Jefe de Proyecto', APROBAR: 'Plan aprobado: inicia el seguimiento' }[accion], 'exito');
       pintar();
       if (accion === 'APROBAR') window.sgfRefrescar && window.sgfRefrescar();
-    } catch (err) { fallo(err); await recargar(); }
+    } catch (err) {
+      if (err.datos && err.datos.pendientes) { await recargar(); return mostrarPendientes(err.datos.pendientes, () => decidir(accion, { titulo: t, texto, boton, comentario, requerido, clase })); }
+      fallo(err); await recargar();
+    }
   };
+
+  /**
+   * Lo que impide pasar de etapa, señalado una por una con dónde corregirlo (mejora pedida el 12/12/2026):
+   *   COTEJO · cada actividad de la línea base sin actividad en el plan ni exclusión: «Agregar actividad que la cubra»,
+   *            «Vincular a una actividad del plan» o «Excluir con justificación»; tras cada cambio se vuelve a cotejar.
+   *   HITOS  · lo que falta en los hitos (actividades sin hito, entregables sin actividades).
+   */
+  async function mostrarPendientes(p, reintentar) {
+    const SIT_TXT = { POR_CONFORMIDAD: 'Terminada, por conformidad', OBSERVADO: 'Con observaciones', EN_DESARROLLO: 'En desarrollo', POR_INICIAR: 'Por iniciar', BLOQUEADO: 'Bloqueada, por confirmar', TRASLADADO: 'Pasa al nuevo periodo' };
+    let items = p.items || [];
+    const releer = async () => {
+      const co = await api('GET', `/proyectos/${p.proyecto_id}/cotejo/${p.consultor_id}`);
+      items = co.filas.filter((x) => x.tipo === 'HUECO').map((x) => ({ entregable_id: x.entregable.entregable_id, edt: x.entregable.edt, codigo: x.entregable.requerimiento_codigo, nombre: x.entregable.nombre, requerimiento: x.entregable.requerimiento_nombre, situacion: x.situacion, avance: x.entregable.avance_corte, sugerencia: x.sugerencia ? x.sugerencia.texto : null, acciones: x.sugerencia ? x.sugerencia.acciones || [] : [] }));
+    };
+    const acts = () => (d.actividades || []).filter((a) => a.actividad_id && !/^\d+\.\d+/.test(String(a.numero || '')));
+    for (;;) {
+      let elegido = null;
+      const cotejo = p.tipo === 'COTEJO';
+      const listo = cotejo && !items.length;
+      const contenido = cotejo
+        ? (listo
+          ? '<div class="pend-ok" role="status"><b>✓ Ya no quedan actividades pendientes de la línea base.</b><span>Vuelva a intentar la aprobación.</span></div>'
+          : `<p class="mut" style="margin:0">El plan no pasa a aprobación mientras estas <b>${items.length} actividad${items.length === 1 ? '' : 'es'} de la línea base</b> no tengan una actividad en el plan que las cubra ni una exclusión justificada. Resuelva cada una aquí:</p>
+            <ol class="pend-lista">${items.map((x, i) => `<li class="pend-item">
+              <div class="pend-cab"><span class="pend-n" aria-hidden="true">${i + 1}</span><div><b>${esc(x.codigo ? `${x.codigo} · ${x.edt}` : x.edt)}</b> · ${esc(x.nombre)}${x.requerimiento ? `<small class="mut2">${esc(x.requerimiento)}</small>` : ''}</div><span class="badge b-ambar">${esc(SIT_TXT[x.situacion] || x.situacion || 'Pendiente')}</span></div>
+              ${x.sugerencia ? `<p class="pend-sug"><b>Qué se sugiere:</b> ${esc(x.sugerencia)}${x.acciones && x.acciones.length ? ` (${esc(x.acciones.join(' · '))})` : ''}.</p>` : ''}
+              <div class="pend-acc">
+                <button type="button" class="btn peq prim" data-cubrir="${x.entregable_id}">Agregar actividad que la cubra</button>
+                ${acts().length ? `<span class="pend-vinc"><label class="sr" for="pv-${i}">Actividad del plan que la cubre</label><select id="pv-${i}" data-vinc-sel="${x.entregable_id}"><option value="">Vincular a una actividad del plan…</option>${acts().map((a) => `<option value="${a.actividad_id}">${esc(String(a.numero))} · ${esc(String(a.descripcion).slice(0, 70))}</option>`).join('')}</select><button type="button" class="btn peq" data-vincular="${x.entregable_id}">Vincular</button></span>` : ''}
+                <button type="button" class="btn peq b-aviso" data-excluir="${x.entregable_id}">Excluir con justificación</button>
+              </div></li>`).join('')}</ol>`)
+        : `<p class="mut" style="margin:0">El plan no se puede enviar ni aprobar hasta completar sus hitos. Esto es lo que falta:</p>
+          <ol class="pend-lista">${items.map((x) => `<li class="pend-item"><b>${esc(x.texto)}</b></li>`).join('')}</ol>
+          <p class="mut2" style="margin:0">Con «Editar» en cada actividad elija su hito; con «Agregar actividad» registre las del entregable que no tenga ninguna.</p>`;
+      const espera = modal({
+        titulo: cotejo ? 'Actividades de la línea base que requieren atención' : 'Hitos del plan por completar', ancho: 820, contenido,
+        botones: [
+          ...(cotejo ? [{ texto: 'Ver el cotejo completo', valor: 'cotejo' }] : [{ texto: 'Agregar actividad', valor: 'agregar' }]),
+          { texto: 'Cerrar', valor: null },
+          ...(listo || !cotejo ? [{ texto: 'Volver a intentar', clase: 'prim', valor: 'reintentar' }] : []),
+        ],
+      });
+      const velo = [...document.querySelectorAll('.velo')].pop();
+      const cerrarCon = (x) => { elegido = x; velo.querySelector('.cerrar').click(); };
+      velo.querySelectorAll('[data-cubrir]').forEach((b) => { b.onclick = () => cerrarCon({ accion: 'cubrir', id: Number(b.dataset.cubrir) }); });
+      velo.querySelectorAll('[data-excluir]').forEach((b) => { b.onclick = () => cerrarCon({ accion: 'excluir', id: Number(b.dataset.excluir) }); });
+      velo.querySelectorAll('[data-vincular]').forEach((b) => { b.onclick = () => {
+        const sel = velo.querySelector(`[data-vinc-sel="${b.dataset.vincular}"]`);
+        if (!sel.value) { sel.focus(); aviso('Elija la actividad del plan que la cubre', 'error'); return; }
+        cerrarCon({ accion: 'vincular', id: Number(b.dataset.vincular), actividad: Number(sel.value) });
+      }; });
+      const r = await espera;
+      const accion = elegido ? elegido.accion : r.valor;
+      if (!accion) return;
+      if (accion === 'reintentar') return reintentar();
+      if (accion === 'cotejo') { location.hash = `#/proyectos/${p.proyecto_id}/cotejo/${p.consultor_id}`; return; }
+      if (accion === 'agregar') { await pedirActividad(null); return; }
+      const x = items.find((i) => i.entregable_id === elegido.id) || {};
+      try {
+        if (accion === 'cubrir') await pedirActividad(null, { entregable_id: elegido.id });
+        if (accion === 'vincular') { const a = (d.actividades || []).find((y) => y.actividad_id === elegido.actividad); if (a) await pedirActividad({ ...a, entregable_id: elegido.id }); }
+        if (accion === 'excluir') {
+          const motivo = await pedirTexto(`Excluir ${x.codigo ? `${x.codigo} · ` : ''}${x.edt}`, `«${x.nombre}» no tendrá actividad en este plan. La exclusión queda como acta de control de cambios y en la bitácora; justifíquela (al menos 10 caracteres).`, 'Ej.: Bloqueada: pendiente del código de mapas; no se planifica en este periodo');
+          if (motivo) { await api('POST', `/proyectos/${p.proyecto_id}/cotejo/${p.consultor_id}/exclusion`, { entregable_id: elegido.id, motivo }); aviso('Exclusión registrada', 'exito'); }
+        }
+      } catch (err) { fallo(err); }
+      await recargar();
+      try { await releer(); } catch (err) { fallo(err); return; }
+    }
+  }
 
   /** Plan ya elaborado en un documento: se lee, se muestra lo que se entendió y, al confirmar, se crean las actividades. */
   async function importarPlan(archivo) {

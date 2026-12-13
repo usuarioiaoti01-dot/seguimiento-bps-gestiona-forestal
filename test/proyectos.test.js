@@ -202,6 +202,16 @@ test('lectura sin IA de la adenda: número, contrato, periodo y plazo (fechas nu
   assert.deepEqual([conContrato.numero_contrato, conContrato.plazo_dias], ['045-2026-SERFOR', 120], 'del contrato: su número y, sin OS, el plazo');
 });
 
+test('lectura sin IA de la adenda: manda el «periodo de la ampliación», no el de la adenda anterior que cita primero', () => {
+  const { datosAdendaSinIA } = require('../server/proyectos');
+  const texto = 'ADENDA N° 04 AL CONTRATO N° 040-2026-MIDAGRI-SERFOR-PKFW. ANTECEDENTES: las partes suscribieron la Adenda N° 03 con el objeto de ampliar el plazo de ejecución del CONTRATO, por el periodo de treinta (30) días calendario, desde el 15 de octubre de 2026 hasta el 13 de noviembre de 2026. CLÁUSULA: se amplía el plazo original, conforme al siguiente detalle: A) PERIODO DE LA AMPLIACIÓN El periodo de ampliación para la ejecución del servicio es del 14 de noviembre de 2026 hasta el 31 de diciembre de 2026.';
+  const r = datosAdendaSinIA(texto);
+  assert.deepEqual([r.numero, r.fecha_inicio, r.fecha_fin, r.plazo_dias], ['4', '2026-11-14', '2026-12-31', 48]);
+  // sin esa sección, el primer periodo del texto (como antes)
+  const simple = datosAdendaSinIA('ADENDA N° 02 AL CONTRATO N° 057-2026. Se amplía el plazo desde el 01/01/2027 hasta el 31/03/2027, por noventa (90) días calendario.');
+  assert.deepEqual([simple.fecha_inicio, simple.fecha_fin, simple.plazo_dias], ['2027-01-01', '2027-03-31', 90]);
+});
+
 test('lectura de documentos con adenda: va al asistente sin el monto y lo que lee la IA prevalece campo por campo', async () => {
   const temporales = { t1: { nombre: 'tdr.pdf', buffer: Buffer.from('TDR') }, o1: { nombre: 'os.pdf', buffer: Buffer.from('OS') }, a1: { nombre: 'adenda.pdf', buffer: Buffer.from('ADENDA') } };
   const contrataciones = { tomarTemporal: (tok) => temporales[tok], liberarTemporal: () => {} };
@@ -238,6 +248,14 @@ test('leer la adenda del profesional: sin IA propone nombre, clave, contrato, ex
   const vacio = await crearProyectos({ servicio, almacen: {}, contrataciones, leerDocumento: async () => ({ texto: '' }) }).leerDocumentoProfesional(1, 't', { usuario: 'admin' });
   assert.equal(vacio.origen, null);
   assert.match(vacio.advertencias[0], /complete los datos a mano/);
+});
+
+test('el número de la adenda es el de su título: si el asistente toma la adenda anterior que el documento cita, manda el título', async () => {
+  const texto = 'ADENDA N° 04 AL CONTRATO N° 040-2026-MIDAGRI-SERFOR-PKFW\nConste por el presente documento la Adenda N° 04. Con fecha 02/10/2026 las partes suscribieron la Adenda N° 03 al Contrato N° 040-2026-MIDAGRI-SERFOR-PKFW. Se amplía el plazo de ejecución del CONTRATO por el periodo de treinta (30) días calendario, desde el 15 de octubre de 2026 hasta el 13 de noviembre de 2026.';
+  const servicio = { datos: async () => ({ proyectos: [{ proyecto_id: 1 }], consultores: [], contratos: [], adendas: [] }) };
+  const contrataciones = { tomarTemporal: () => ({ buffer: Buffer.from('x'), nombre: 'adenda-04.pdf' }) };
+  const r = await crearProyectos({ servicio, almacen: {}, contrataciones, leerDocumento: async () => ({ texto }), extraerConIA: async () => ({ profesional: { adenda_numero: 3, fecha_inicio: '2026-10-15', fecha_fin: '2026-11-13' } }) }).leerDocumentoProfesional(1, 't', { usuario: 'admin' });
+  assert.deepEqual([r.origen, r.adenda_numero, r.fecha_inicio, r.fecha_fin, r.documento_ref], ['IA', 4, '2026-10-15', '2026-11-13', 'Adenda N.° 04 al Contrato N.° 040-2026-MIDAGRI-SERFOR-PKFW']);
 });
 
 test('leer la adenda de un profesional ya registrado: propone sus datos y advierte si es de otro contrato, de otra persona o ya existe', async () => {

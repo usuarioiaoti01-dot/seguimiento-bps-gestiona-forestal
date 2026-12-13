@@ -120,6 +120,24 @@ test('API: el proyecto continuo se registra con su línea base, sin documentos o
   const despues = await admin('POST', `/api/proyectos/${sinLb.cuerpo.proyecto_id}/linea-base`, { entregables: [{ edt: '1', nombre: 'Entregable cargado después' }] });
   assert.equal(despues.estado, 200, JSON.stringify(despues.cuerpo));
   assert.equal(despues.cuerpo.entregables, 1, 'la línea base se carga después desde «Línea base»');
+  // db/25: cada actividad conserva sus tareas (JSON) y la lista de la línea base las devuelve como arreglo
+  const conTareas = await admin('POST', `/api/proyectos/${sinLb.cuerpo.proyecto_id}/linea-base`, { entregables: [{ edt: '2', nombre: 'Actividad con tareas', tareas: ['a) Solicitud (Anexo 01)', '3) Evaluación de solicitud inicial', ' '] }] });
+  assert.equal(conTareas.estado, 200, JSON.stringify(conTareas.cuerpo));
+  const lbTareas = (await admin('GET', `/api/linea-base?proyecto_id=${sinLb.cuerpo.proyecto_id}`)).cuerpo;
+  assert.deepEqual(lbTareas.map((e) => [e.nombre, e.tareas]), [['Entregable cargado después', []], ['Actividad con tareas', ['a) Solicitud (Anexo 01)', '3) Evaluación de solicitud inicial']]]);
+  // separar una actividad con varios requerimientos y responsables (Revisión de consistencia): una por parte
+  const varios = await admin('POST', `/api/proyectos/${sinLb.cuerpo.proyecto_id}/linea-base`, { entregables: [{ edt: 'R06.1', nombre: 'Concesiones por proceso abreviado', requerimiento_codigo: '17A y 18', requerimiento_grupo: 6, responsable: 'Ana Ruiz, Luis Paz', situacion_lb: 'POR_CONFORMIDAD', avance: 100, tareas: ['RF01', 'RF05'], hallazgos: ['Una fila cubre varios requerimientos (17A y 18)', 'Más de un responsable en la misma fila', 'Terminado sin estado de revisión'] }] });
+  assert.equal(varios.estado, 200, JSON.stringify(varios.cuerpo));
+  const fila = (await admin('GET', `/api/linea-base?proyecto_id=${sinLb.cuerpo.proyecto_id}`)).cuerpo.find((e) => e.edt === 'R06.1');
+  assert.equal((await admin('POST', `/api/linea-base/${fila.entregable_id}/separar`, { partes: [{ requerimiento_codigo: '17A', nombre: 'Postulación' }], motivo: 'Dos requerimientos', revision: fila.revision })).estado, 400, 'al menos dos partes');
+  assert.equal((await admin('POST', `/api/linea-base/${fila.entregable_id}/separar`, { partes: [{ nombre: 'Uno' }, { nombre: 'Dos' }], motivo: 'x', revision: fila.revision })).estado, 400, 'motivo obligatorio');
+  assert.equal((await admin('POST', `/api/linea-base/${fila.entregable_id}/separar`, { partes: [{ nombre: 'Uno' }, { nombre: 'Dos' }], motivo: 'Dos requerimientos', revision: 999 })).estado, 409, 'concurrencia optimista');
+  const sep = await admin('POST', `/api/linea-base/${fila.entregable_id}/separar`, { partes: [{ requerimiento_codigo: '17A', responsable: 'Ana Ruiz', nombre: 'Concesiones: postulación (RF01–RF04)' }, { requerimiento_codigo: '18', responsable: 'Luis Paz', nombre: 'Concesiones: evaluación (RF05–RF08)' }], motivo: 'Son dos requerimientos de la matriz', revision: fila.revision });
+  assert.equal(sep.estado, 200, JSON.stringify(sep.cuerpo));
+  assert.deepEqual([sep.cuerpo.original, sep.cuerpo.nuevas], ['R06.1', ['R06.2']]);
+  const partes = (await admin('GET', `/api/linea-base?proyecto_id=${sinLb.cuerpo.proyecto_id}`)).cuerpo.filter((e) => /^R06\./.test(e.edt)).sort((x, y) => x.edt.localeCompare(y.edt));
+  assert.deepEqual(partes.map((e) => [e.edt, e.requerimiento_codigo, e.responsable, e.situacion_lb, Number(e.avance_corte), e.requerimiento_grupo, e.tareas.length, e.hallazgos]),
+    [['R06.1', '17A', 'Ana Ruiz', 'POR_CONFORMIDAD', 100, 6, 2, ['Terminado sin estado de revisión']], ['R06.2', '18', 'Luis Paz', 'POR_CONFORMIDAD', 100, 6, 2, ['Terminado sin estado de revisión']]]);
   assert.equal((await admin('POST', '/api/proyectos', { ...datos, modalidad: 'GESTION_INTERNA' })).estado, 400);
 
   // fecha de registro independiente del inicio: el inicio puede quedar para después; la de registro no puede ser futura
@@ -255,6 +273,21 @@ test('consolidado (puras): N° heredado de la celda combinada, base numérica de
   assert.deepEqual([porcentajeDoc(0.75), porcentajeDoc('75 %').valor, porcentajeDoc('—')], [75, 75, null]);
 });
 
+test('consolidado con la columna «Tareas» (db/25): una tarea por línea de la celda; sin la columna no se informa', () => {
+  const { lineaBaseConsolidado, normalizarEntregables } = require('../server/linea-base');
+  const enc = ['N°', 'Cód. req.', 'Requerimiento', 'Desarrollador / Analista', 'Actividad', 'Tareas', 'Estado desarrollo', 'Estado', 'Porcentaje desarrollo'];
+  const c = lineaBaseConsolidado({ nombre: 'Hoja', filas: [enc,
+    [1, '8A', 'Otorgamiento PFDM', '', 'Desarrollar el requerimiento funcional: Otorgamiento por procedimiento abreviado', 'a) Solicitud (Anexo 01)\n\nb) Acreditación (Anexo 02)\r\n3) Evaluación de solicitud inicial', 'Pendiente', '', 0],
+    [2, '19', 'Aserraderos portátiles', '', 'Desarrollo de los requerimientos funcionales', '', 'Pendiente', '', 0],
+  ] });
+  assert.deepEqual(c.filas.map((x) => x.tareas), [['a) Solicitud (Anexo 01)', 'b) Acreditación (Anexo 02)', '3) Evaluación de solicitud inicial'], []]);
+  assert.ok(c.columnas.some((x) => x.campo === 'tareas' && x.reconocida));
+  assert.deepEqual(normalizarEntregables(c.filas).filas.map((x) => x.tareas.length), [3, 0]);
+  const sin = lineaBaseConsolidado({ nombre: 'Hoja', filas: [enc.filter((x) => x !== 'Tareas'), [1, '5', 'Módulo A', 'Ana Ruiz', 'Análisis', 'Pendiente', '', 0]] });
+  assert.equal(sin.columnas.some((x) => x.campo === 'tareas'), false, 'la columna es opcional: los consolidados anteriores no la muestran como faltante');
+  assert.deepEqual(sin.filas[0].tareas, []);
+});
+
 test('cotejo (puro): cubierta, hueco con sugerencia según la situación, excluida, nueva y referencia', () => {
   const { cotejoPuro } = require('../server/linea-base');
   const asignadas = [
@@ -307,6 +340,11 @@ test('API: el plan del profesional no pasa a aprobación con huecos en el cotejo
   const bloqueo = await admin('POST', `/api/formulacion/${cid}/transicion`, { accion: 'APROBAR_JEFE' });
   assert.equal(bloqueo.estado, 409);
   assert.match(bloqueo.cuerpo.error, /no pasa a aprobación/);
+  // el error señala qué corregir y dónde: cada actividad pendiente con su sugerencia, el proyecto y el profesional
+  const pend = bloqueo.cuerpo.pendientes;
+  assert.deepEqual([pend.tipo, pend.proyecto_id, pend.consultor_id, pend.items.length], ['COTEJO', pid, cid, 1]);
+  assert.deepEqual([pend.items[0].entregable_id, pend.items[0].situacion, pend.items[0].acciones[0]], [uno.entregable_id, 'POR_CONFORMIDAD', 'Presentar para revisión']);
+  assert.ok(pend.items[0].sugerencia && pend.items[0].nombre, 'trae el nombre y la sugerencia');
   assert.equal((await admin('GET', `/api/formulacion/${cid}`)).cuerpo.cotejo.huecos, 1);
   // exclusión justificada (control de cambios con su motivo): el plan pasa
   assert.equal((await admin('POST', `/api/proyectos/${pid}/cotejo/${cid}/exclusion`, { entregable_id: uno.entregable_id, motivo: 'corto' })).estado, 400);

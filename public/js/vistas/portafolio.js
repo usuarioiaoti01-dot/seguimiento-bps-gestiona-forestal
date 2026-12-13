@@ -77,7 +77,8 @@ const TEMAS = {
 const contar = (valor, fmt = 'n') => `<span data-contar="${Number(valor) || 0}" data-fmt="${fmt}">${fmt === 'soles' ? soles(valor) : fmt === 'pct' ? pct(valor) : Number(valor || 0).toLocaleString('es-PE')}</span>`;
 function animar(raiz) {
   if (!raiz) return;
-  const quieto = sinMovimiento();
+  // sin movimiento o con la pestaña en segundo plano (el navegador pausa requestAnimationFrame): valores finales directos
+  const quieto = sinMovimiento() || document.hidden;
   raiz.querySelectorAll('[data-contar]').forEach((el) => {
     const fin = Number(el.dataset.contar); const fmt = el.dataset.fmt;
     const escribir = (v) => { el.textContent = fmt === 'soles' ? soles(v) : fmt === 'pct' ? pct(Math.round(v * 10) / 10) : Math.round(v).toLocaleString('es-PE'); };
@@ -85,13 +86,16 @@ function animar(raiz) {
     const t0 = performance.now(); const dur = 900;
     const paso = (t) => { const k = Math.min(1, (t - t0) / dur); escribir(fin * (1 - (1 - k) ** 3)); if (k < 1) requestAnimationFrame(paso); };
     escribir(0); requestAnimationFrame(paso);
+    // red de seguridad: si el navegador pausó la animación (pestaña oculta, ventana minimizada), el número no se queda
+    // en 0 %: al terminar el tiempo de la animación se escribe el valor final
+    setTimeout(() => escribir(fin), dur + 150);
   });
   const aplicar = () => {
     raiz.querySelectorAll('[data-dash]').forEach((el) => { el.style.strokeDasharray = el.dataset.dash; });
     raiz.querySelectorAll('[data-offset]').forEach((el) => { el.style.strokeDashoffset = el.dataset.offset; });
     raiz.querySelectorAll('[data-ancho]').forEach((el) => { el.style.width = el.dataset.ancho; });
   };
-  if (quieto) aplicar(); else requestAnimationFrame(() => requestAnimationFrame(aplicar));
+  if (quieto) aplicar(); else { requestAnimationFrame(() => requestAnimationFrame(aplicar)); setTimeout(aplicar, 400); }
 }
 
 // ---------------------------------------------------------------- 6.1 banda de resumen
