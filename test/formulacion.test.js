@@ -59,6 +59,15 @@ test('Formular plan de trabajo: reinicio, etapas, permisos, plazos de la adenda 
   await rechaza(f.agregarActividad(id, { ...act, dias_plan: 100 }, prof), 400, /1 a 99/);
   await rechaza(f.agregarActividad(id, act, otro), 403);
   await rechaza(f.agregarActividad(id, { ...act, subactividades: Array(21).fill({ texto: 'x', dias: 1, producto: 'p' }) }, prof), 400, /subactividades/);
+  // límites de sgf.actividad (producto 300, descripción 500): un texto más largo es un aviso claro, no un «Error interno»
+  await rechaza(f.agregarActividad(id, { ...act, producto: 'p'.repeat(301) }, prof), 400, /producto admite hasta 300/);
+  await rechaza(f.agregarActividad(id, { ...act, descripcion: 'd'.repeat(501) }, prof), 400, /admite hasta 500/);
+  // con subactividades de evidencias largas, el producto de la actividad (su resumen) se recorta a 300; las completas quedan en cada una
+  const larga = 'Reunión de inicio con la OTI y las áreas usuarias, para validar el alcance, los actores, el cronograma preliminar y los mecanismos de coordinación. Se suscribe un acta';
+  const aLarga = await f.agregarActividad(id, { ...act, subactividades: [{ texto: 'Reunión de inicio', dias: 2, producto: larga }, { texto: 'Revisión de información de base', dias: 3, producto: larga }] }, prof);
+  assert.ok(aLarga.producto.length <= 300 && aLarga.producto.endsWith('…'), 'resumen recortado');
+  assert.deepEqual(JSON.parse(aLarga.subactividades).map((s) => s.p), [larga, larga], 'las evidencias completas no se recortan');
+  await f.quitarActividad(aLarga.actividad_id, prof); // el resto de la prueba parte del plan vacío
   const a1 = await f.agregarActividad(id, { ...act, subactividades: [{ texto: 'Definir estructura de datos', dias: 2, producto: 'Acta de alcance' }, { texto: '  ', dias: null }, { texto: 'Desplegar en desarrollo', dias: 3, producto: 'Servicio desplegado' }] }, prof);
   assert.equal(a1.numero, '1');
   assert.deepEqual(JSON.parse(a1.subactividades), [{ t: 'Definir estructura de datos', d: 2, p: 'Acta de alcance' }, { t: 'Desplegar en desarrollo', d: 3, p: 'Servicio desplegado' }]);

@@ -29,7 +29,10 @@ const PROYECTO = 'Gestiona Forestal 2026 – Proyecto Bosques PI 2 (UE 003 – C
 const AREA_TECNICA = 'Oficina de Tecnologías de la Información (OTI)';
 const EN_FORMULACION = ['POR_REGISTRAR', 'EN_FORMULACION'];
 const EN_REVISION_JEFE = ['EN_REVISION_JEFE', 'OBSERVADO'];
-const MAX = { area_usuaria: 300, referencia_lb: 300, supuestos: 2000, descripcion: 1000, producto: 1000 };
+// descripción y producto: los límites de sgf.actividad (NVARCHAR(500) y NVARCHAR(300), db/01); pasarlos daba «Error interno»
+const MAX = { area_usuaria: 300, referencia_lb: 300, supuestos: 2000, descripcion: 500, producto: 300 };
+/** Con subactividades, el producto de la actividad es el resumen de sus evidencias: se recorta al largo de la columna (las completas quedan en cada subactividad). */
+const resumenProducto = (subs) => { const x = subs.map((s) => s.p).filter(Boolean).join('; '); return x.length > MAX.producto ? `${x.slice(0, MAX.producto - 1).trimEnd()}…` : x; };
 const MAX_SUB = { cantidad: 20, largo: 300, producto: 500, total: 20000 };
 
 function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almacen = null, leerDocumento = null, extraerPlanConIA = null, dirOrigen = null }) {
@@ -206,7 +209,7 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     const subs = crudas.map((s) => ({ t: String(s.t ?? s.texto ?? '').trim(), d: Number(s.d ?? s.dias), p: String(s.p ?? s.producto ?? '').trim() })).filter((s) => s.t || s.p || (Number.isFinite(s.d) && s.d > 0));
     return {
       subs,
-      f: { descripcion: String(e.descripcion ?? '').trim(), producto: subs.length ? subs.map((s) => s.p).filter(Boolean).join('; ') : String(e.producto ?? '').trim(), dias_plan: Number(e.dias_plan), subactividades: subs.length ? JSON.stringify(subs) : null,
+      f: { descripcion: String(e.descripcion ?? '').trim(), producto: subs.length ? resumenProducto(subs) : String(e.producto ?? '').trim(), dias_plan: Number(e.dias_plan), subactividades: subs.length ? JSON.stringify(subs) : null,
         entregable_servicio_id: e.entregable_servicio_id === '' || e.entregable_servicio_id === undefined || e.entregable_servicio_id === null ? null : Number(e.entregable_servicio_id),
         // HITO 0 (plan de trabajo) se indica así; el hito de un entregable se deriva de él en validarActividad
         hito_numero: e.hito_numero === 0 || e.hito_numero === '0' ? 0 : null,

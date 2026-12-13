@@ -231,7 +231,7 @@ export async function abrirAsistentePlan({ consultorId, d, manual, cargar, termi
       </div>
       <div class="ap-paso-cuerpo">
         ${conHitos() ? `<label class="ap-hito-sel ${sinHito(a) ? 'pide' : ''}"><span>Hito</span><select data-hito aria-label="Hito de la actividad ${n}">${sinHito(a) ? '<option value="">— Elija el hito —</option>' : ''}${analisis.hitos.map((h) => `<option value="${h.numero}" ${!sinHito(a) && Number(a.hito_numero) === h.numero ? 'selected' : ''}>${esc(tituloHito(h.numero))}</option>`).join('')}</select></label>` : ''}
-        ${subs.length ? '' : `<label class="ap-evid ${!String(a.producto || '').trim() ? 'pide' : ''}"><span class="sr">Producto o evidencia verificable de la actividad ${n}</span><textarea data-campo="producto" maxlength="1000" rows="1" placeholder="Producto / evidencia verificable">${esc(a.producto || '')}</textarea></label>`}
+        ${subs.length ? '' : `<label class="ap-evid ${!String(a.producto || '').trim() ? 'pide' : ''}"><span class="sr">Producto o evidencia verificable de la actividad ${n}</span><textarea data-campo="producto" maxlength="300" rows="1" placeholder="Producto / evidencia verificable">${esc(a.producto || '')}</textarea></label>`}
         ${subs.length ? `<ul class="ap-subs">${subs.map((s, k) => `<li>
           <span class="ap-sub-num">${n}.${k + 1}</span><span class="ap-sub-txt">${esc(s.texto)}</span>
           <input type="number" min="1" max="99" data-campo="dias" data-sub="${k}" value="${s.dias ?? ''}" aria-label="Días hábiles de la subactividad ${n}.${k + 1}" class="${s.dias ? '' : 'pide'}">
