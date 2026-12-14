@@ -1705,3 +1705,14 @@ a.banda-celda.ini-enlace:hover { background: var(--hover-nav); color: inherit; t
 .sep-campos label { display: grid; gap: 2px; font-size: 12px; color: var(--ink-muted); }
 .sep-campos .sep-act { grid-column: 1 / -1; }
 @media (max-width: 640px) { .sep-campos { grid-template-columns: 1fr; } }
+
+/* Acciones agrupadas por subactividad (ficha del profesional y «Registrar acciones ejecutadas») */
+.acc-grupos { display: grid; gap: 12px; }
+.acc-grupo { display: grid; gap: 4px; }
+.acc-grupo-cab { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding: 6px 10px; border-left: 3px solid var(--brand); border-radius: var(--radius-sm); background: var(--brand-soft); font-size: 13px; line-height: 18px; font-weight: 700; color: var(--brand-ink); }
+.acc-grupo-nom { font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.acc-grupo-n { margin-left: auto; font-weight: 500; font-size: 12px; }
+
+/* Ficha: días hábiles de cada subactividad, editables junto a sus fechas */
+.sub-dias { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; }
+.sub-dias input { width: 56px; padding: 3px 6px; text-align: right; }

@@ -313,12 +313,12 @@ function pintarActividades(cont, d, editor) {
       : a.cierre_entregable ? `<small class="mut2 estado-nota" title="${a.cierre_entregable === 'REGULARIZACION' ? 'El entregable ya estaba presentado cuando se aprobó el plan (regularización)' : 'Seguía pendiente cuando se presentó el entregable'}">por el Entregable ${a.hito_numero ?? ''}${a.cierre_entregable === 'REGULARIZACION' ? ' (regularización)' : ''}</small>` : '';
     const acciones = (d.acciones || {})[a.actividad_id] || [];
     const accAbierta = accAbiertas.has(a.actividad_id);
-    const filaAcc = acciones.length && accAbierta ? filaAccionesMini(acciones, a.actividad_id, { antes: 1, columnas: 7, editable: enSeguimiento(d.plan) && (esProfesional() || editor) }) : '';
+    const filaAcc = acciones.length && accAbierta ? filaAccionesMini(acciones, a.actividad_id, { antes: 1, columnas: 7, editable: enSeguimiento(d.plan) && (esProfesional() || editor), subactividades: subs }) : '';
     const togAcc = botonAccionesMini(acciones, a.actividad_id, accAbierta);
     const filasSub = subs.map((s) => `<tr class="act-sub-seg" data-subde="${a.actividad_id}" data-sub="${s.indice}">
       <td class="num mut2">${esc(a.numero)}.${s.indice + 1}</td>
       <td class="desc"><span class="sub-t">${esc(s.texto)}</span>${s.producto ? `<small>Evidencia: ${esc(s.producto)}</small>` : ''}</td>
-      <td class="num" style="white-space:nowrap"><span class="mut2">Plan</span> ${ffc(s.inicio_plan)}–${ffc(s.fin_plan)}<br><span class="mut2">${s.dias} d háb.</span></td>
+      <td class="num" style="white-space:nowrap"><span class="mut2">Plan</span> ${ffc(s.inicio_plan)}–${ffc(s.fin_plan)}<br>${editaSub ? `<label class="sub-dias"><input class="en-linea num" type="number" min="1" max="99" step="1" value="${s.dias}" data-subdias aria-label="Días hábiles de la subactividad ${esc(a.numero)}.${s.indice + 1}" title="Corregir los días hábiles: el fin de la actividad se recalcula (reprogramación, con motivo)"><span class="mut2">d háb.</span></label>` : `<span class="mut2">${s.dias} d háb.</span>`}</td>
       <td>${editaSub ? `<input class="en-linea num" type="number" min="0" max="100" step="5" value="${s.avance}" data-subavance aria-label="Avance % de la subactividad ${esc(a.numero)}.${s.indice + 1}">` : `<div class="av-celda">${pistaAvance(s.avance)}<span class="num">${pct(s.avance)}</span></div>`}</td>
       <td>${badge(s.estado)}</td>
       <td class="mut2 c-term">—</td>
@@ -373,6 +373,22 @@ function conectarActividades(cont, d, editor) {
     };
   });
   cont.querySelectorAll('[data-editar]').forEach((b) => { b.onclick = () => editarActividad(act(b.dataset.editar), d, editor); });
+  // días hábiles de una subactividad: la actividad suma los de sus subactividades y su fin se recalcula; si el fin cambia
+  // es una reprogramación y el servidor pide el motivo (enviarConMotivo lo solicita y reintenta)
+  cont.querySelectorAll('[data-subdias]').forEach((inp) => {
+    inp.onchange = async () => {
+      if (inp.disabled) return;
+      const tr = inp.closest('tr'); const a = act(tr.dataset.subde); const k = Number(tr.dataset.sub);
+      const n = Number(inp.value);
+      if (!Number.isInteger(n) || n < 1 || n > 99) { aviso('Los días hábiles de la subactividad van de 1 a 99', 'error'); inp.value = (a.subactividades[k] || {}).dias; return; }
+      inp.disabled = true;
+      try {
+        await enviarConMotivo('PATCH', `/actividades/${a.actividad_id}/subactividades/${k}`, { dias: n, revision: a.revision }, `Motivo de la reprogramación de la subactividad ${a.numero}.${k + 1}`);
+        aviso(`Subactividad ${a.numero}.${k + 1}: ${n} día${n === 1 ? '' : 's'} hábil${n === 1 ? '' : 'es'} · la actividad ${a.numero} se recalculó`, 'exito');
+        window.sgfRefrescar();
+      } catch (err) { inp.disabled = false; inp.value = (a.subactividades[k] || {}).dias; if (!err.cancelado) fallo(err); if (err.estado === 409) window.sgfRefrescar(); }
+    };
+  });
   cont.querySelectorAll('[data-subavance]').forEach((inp) => {
     inp.onchange = async () => {
       if (inp.disabled) return;

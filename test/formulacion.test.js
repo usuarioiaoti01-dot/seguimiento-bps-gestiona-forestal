@@ -197,6 +197,17 @@ test('Formular plan de trabajo: reinicio, etapas, permisos, plazos de la adenda 
   ac2 = (await servicio.detalleConsultor(id)).actividades.find((x) => x.actividad_id === a1.actividad_id);
   assert.equal(ac2.avance, 100);
   assert.equal(ac2.estado, 'CONCLUIDA');
+  // corregir los días de una subactividad en seguimiento: la actividad suma sus días y su fin se recalcula; como el fin
+  // cambia es una reprogramación y exige motivo
+  await rechaza(servicio.cambiarDiasSubactividad(ac2.actividad_id, 0, 0, ac2.revision, { ...jefe, motivo: 'Ajuste' }), 400, /1 a 99/);
+  await rechaza(servicio.cambiarDiasSubactividad(ac2.actividad_id, 0, 4, ac2.revision, jefe), 400, /reprogramación/);
+  const finAntes = String(ac2.fin_plan).slice(0, 10);
+  await servicio.cambiarDiasSubactividad(ac2.actividad_id, 0, 4, ac2.revision, { ...jefe, motivo: 'La revisión de base tomó dos días más' });
+  const ac3 = (await servicio.detalleConsultor(id)).actividades.find((x) => x.actividad_id === a1.actividad_id);
+  assert.deepEqual(ac3.subactividades.map((s) => s.dias), [4, 3]);
+  assert.equal(ac3.dias_plan, 7, 'la actividad suma los días de sus subactividades');
+  assert.ok(String(ac3.fin_plan).slice(0, 10) > finAntes, 'el fin del plan se recalculó');
+  assert.equal(ac3.subactividades[1].fin_plan, String(ac3.fin_plan).slice(0, 10), 'la última subactividad termina con la actividad');
 });
 
 test('Registrar un plan ya elaborado en un documento: vista previa, confirmación y actividades en la aplicación', async () => {

@@ -833,6 +833,33 @@ function crearServicio(repo) {
     return actualizarActividad(id, { subactividades: JSON.stringify(subs), avance: avanceDeSubs(subs), revision }, ctx);
   }
 
+  /**
+   * Días hábiles de una subactividad del plan en seguimiento (12/12/2026): los días de la actividad pasan a ser la suma
+   * de sus subactividades y su fin del plan se recalcula desde su inicio con el calendario del plan. Si el fin cambia es
+   * una reprogramación y exige motivo (regla 5); el avance ponderado se recalcula con los nuevos días.
+   */
+  async function cambiarDiasSubactividad(id, indice, dias, revision, ctx) {
+    const d = await datos(true);
+    const previa = d.actividades.find((a) => a.actividad_id === Number(id));
+    if (!previa) throw error(404, 'Actividad no encontrada');
+    const subs = subsDe(previa);
+    const k = Number(indice);
+    if (!Number.isInteger(k) || k < 0 || k >= subs.length) throw error(404, 'Subactividad no encontrada');
+    const n = Number(dias);
+    if (!Number.isInteger(n) || n < 1 || n > 99) throw error(400, 'Los días hábiles de la subactividad van de 1 a 99');
+    if (Number(subs[k].d) === n) return previa;
+    subs[k] = { ...subs[k], d: n };
+    const total = subs.reduce((t, s) => t + (Number(s.d) || 0), 0);
+    const plan = d.planes.find((p) => p.plan_id === previa.plan_id) || {};
+    const cal = crearCalendario({ tipo: plan.tipo_dias || 'HABILES', feriados: d.feriados });
+    const cambios = { subactividades: JSON.stringify(subs), dias_plan: total, avance: avanceDeSubs(subs), revision };
+    if (previa.inicio_plan) {
+      const fin = diaAFecha(cal.finDesde(cal.siguienteLaborable(aDia(previa.inicio_plan)), total));
+      if (fin !== String(previa.fin_plan).slice(0, 10)) cambios.fin_plan = fin;
+    }
+    return actualizarActividad(id, cambios, { ...ctx, motivo: ctx.motivo ? `Días de la subactividad ${previa.numero}.${k + 1}: ${subs[k].d} (antes ${subsDe(previa)[k].d}). ${ctx.motivo}` : ctx.motivo });
+  }
+
   async function detalleConsultor(id, { verPersonales = false, corte } = {}) {
     const e = await estado({ corte });
     const d = await datos();
@@ -904,7 +931,7 @@ function crearServicio(repo) {
 
   return {
     repo, datos, invalidar, estado, corteVigente, recalcularYGuardar, recalculoDiario,
-    AREAS_TECNICAS, JEFES_PROYECTO, validarProfesionalNuevo, registrarProfesional, eliminarRegistroProfesional, ampliarOrdenServicio, actualizarActividad, actualizarSubactividad, crearActividad, anularActividad, definirDependencias, simular, adoptarPronostico, revisarPlan,
+    AREAS_TECNICAS, JEFES_PROYECTO, validarProfesionalNuevo, registrarProfesional, eliminarRegistroProfesional, ampliarOrdenServicio, actualizarActividad, actualizarSubactividad, cambiarDiasSubactividad, crearActividad, anularActividad, definirDependencias, simular, adoptarPronostico, revisarPlan,
     actualizarEntidad, crearEntidad, detalleConsultor, lineaBase, sanearBitacora,
     equipoDe, agregarMiembro, actualizarMiembro, quitarMiembro,
     consolidarActividad, aDia, subsDe, avanceDeSubs, regularizarPorEntregables, cierresPorPresentacion, cierresPorConformidad, conformidadDeActividad, textoConformidad,

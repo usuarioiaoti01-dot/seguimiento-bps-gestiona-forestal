@@ -62,21 +62,40 @@ export function botonAccionesMini(acciones, actividad_id, abierta) {
 /**
  * Línea de tiempo de las acciones de una actividad (en el orden que da el servidor: la más reciente arriba): fecha,
  * variación del avance, lo hecho, documentos, avance alcanzado, quién la registró y, si se puede, «Editar».
- * `limite`: cuántas mostrar (0 = todas).
+ * `limite`: cuántas mostrar (0 = todas). `subactividades`: las de la actividad; si las acciones son de ellas, se agrupan
+ * bajo cada subactividad (1.1, 1.2…) con su nombre y su avance, en lugar de ir todas en una sola lista (12/12/2026).
  */
-export function listaAcciones(acciones, actividad_id, { editable = false, limite = 0 } = {}) {
+export function listaAcciones(acciones, actividad_id, { editable = false, limite = 0, subactividades = [] } = {}) {
   const ver = limite ? acciones.slice(0, limite) : acciones;
+  const deSub = ver.some((x) => x.subactividad_indice !== null && x.subactividad_indice !== undefined);
+  if (!deSub) return lineaAcciones(ver, actividad_id, editable);
+  // grupos: primero lo de la actividad (sin subactividad) y luego cada subactividad en su orden; dentro, la más reciente arriba
+  const grupos = new Map();
+  for (const x of ver) {
+    const k = x.subactividad_indice === null || x.subactividad_indice === undefined ? -1 : Number(x.subactividad_indice);
+    if (!grupos.has(k)) grupos.set(k, []);
+    grupos.get(k).push(x);
+  }
+  return `<div class="acc-grupos">${[...grupos.keys()].sort((a, b) => a - b).map((k) => {
+    const lista = grupos.get(k); const s = k >= 0 ? (subactividades || [])[k] : null;
+    const titulo = k < 0 ? 'De la actividad' : `Subactividad ${esc(lista[0].numero || String(k + 1))}`;
+    return `<section class="acc-grupo"><h4 class="acc-grupo-cab"><span>${titulo}</span>${s && s.texto ? `<span class="acc-grupo-nom">${esc(s.texto)}</span>` : ''}<span class="acc-grupo-n mut2">${lista.length} accion${lista.length === 1 ? '' : 'es'}${s && s.avance !== undefined && s.avance !== null ? ` · avance ${num(s.avance)} %` : ''}</span></h4>${lineaAcciones(lista, actividad_id, editable, true)}</section>`;
+  }).join('')}</div>`;
+}
+
+/** La línea de tiempo de un grupo de acciones (con `enGrupo` no repite «Subactividad n» en cada una). */
+function lineaAcciones(ver, actividad_id, editable, enGrupo = false) {
   return `<ol class="acc-mini acc-linea">${ver.map((x) => `<li>
       <span class="acc-mini-f"><b class="num">${ff(x.fecha)}</b>${chipVariacion(x)}</span>
-      <span class="acc-mini-t">${x.subactividad_indice !== null ? `<span class="mut2">Subactividad ${esc(x.numero)}</span>` : ''}<span class="acc-mini-txt">${esc(x.descripcion)}</span>${x.comentario ? `<small class="mut2">Motivo de la baja: ${esc(x.comentario)}</small>` : ''}${x.corregida ? `<small class="acc-corregida">Corregida${x.motivo_correccion ? `: ${esc(x.motivo_correccion)}` : ''}</small>` : ''}${x.evidencias.length ? `<span class="acc-mini-docs">${x.evidencias.map((e) => `<button type="button" class="enlace acc-doc" data-doc="${e.documento_id}" data-acc="${actividad_id}" title="Ver el documento">${esc(e.nombre)}</button>`).join('')}</span>` : ''}</span>
+      <span class="acc-mini-t">${x.subactividad_indice !== null && x.subactividad_indice !== undefined && !enGrupo ? `<span class="mut2">Subactividad ${esc(x.numero)}</span>` : ''}<span class="acc-mini-txt">${esc(x.descripcion)}</span>${x.comentario ? `<small class="mut2">Motivo de la baja: ${esc(x.comentario)}</small>` : ''}${x.corregida ? `<small class="acc-corregida">Corregida${x.motivo_correccion ? `: ${esc(x.motivo_correccion)}` : ''}</small>` : ''}${x.evidencias.length ? `<span class="acc-mini-docs">${x.evidencias.map((e) => `<button type="button" class="enlace acc-doc" data-doc="${e.documento_id}" data-acc="${actividad_id}" title="Ver el documento">${esc(e.nombre)}</button>`).join('')}</span>` : ''}</span>
       <span class="num acc-mini-av" title="Avance alcanzado"><b>${num(x.avance)} %</b></span>
       <span class="mut2 acc-mini-quien">${esc(x.registrado_por || '')}</span>
       <span class="acc-mini-ed">${editable && x.puede_editar ? `<button type="button" class="btn peq" data-accedit="${x.parte_id}" data-acc="${actividad_id}" title="Editar esta acción (queda como corrección, con su motivo)">Editar</button>` : ''}</span></li>`).join('')}</ol>`;
 }
 
 /** Fila desplegada de una tabla con la línea de tiempo de las acciones de una actividad. */
-export function filaAccionesMini(acciones, actividad_id, { antes = 1, columnas = 7, editable = false } = {}) {
-  return `<tr class="acc-desplegable" data-accde="${actividad_id}">${antes ? `<td colspan="${antes}"></td>` : ''}<td colspan="${columnas}">${listaAcciones(acciones, actividad_id, { editable })}</td></tr>`;
+export function filaAccionesMini(acciones, actividad_id, { antes = 1, columnas = 7, editable = false, subactividades = [] } = {}) {
+  return `<tr class="acc-desplegable" data-accde="${actividad_id}">${antes ? `<td colspan="${antes}"></td>` : ''}<td colspan="${columnas}">${listaAcciones(acciones, actividad_id, { editable, subactividades })}</td></tr>`;
 }
 
 /** Conecta el botón del desplegable, los documentos y «Editar» dentro de `cont` (tablas y tarjetas). */
@@ -383,7 +402,7 @@ export async function vistaAcciones(el) {
       </div>
       ${subs.length ? `<ul class="foco-subs" aria-label="Subactividades">${subs.map((s) => `<li><span class="num mut2">${esc(a.numero)}.${s.indice + 1}</span><span class="foco-sub-t">${esc(s.texto)}</span>${pistaAvance(s.avance)}<span class="num foco-sub-av">${pctTxt(s.avance)}</span></li>`).join('')}</ul>` : ''}
       <div class="foco-acc"><h3>${acc.length ? `Acciones registradas (${acc.length})` : 'Acciones registradas'}</h3>
-        ${acc.length ? `${listaAcciones(acc, a.actividad_id, { editable: aprobado, limite: completo ? 0 : ULTIMAS })}${acc.length > ULTIMAS ? `<button type="button" class="btn peq fantasma foco-mas" data-vertodas="${a.actividad_id}" aria-expanded="${completo}">${completo ? 'Mostrar solo las últimas' : `Ver ${plural(acc.length - ULTIMAS, 'acción anterior', 'acciones anteriores')}`}</button>` : ''}`
+        ${acc.length ? `${listaAcciones(acc, a.actividad_id, { editable: aprobado, limite: completo ? 0 : ULTIMAS, subactividades: subs })}${acc.length > ULTIMAS ? `<button type="button" class="btn peq fantasma foco-mas" data-vertodas="${a.actividad_id}" aria-expanded="${completo}">${completo ? 'Mostrar solo las últimas' : `Ver ${plural(acc.length - ULTIMAS, 'acción anterior', 'acciones anteriores')}`}</button>` : ''}`
           : `<p class="foco-vacio">Aún no registra acciones en esta actividad.${aprobado ? ' Pulse «Registrar acción» para anotar lo que hizo, su avance y sus documentos.' : ''}</p>`}
       </div></article>`;
   };
@@ -399,7 +418,7 @@ export async function vistaAcciones(el) {
       <td><div class="av-celda">${pistaAvance(a.avance)}<span class="num">${pctTxt(a.avance)}</span></div></td>
       <td>${badge(a.estado)}</td>
       <td class="d">${boton(a)}</td></tr>
-      ${abierta ? filaAccionesMini(acc, a.actividad_id, { antes: 1, columnas: 5, editable: aprobado }) : ''}`;
+      ${abierta ? filaAccionesMini(acc, a.actividad_id, { antes: 1, columnas: 5, editable: aprobado, subactividades: a.subactividades || [] }) : ''}`;
   }).join('')}</tbody></table>`;
 
   const pintar = () => {
