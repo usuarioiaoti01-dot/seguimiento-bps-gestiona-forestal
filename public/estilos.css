@@ -1004,6 +1004,7 @@ input.en-linea.estado-calculado:disabled { opacity: 1; color: var(--ink); backgr
 .ficha-vig-cuerpo .datos { grid-template-columns: repeat(3, minmax(0, max-content)); gap: 8px 28px; }
 /* Adendas de la ficha: en una sola fila, una al costado de la otra (reparten el ancho; si no caben, la fila se desplaza) */
 .ficha-vig-cuerpo .adendas { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(200px, 1fr); flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
+.ficha-vig-cuerpo > * { min-width: 0; } /* la fila de adendas se desplaza dentro de su caja, sin ensanchar la página */
 .ficha-vig-cuerpo .adenda { min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 1279px) { .ficha-vig-cuerpo { grid-template-columns: 1fr; } }
 /* Botón de alertas en la cabecera, con el número de alertas (rojo si hay altas) */

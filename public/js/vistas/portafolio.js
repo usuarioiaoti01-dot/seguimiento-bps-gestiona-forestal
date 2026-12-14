@@ -15,7 +15,8 @@ const AYUDA_SEM = {
   GRIS: 'Aún sin profesionales u órdenes de servicio que seguir.',
 };
 const soles = (n) => `S/ ${Number(n || 0).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const pct = (n) => `${Number(n).toLocaleString('es-PE', { maximumFractionDigits: 1 })} %`;
+// coma decimal (81,8 %), como el resto de la interfaz: el formato es-PE de los navegadores usa punto
+const pct = (n) => `${String(Math.round(Number(n) * 10) / 10).replace('.', ',')} %`;
 const sinMovimiento = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const esMovil = () => window.matchMedia && window.matchMedia('(max-width: 767px)').matches;
 /** Plazo relativo desde la fecha de corte: consecuencia, no signo. */
