@@ -57,6 +57,25 @@ test('portafolio: avance, semáforo, entregables y montos por proyecto', async (
   assert.deepEqual(os9.planes_por_revisar, { director: [], jefe: [] }, 'sin plan, nada por revisar');
 });
 
+test('portafolio: OS en ejecución con plan aprobado — el avance es el del plan (incluye el HITO 0), no 0 %', async () => {
+  const datos = await crearRepositorioMemoria({ semilla }).cargarTodo();
+  datos.proyectos.push({ proyecto_id: 9, codigo: 'PRY-2026-009', nombre: 'Servicio de mantenimiento', modalidad: 'ORDEN_SERVICIO', estado: 'EN_EJECUCION', con_profesionales: 1, con_orden_servicio: 1, activo: 1 });
+  datos.consultores.push({ consultor_id: 900, clave: 'EVI', nombres: 'Egor Villa', proyecto_id: 9, estado: 'ACTIVO', activo: 1 });
+  datos.contratos.push({ contrato_id: 900, consultor_id: 900, numero: 'OS-900', tipo_documento: 'ORDEN_SERVICIO', estado_contratacion: 'EN_EJECUCION', plazo_dias: 60, fecha_notificacion: '2026-11-30', fecha_inicio: '2026-12-01', fecha_fin: '2027-01-29', activo: 1 });
+  datos.adendas.push({ adenda_id: 900, contrato_id: 900, numero: 1, tipo_periodo: 'ORIGINAL', estado: 'FIRMADA', fecha_inicio: '2026-12-01', fecha_fin: '2027-01-29', activo: 1 });
+  datos.entregables_servicio.push({ entregable_servicio_id: 901, contrato_id: 900, numero: 1, nombre: 'Informe final', plazo_dias: 60, fecha_limite: '2027-01-29', porcentaje_pago: null, estado: 'PENDIENTE', activo: 1 });
+  datos.planes.push({ plan_id: 900, consultor_id: 900, estado: 'APROBADO', activo: 1 });
+  datos.actividades.push(
+    { actividad_id: 9001, plan_id: 900, numero: '1', nombre: 'Elaborar y presentar el plan de trabajo', hito_numero: 0, entregable_servicio_id: null, dias_plan: 6, inicio_plan: '2026-12-01', fin_plan: '2026-12-08', inicio_real: '2026-12-01', fin_real: '2026-12-08', avance: 100, estado: 'CONCLUIDA', activo: 1 },
+    { actividad_id: 9002, plan_id: 900, numero: '2', nombre: 'Desarrollar el módulo', hito_numero: 1, entregable_servicio_id: 901, dias_plan: 24, inicio_plan: '2026-12-09', fin_plan: '2027-01-12', avance: 0, estado: 'PENDIENTE', activo: 1 },
+  );
+  const e = construirEstado(datos, { corte: '2026-12-14' });
+  const item = e.consultores.find((it) => it.consultor.consultor_id === 900);
+  const p = construirPortafolio(datos, e).proyectos.find((x) => x.proyecto_id === 9);
+  assert.ok(p.avance > 0, 'el plan de trabajo concluido cuenta en el avance del proyecto');
+  assert.equal(p.avance, Math.round(item.pronostico.avance_ponderado * 100) / 100, 'el mismo avance que la ficha del profesional');
+});
+
 test('portafolio: planes por revisar — el Jefe de Proyecto remite al Director OTI, que da la aprobación final', async () => {
   const datos = await crearRepositorioMemoria({ semilla }).cargarTodo();
   datos.proyectos.push({ proyecto_id: 9, codigo: 'PRY-2026-009', nombre: 'Portal de datos abiertos', modalidad: 'ORDEN_SERVICIO', estado: 'EN_EJECUCION', con_profesionales: 1, con_orden_servicio: 1, activo: 1 });

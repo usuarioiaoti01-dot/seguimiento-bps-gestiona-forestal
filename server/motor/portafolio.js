@@ -6,7 +6,8 @@
  *
  * Avance del proyecto (R-OS8):
  *   ORDEN_SERVICIO    promedio de sus OS (en ejecución o culminadas) ponderado por monto (o partes iguales si no hay);
- *                     avance de una OS = avance de sus entregables ponderado por % de pago (o partes iguales).
+ *                     avance de una OS en ejecución con plan aprobado = avance del plan (el de la ficha del profesional,
+ *                     incluye el HITO 0); sin plan o culminada = el de sus entregables por % de pago (o partes iguales).
  *   CONTRATO_ADENDAS  avance ponderado de los planes de trabajo (el del motor de recálculo).
  *   GESTION_INTERNA   sin avance calculado.
  * Semáforo del proyecto: el peor entre el de sus entregables pendientes y el de la vigencia de sus profesionales activos
@@ -67,7 +68,18 @@ function construirPortafolio(datos, estado, { equipos = {} } = {}) {
     if (modalidad === 'ORDEN_SERVICIO') {
       const contadas = os.filter((k) => ['EN_EJECUCION', 'CULMINADA'].includes(k.estado_contratacion));
       const conMonto = contadas.length && contadas.every((k) => Number(k.monto) > 0);
-      const avances = contadas.map((k) => ({ k, a: avanceOS(entregables.filter((e) => e.contrato_id === k.contrato_id)) })).filter((x) => x.a !== null);
+      // OS en ejecución con plan aprobado: el avance del plan (ponderado por duración, incluye el HITO 0 —plan de
+      // trabajo—, que no pertenece a ningún entregable), el mismo que muestra la ficha del profesional. Sin plan o ya
+      // culminada: el de sus entregables por % de pago.
+      const delPlan = (k) => {
+        if (k.estado_contratacion !== 'EN_EJECUCION') return null;
+        const it = items.find((x) => (x.contratos || []).some((c) => c.contrato_id === k.contrato_id));
+        return it && it.pronostico && it.pronostico.numero_actividades ? redondear(Number(it.pronostico.avance_ponderado) || 0) : null;
+      };
+      const avances = contadas.map((k) => {
+        const p = delPlan(k);
+        return { k, a: p !== null ? p : avanceOS(entregables.filter((e) => e.contrato_id === k.contrato_id)) };
+      }).filter((x) => x.a !== null);
       const tot = avances.reduce((n, x) => n + (conMonto ? Number(x.k.monto) : 1), 0);
       avance = tot ? redondear(avances.reduce((n, x) => n + (conMonto ? Number(x.k.monto) : 1) * x.a, 0) / tot) : (contadas.length ? 0 : null);
     } else if (modalidad === 'CONTRATO_ADENDAS') {
