@@ -122,6 +122,8 @@ function envolverRepositorio(repo, { proyectoDeConsultor, datos = null }) {
     if (automatico) { if (!a.proyectos.includes(Number(id))) throw denegar(); return; }
     // El cierre formal del proyecto (cierre.js) lo hace solo el Director OTI: la ruta lo exige y aquí cae en la regla general
     if (entidad === 'proyecto_miembro' || entidad === 'proyecto') throw denegar('Solo el Director OTI registra y modifica proyectos y define sus equipos');
+    // db/26: la línea base la registra solo el Director OTI (la de un proyecto la asigna el equipo: regla general)
+    if (entidad === 'linea_base') throw denegar('Solo el Director OTI registra la línea base');
     if (entidad === 'alerta_vista') return; // preferencia personal (alertas quitadas de la propia lista): no modifica el proyecto
     if (!ENTIDADES[entidad]) throw denegar('Entidad sin alcance definido');
     const proyectos = new Set();

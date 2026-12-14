@@ -143,7 +143,8 @@ async function crearApp() {
     .then((r) => { if (!res.headersSent) res.json(r ?? { ok: true }); }).catch(next);
   const contrataciones = crearContrataciones({ servicio, repo, almacen, leerDocumento: leerArchivo, extraerTdrConIA: (a) => agente.extraerDocumento({ ...a, modo: 'tdr' }) });
   const supervision = crearSupervision({ servicio, repo, almacen, contrataciones });
-  const lineaBase = crearLineaBase({ servicio, repo, almacen, contrataciones, leerDocumento: leerArchivo, quitarMontos, extraerConIA: config.ia.claveApi ? (a, modo) => agente.extraerDocumento({ ...a, modo }) : null });
+  const lineaBase = crearLineaBase({ servicio, repo, almacen, contrataciones, leerDocumento: leerArchivo, quitarMontos, extraerConIA: config.ia.claveApi ? (a, modo) => agente.extraerDocumento({ ...a, modo }) : null,
+    seleccionarConIA: config.ia.claveApi ? (a) => agente.seleccionarLineaBase(a) : null });
   const proyectos = crearProyectos({ servicio, almacen, contrataciones, lineaBase, leerDocumento: leerArchivo, extraerConIA: config.ia.claveApi ? (a, modo = 'proyecto') => agente.extraerDocumento({ ...a, modo }) : null });
   const lectorEntregables = crearLectorEntregables({ servicio, contrataciones, leerDocumento: leerArchivo, extraerConIA: config.ia.claveApi ? (a, modo) => agente.extraerDocumento({ ...a, modo }) : null });
   const cierre = crearCierre({ servicio, repo, almacen, contrataciones });
@@ -791,21 +792,39 @@ async function crearApp() {
   app.post('/api/proyectos/:id/profesionales', seg.requiere('EDITOR'), h((req) => servicio.registrarProfesional({ ...(req.body || {}), proyecto_id: req.params.id }, ctx(req))));
   // Proyectos (solo la Dirección OTI): el periodo se calcula con inicio y plazo; la OS y el TDR quedan como documentos del proyecto
   app.post('/api/proyectos/leer-documentos', seg.requiere('ADMIN'), h((req) => proyectos.leerDocumentos((req.body || {}).documentos, ctx(req))));
+  // documentos de un profesional que aún no tiene proyecto (registro del proyecto continuo): TDR, OS, adendas o contrato
+  app.post('/api/profesionales/leer-documentos', seg.requiere('ADMIN'), h((req) => proyectos.leerProfesional((req.body || {}).documentos, ctx(req))));
   app.post('/api/proyectos', seg.requiere('ADMIN'), h((req) => proyectos.registrar(req.body, ctx(req))));
-  // Línea base del proyecto continuo (db/23): la lee el Director al registrar; la carga después y la asigna a los
-  // profesionales el equipo del proyecto (permisos.js impide escribir fuera de su equipo)
-  app.post('/api/proyectos/leer-linea-base', seg.requiere('EDITOR'), h((req) => lineaBase.leer((req.body || {}).documento, ctx(req))));
-  app.post('/api/proyectos/:id/linea-base', seg.requiere('EDITOR'), h((req) => lineaBase.registrar(req.params.id, req.body || {}, ctx(req))));
+  // Línea base (db/26, decisión del 14/12/2026): la registra SOLO el Director OTI y sin crear un proyecto; queda para
+  // usarla al registrar uno o más proyectos (toda o en parte; el asistente de IA propone lo útil) y para planificar por
+  // año. El equipo del proyecto asigna a sus profesionales lo que el proyecto tomó (permisos.js: solo su equipo).
+  app.post('/api/lineas-base/leer', seg.requiere('ADMIN'), h((req) => lineaBase.leer((req.body || {}).documento, ctx(req))));
+  app.post('/api/proyectos/leer-linea-base', seg.requiere('ADMIN'), h((req) => lineaBase.leer((req.body || {}).documento, ctx(req))));
+  app.get('/api/lineas-base', seg.requiere('EDITOR'), h(() => lineaBase.registro.listar()));
+  app.post('/api/lineas-base', seg.requiere('ADMIN'), h((req) => lineaBase.registro.registrar(req.body || {}, ctx(req))));
+  app.post('/api/lineas-base/sugerir', seg.requiere('ADMIN'), h((req) => lineaBase.registro.sugerir(req.body || {}, ctx(req))));
+  app.get('/api/lineas-base/:id', seg.requiere('EDITOR'), h((req) => lineaBase.registro.detalle(req.params.id)));
+  app.patch('/api/lineas-base/:id', seg.requiere('ADMIN'), h((req) => lineaBase.registro.editar(req.params.id, req.body || {}, ctx(req))));
+  app.post('/api/lineas-base/:id/anio', seg.requiere('ADMIN'), h((req) => lineaBase.registro.programarAnio(req.params.id, req.body || {}, ctx(req))));
+  app.post('/api/lineas-base/:id/baja', seg.requiere('ADMIN'), h((req) => lineaBase.registro.baja(req.params.id, req.body || {}, ctx(req))));
+  // correcciones de la línea base registrada: actividades (corregir, agregar, mover de requerimiento, retirar) y requerimientos
+  app.patch('/api/lineas-base/:id/actividades/:eid', seg.requiere('ADMIN'), h((req) => lineaBase.registro.corregirActividad(req.params.id, req.params.eid, req.body || {}, ctx(req))));
+  app.post('/api/lineas-base/:id/actividades', seg.requiere('ADMIN'), h((req) => lineaBase.registro.agregarActividad(req.params.id, req.body || {}, ctx(req))));
+  app.post('/api/lineas-base/:id/actividades/:eid/baja', seg.requiere('ADMIN'), h((req) => lineaBase.registro.quitarActividad(req.params.id, req.params.eid, req.body || {}, ctx(req))));
+  app.patch('/api/lineas-base/:id/requerimientos', seg.requiere('ADMIN'), h((req) => lineaBase.registro.editarRequerimiento(req.params.id, req.body || {}, ctx(req))));
+  app.post('/api/proyectos/:id/linea-base/incorporar', seg.requiere('ADMIN'), h((req) => lineaBase.registro.incorporar(req.params.id, req.body || {}, ctx(req))));
+  app.post('/api/proyectos/:id/linea-base', seg.requiere('ADMIN'), h((req) => lineaBase.registrar(req.params.id, req.body || {}, ctx(req))));
   app.post('/api/proyectos/:id/linea-base/asignar', seg.requiere('EDITOR'), h((req) => lineaBase.asignar(req.params.id, req.body || {}, ctx(req))));
-  // Separar una actividad de la línea base con varios requerimientos o responsables (Revisión de consistencia)
-  app.post('/api/linea-base/:id/separar', seg.requiere('EDITOR'), h((req) => lineaBase.separar(req.params.id, req.body || {}, ctx(req))));
+  // Separar una actividad de la línea base con varios requerimientos o responsables (Revisión de consistencia; Director OTI)
+  app.post('/api/linea-base/:id/separar', seg.requiere('ADMIN'), h((req) => lineaBase.separar(req.params.id, req.body || {}, ctx(req))));
   // Cotejo del plan de un profesional con su línea base (vista «Cotejo») y exclusión justificada de una actividad pendiente
   app.get('/api/proyectos/:id/cotejo/:consultor', seg.requiere('EDITOR'), h((req) => lineaBase.cotejo(req.params.id, req.params.consultor)));
   app.post('/api/proyectos/:id/cotejo/:consultor/exclusion', seg.requiere('EDITOR'), h((req) => lineaBase.excluir(req.params.id, req.params.consultor, req.body || {}, ctx(req))));
   app.patch('/api/proyectos/:id', seg.requiere('ADMIN'), h((req) => proyectos.actualizar(req.params.id, req.body, ctx(req))));
   const RUTAS_ENTIDAD = { proyectos: 'proyecto', adendas: 'adenda', contratos: 'contrato', planes: 'plan_trabajo', 'linea-base': 'linea_base_entregable', 'controles-cambio': 'control_cambio', consultores: 'consultor' };
   for (const [ruta, entidad] of Object.entries(RUTAS_ENTIDAD)) {
-    const nivel = entidad === 'proyecto' ? 'ADMIN' : 'EDITOR'; // los proyectos los crea y modifica solo el Director OTI
+    // los proyectos los crea y modifica solo el Director OTI; la línea base también la corrige solo él (db/26)
+    const nivel = entidad === 'proyecto' || entidad === 'linea_base_entregable' ? 'ADMIN' : 'EDITOR';
     if (entidad === 'proyecto') continue; // rutas propias, arriba
     app.patch(`/api/${ruta}/:id`, seg.requiere(nivel), h((req) => servicio.actualizarEntidad(entidad, req.params.id, req.body, ctx(req))));
     if (entidad !== 'consultor' && entidad !== 'linea_base_entregable' && entidad !== 'contrato') {

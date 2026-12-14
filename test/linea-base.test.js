@@ -171,8 +171,11 @@ test('API: el proyecto continuo se registra con su línea base, sin documentos o
   const pid = r.cuerpo.proyecto_id;
   let lb = (await admin('GET', `/api/linea-base?proyecto_id=${pid}`)).cuerpo;
   assert.deepEqual(lb.map((e) => [e.edt, e.sin_asignar, e.fecha_corte_lb]), [['1.1', true, '2026-12-31'], ['1.2', true, '2026-12-31']]);
-  const docs = (await admin('GET', `/api/documentos?entidad=proyecto&entidad_id=${pid}`)).cuerpo;
+  // db/26: lo leído queda como línea base registrada (con su documento) y el proyecto trabaja sobre su copia
+  assert.match(r.cuerpo.linea_base.codigo, /^LB-\d{4}-\d{3}$/);
+  const docs = (await admin('GET', `/api/documentos?entidad=linea_base&entidad_id=${r.cuerpo.linea_base.linea_base_id}`)).cuerpo;
   assert.equal(docs.find((d) => d.tipo === 'LINEA_BASE').nombre_original, 'cronograma.csv');
+  assert.ok(lb.every((e) => e.origen_entregable_id && e.linea_base_id === r.cuerpo.linea_base.linea_base_id), 'cada actividad del proyecto recuerda de qué actividad registrada salió');
 
   // un proyecto inmediato no tiene línea base y no admite cargarla
   const inm = await admin('POST', '/api/proyectos', { nombre: 'Proyecto inmediato', modalidad: 'ORDEN_SERVICIO' });

@@ -65,6 +65,7 @@ function migrarProyectos(db) {
   for (const k of db.contratos || []) if (!k.estado_contratacion) k.estado_contratacion = 'EN_EJECUCION';
   for (const a of db.adendas || []) if (!a.tipo_periodo) a.tipo_periodo = 'ADENDA';
   if (!db.entregables_servicio) db.entregables_servicio = [];
+  if (!db.lineas_base) db.lineas_base = []; // db/26: líneas base registradas por el Director OTI
   // db/18: partes diarios y parámetros de supervisión
   if (!db.partes) db.partes = [];
   if (!db.partes_items) db.partes_items = [];
@@ -145,7 +146,7 @@ function crearRepositorioMemoria({ semilla, archivo } = {}) {
       const ultimos = {};
       for (const p of db.partes || []) if (p.activo !== 0 && (!ultimos[p.consultor_id] || p.fecha > ultimos[p.consultor_id])) ultimos[p.consultor_id] = p.fecha;
       out.ultimos_partes = Object.entries(ultimos).map(([consultor_id, ultimo]) => ({ consultor_id: Number(consultor_id), ultimo }));
-      for (const k of ['proyectos', 'miembros', 'entregables_servicio', 'consultores', 'contratos', 'adendas', 'planes', 'actividades', 'dependencias', 'linea_base', 'controles_cambio', 'feriados', 'parametros']) {
+      for (const k of ['proyectos', 'miembros', 'entregables_servicio', 'consultores', 'contratos', 'adendas', 'planes', 'actividades', 'dependencias', 'linea_base', 'lineas_base', 'controles_cambio', 'feriados', 'parametros']) {
         out[k] = copia(db[k] || []);
       }
       return out;

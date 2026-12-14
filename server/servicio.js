@@ -28,6 +28,8 @@ const BANDERAS_DEFECTO = { con_profesionales: 1, con_adendas: 1, con_linea_base:
 
 /** Áreas que la Dirección OTI puede designar para la gestión de un proyecto (la Dirección OTI es quien lo crea). */
 const AREAS_TECNICAS = ['Equipo de Desarrollo', 'Equipo de Infraestructura', 'Seguridad de la Información', 'Equipo de Base de Datos'];
+// db/27: conformación del proyecto: INDIVIDUAL (un profesional) o GRUPAL (varios al mismo tiempo; sin indicar = GRUPAL)
+const CONFORMACIONES = ['INDIVIDUAL', 'GRUPAL'];
 
 /** Jefes de proyecto que la Dirección OTI puede designar. */
 const JEFES_PROYECTO = ['Alex Tantachuco', 'Iván Rengifo', 'Martín Chocce', 'José Carlos Gallardo'];
@@ -348,6 +350,8 @@ function crearServicio(repo) {
       if (f.fecha_registro && String(f.fecha_registro).slice(0, 10) > hoyLima()) throw error(400, 'La fecha de registro del proyecto no puede ser posterior a hoy');
       const m = { ...previa, ...f };
       delete f.codigo; // el código lo genera el sistema y nadie lo modifica
+      // db/27: INDIVIDUAL (un profesional) o GRUPAL (varios); sin indicar = GRUPAL
+      if ('conformacion' in f) { f.conformacion = f.conformacion ? String(f.conformacion).toUpperCase() : null; if (f.conformacion && !CONFORMACIONES.includes(f.conformacion)) throw error(400, 'Conformación del proyecto no válida (INDIVIDUAL o GRUPAL)'); }
       // Las características (con_*) y es_atipico se derivan de la modalidad (db/16): no las elige el usuario
       for (const k of BANDERAS_PROYECTO) delete f[k];
       delete f.es_atipico;
@@ -418,6 +422,7 @@ function crearServicio(repo) {
     }
     VALIDADORES[entidad](f, previa);
     if (entidad === 'proyecto') aplicarContinuidad(f, entrada, previa);
+    if (entidad === 'proyecto' && f.conformacion === 'INDIVIDUAL' && previa.conformacion !== 'INDIVIDUAL' && profesionalesDe(d, previa.proyecto_id).length > 1) throw error(409, `El proyecto tiene ${profesionalesDe(d, previa.proyecto_id).length} profesionales: no puede ser individual (un solo profesional)`);
     if (entidad === 'proyecto' && f.modalidad && f.modalidad !== modalidadDe(previa) && d.consultores.some((c) => c.proyecto_id === Number(id) && c.activo !== 0)) throw error(409, 'Con profesionales ya registrados no se puede cambiar la modalidad del proyecto');
     // El cierre formal (P9) se hace con «Cerrar proyecto» (cierre.js): exige el informe de cierre y las lecciones aprendidas
     if (entidad === 'proyecto' && f.estado === 'CERRADO' && previa.estado !== 'CERRADO') throw error(409, 'Para cerrar el proyecto use «Cerrar proyecto»: verifica los requisitos y pide el informe de cierre y las lecciones aprendidas');
@@ -428,11 +433,20 @@ function crearServicio(repo) {
     return r;
   }
 
+  /** Profesionales vigentes de un proyecto (los registros eliminados no cuentan). */
+  const profesionalesDe = (d, proyecto_id) => d.consultores.filter((c) => c.proyecto_id === Number(proyecto_id) && c.activo !== 0);
+  /** db/27: un proyecto INDIVIDUAL admite un solo profesional (sus nuevas OS o adendas son del mismo profesional). */
+  function exigirCupo(d, proy) {
+    const ya = profesionalesDe(d, proy.proyecto_id);
+    if (proy.conformacion === 'INDIVIDUAL' && ya.length) throw error(409, `${proy.codigo} es un proyecto individual: ya tiene a su profesional (${ya[0].clave}). Para incorporar a otros, cámbielo a grupal con «Editar» o registre otro proyecto`);
+  }
+
   /**
    * Valida los datos de un profesional nuevo y devuelve la fila de sgf.consultor (sin escribir).
    * La usan registrarProfesional y el registro de una Orden de Servicio (contrataciones.js).
    */
   function validarProfesionalNuevo(d, e, ctx, proy) {
+    exigirCupo(d, proy);
     // la clave se genera con los nombres (iniciales que no se repitan en la base) si no se indica
     let clave = String(e.clave || '').trim().toUpperCase();
     if (!clave) clave = require('./proyectos').sugerirClave(e.nombres, d.consultores.map((c) => c.clave)) || '';
@@ -457,6 +471,7 @@ function crearServicio(repo) {
     if (!ESTADOS_ABIERTOS.includes(proy.estado)) throw error(409, `El proyecto está ${String(proy.estado).toLowerCase().replace('_', ' ')}: no admite nuevos profesionales`);
     if (proy.con_profesionales === 0) throw error(409, 'Este proyecto se registró sin profesionales');
     if (configDe(proy).inicio === 'NOTIFICACION') throw error(409, 'En la modalidad Orden de Servicio el profesional se registra con su Orden de Servicio, el TDR, el monto y los entregables («Registrar Orden de Servicio»)');
+    exigirCupo(d, proy);
     const porOS = proy.con_orden_servicio === 1;
     const doc = porOS ? 'Orden de Servicio' : 'contrato';
     // la clave se genera con los nombres (iniciales que no se repitan en la base) si no se indica
@@ -893,7 +908,9 @@ function crearServicio(repo) {
     const d = await datos();
     const proyectoDe = (lb) => (lb.proyecto_id ? Number(lb.proyecto_id) : ((d.consultores.find((x) => x.consultor_id === lb.consultor_id) || {}).proyecto_id ?? null));
     const deProyecto = (lb) => !proyecto_id || proyectoDe(lb) === Number(proyecto_id);
-    return d.linea_base.filter(deProyecto).map((lb) => {
+    // las líneas base registradas (db/26, sin proyecto) se consultan en /api/lineas-base
+    const registrada = (lb) => lb.linea_base_id && !lb.proyecto_id && !lb.consultor_id;
+    return d.linea_base.filter((lb) => !registrada(lb) && deProyecto(lb)).map((lb) => {
       const c = lb.consultor_id ? d.consultores.find((x) => x.consultor_id === lb.consultor_id) : null;
       let hallazgos = []; try { hallazgos = lb.hallazgos ? JSON.parse(lb.hallazgos) : []; } catch { hallazgos = []; }
       let tareas = []; try { tareas = lb.tareas ? JSON.parse(lb.tareas) : []; } catch { tareas = []; }

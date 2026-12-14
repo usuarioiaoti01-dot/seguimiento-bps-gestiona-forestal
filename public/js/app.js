@@ -8,6 +8,7 @@ import { vistaFormular } from './vistas/formulacion.js';
 import { vistaLineaBase } from './vistas/lineabase.js';
 import { vistaCotejo } from './vistas/cotejo.js';
 import { vistaBitacora } from './vistas/bitacora.js';
+import { vistaLineasBase } from './vistas/lineas-base.js';
 import { vistaConfiguracion } from './vistas/configuracion.js';
 import { vistaProyectos, cargarProyectos, fijarProyecto, pintarSelectorProyecto } from './vistas/proyectos.js';
 import { vistaActualizarArchivo } from './vistas/actualizar-archivo.js';
@@ -37,6 +38,7 @@ const RUTAS = [
   { patron: /^#\/actualizar-archivo$/, vista: vistaActualizarArchivo, menu: 'actualizar' },
   { patron: /^#\/supervision$/, vista: vistaSupervision, menu: 'supervision' },
   { patron: /^#\/expediente$/, vista: vistaExpediente, menu: 'expediente' }, // todos los documentos del proyecto (§8 del plan)
+  { patron: /^#\/lineas-base(?:\/(\d+))?$/, vista: vistaLineasBase, menu: 'lineas-base' }, // líneas base registradas por el Director OTI (db/26)
   { patron: /^#\/bitacora$/, vista: vistaBitacora, menu: 'bitacora' },
   { patron: /^#\/bitacora\/(proyecto)$/, vista: vistaBitacora, menu: 'bitacora-proy' }, // la misma, filtrada por el proyecto elegido
   { patron: /^#\/configuracion$/, vista: vistaConfiguracion, menu: 'config' },
@@ -294,6 +296,7 @@ function estructura() {
       <nav class="menu" aria-label="Seguimiento">
         <a href="#/" data-menu="portafolio" title="Inicio: tablero general de los proyectos">${ICONOS.casa}<span class="txt-menu">Inicio<small>Tablero general</small></span></a>
         <a href="#/bitacora" data-menu="bitacora" title="Bitácora general">${ICONOS.libro}<span class="txt-menu">Bitácora general</span></a>
+        <a href="#/lineas-base" data-menu="lineas-base" title="Líneas base registradas y planificación por año">${ICONOS.lb}<span class="txt-menu">Líneas base<small>Planificación por año</small></span></a>
       </nav>
       <nav class="menu" aria-label="Proyectos" id="menu-proy"></nav>
       <nav class="menu" aria-label="Administración"><div class="ov">Administración</div>

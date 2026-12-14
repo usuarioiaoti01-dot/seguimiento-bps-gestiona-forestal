@@ -178,7 +178,7 @@ export async function vistaSupervision(el) {
     ${cobertura()}
     <section class="acc-seccion" aria-labelledby="t-sup-av"><div class="acc-seccion-cab"><h2 id="t-sup-av">Avance de las actividades por profesional <span class="acc-cuenta">${enServicio.length}</span></h2><span class="mut2">Lo atrasado primero · el avance esperado lo calcula el sistema con el plan aprobado</span></div>
       ${enServicio.map(tarjetaProfesional).join('') || '<div class="tarjeta"><div class="cuerpo vacio">El proyecto aún no tiene profesionales en servicio.</div></div>'}</section>
-    ${puedeEd ? `<div class="tarjeta" id="t-parte"><div class="cab"><div><h2 id="tit-parte">REGISTRAR PARTE DE SUPERVISIÓN</h2><span class="mut2" id="sub-parte">Lo revisado con el profesional, el avance que constató, incidencias, riesgos y evidencias</span></div><button type="button" class="btn prim" id="b-abrir-parte" aria-expanded="false" aria-controls="f-parte">Registrar parte</button></div><div class="cuerpo" id="c-form-parte" hidden>
+    ${puedeEd ? `<div class="tarjeta" id="t-parte" hidden><div class="cab"><div><h2 id="tit-parte">REGISTRAR PARTE DE SUPERVISIÓN</h2><span class="mut2" id="sub-parte">Lo revisado con el profesional, el avance que constató, incidencias, riesgos y evidencias</span></div></div><div class="cuerpo" id="c-form-parte" hidden>
       <form id="f-parte" class="sp-form" novalidate>
         <div class="sp-principal">
         <div id="c-rect" hidden></div>
@@ -232,9 +232,10 @@ export async function vistaSupervision(el) {
   const orig = () => (rectifica ? partes.find((y) => y.parte_id === rectifica) : null);
   const claveItem = (i) => `${i.actividad_id}|${i.subactividad_indice ?? ''}`;
   const abrirForm = (abrir = true) => {
-    const c = el.querySelector('#c-form-parte'); const b = el.querySelector('#b-abrir-parte');
+    // la sección solo se muestra abierta: se abre con «Registrar parte» de cada profesional o al rectificar un parte
+    const c = el.querySelector('#c-form-parte'); const t = el.querySelector('#t-parte');
     if (!c) return;
-    c.hidden = !abrir; b.hidden = abrir; b.setAttribute('aria-expanded', String(abrir));
+    c.hidden = !abrir; t.hidden = !abrir;
     if (abrir) el.querySelector('#t-parte').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
   };
   const error = (t) => { const e = form.querySelector('#sp-error'); e.textContent = t || ''; e.hidden = !t; };
@@ -426,7 +427,6 @@ export async function vistaSupervision(el) {
       form.elements.evidencias.files = dt.files; form.elements.evidencias.dispatchEvent(new Event('change', { bubbles: true }));
     });
     resumen();
-    el.querySelector('#b-abrir-parte').onclick = () => abrirForm(true);
     el.querySelector('#b-cerrar-parte').onclick = () => { salirRectificacion(); abrirForm(false); };
     form.elements.consultor_id.addEventListener('change', pintarAvance);
     form.elements.fecha.addEventListener('change', () => { form.querySelector('#c-just').hidden = form.elements.fecha.value >= hoy(); if (!rectifica) pintarProfDia(); });

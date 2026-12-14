@@ -4,7 +4,8 @@
 // tablas y del texto) y propone lo útil; nada se graba hasta confirmar. El proyecto inmediato sigue en proyectos.js.
 import { api, esc, ff, modal, aviso, fallo, opciones, ICONOS } from '../util.js';
 import { cargarProyectos, pintarSelectorProyecto } from './proyectos.js';
-import { SIT, ORDEN_SIT, GRUPOS_SIT, sitDe, estiloSit, insigniaSit, contarSit, enGrupo, porRequerimiento, responsableEs, listaTareas } from './linea-base-comun.js';
+import { SIT, ORDEN_SIT, GRUPOS_SIT, sitDe, estiloSit, insigniaSit, contarSit, enGrupo, porRequerimiento, responsableEs, listaTareas, aniosOfrecidos } from './linea-base-comun.js';
+import { selectorLineaBase, tomarDeLineaBase } from './lineas-base.js';
 
 const DIA = 86400000;
 const aDiaN = (s) => Math.floor(Date.parse(`${String(s).slice(0, 10)}T00:00:00Z`) / DIA);
@@ -44,6 +45,13 @@ function gruposLb(lista) {
     <div style="display:flex;flex-wrap:wrap;gap:4px">${ORDEN_SIT.filter((k) => SIT[k].g === g.k).map((k) => `<span class="badge" style="${estiloSit(k)}">${c[k]} · ${esc(SIT[k].corto)}</span>`).join('')}</div></div>`).join('');
 }
 
+/** Año de un requerimiento en la vista previa del registro de la línea base (db/26): «Varios» si sus actividades difieren. */
+function selectorAnio(q, k, ref) {
+  const a = [...new Set(q.acts.map((e) => e.anio))];
+  const anios = [...new Set([...aniosOfrecidos(ref), ...a.filter(Boolean)])].sort();
+  return `<select data-anio-req="${k}" aria-label="Año del requerimiento ${esc(q.codigos)}" title="Año al que corresponde" style="padding:4px 6px;font-size:13px">${opciones(anios.map((x) => [x, x]), a.length === 1 ? a[0] : '')}${a.length > 1 ? '<option value="" selected>Varios</option>' : ''}</select>`;
+}
+
 /**
  * Vista previa de la línea base leída (diseño «Paso2»): documento, columnas reconocidas, clasificación en 3 grupos con
  * las 7 situaciones, aviso de hallazgos y lista por requerimiento con «Incluir» en el requerimiento y en la actividad.
@@ -66,8 +74,8 @@ export function tablaLineaBase(lista, lb = {}) {
     <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px">
       <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px"><span style="${T11}">Vista previa por requerimiento</span><span style="font-size:13px;font-weight:600" id="lb-contador"></span></div>
       <div style="border:1px solid var(--line-strong);border-radius:10px;max-height:460px;overflow:auto"><div style="min-width:720px">
-      ${reqs.map((q, k) => `<div style="display:grid;grid-template-columns:28px 110px minmax(0,1fr) auto;gap:10px;align-items:center;padding:9px 12px;border-top:${k ? '1px solid var(--line)' : '0'};background:var(--surface-sunk)">
-        <input type="checkbox" data-req="${k}" aria-label="Incluir requerimiento ${esc(q.codigos)}"><b style="color:var(--brand-ink)">${esc(q.codigos)}</b><span style="font-weight:600;font-size:13px;line-height:18px">${esc(q.nombre)}</span><span class="mut2" style="font-size:12px">${plural(q.acts.length, 'actividad', 'actividades')}</span></div>
+      ${reqs.map((q, k) => `<div style="display:grid;grid-template-columns:28px 110px minmax(0,1fr) auto${lb.anioRef ? ' 96px' : ''};gap:10px;align-items:center;padding:9px 12px;border-top:${k ? '1px solid var(--line)' : '0'};background:var(--surface-sunk)">
+        <input type="checkbox" data-req="${k}" aria-label="Incluir requerimiento ${esc(q.codigos)}"><b style="color:var(--brand-ink)">${esc(q.codigos)}</b><span style="font-weight:600;font-size:13px;line-height:18px">${esc(q.nombre)}</span><span class="mut2" style="font-size:12px">${plural(q.acts.length, 'actividad', 'actividades')}</span>${lb.anioRef ? selectorAnio(q, k, lb.anioRef) : ''}</div>
         ${q.acts.map((e) => { const n = lista.indexOf(e); const s = sitDe(e); const h = (e.hallazgos || []).length; return `<div data-fila-act="${n}" style="display:grid;grid-template-columns:28px minmax(0,1fr) 150px 170px 60px;gap:10px;align-items:center;padding:7px 12px 7px 50px;border-top:1px dashed var(--line);font-size:13px;line-height:18px">
           <input type="checkbox" data-act="${n}" data-de-req="${k}" ${e.__fuera ? '' : 'checked'} aria-label="Incluir actividad">
           <span style="display:flex;flex-direction:column;gap:3px"><span${h ? ` title="${esc(e.hallazgos.join(' · '))}"` : ''}>${h ? '<span style="color:var(--warn-ink);font-weight:700">▲ </span>' : ''}${esc(e.nombre)}</span>${listaTareas(e)}</span>
@@ -93,6 +101,8 @@ export function enlazarTablaLineaBase(raiz, lista, alCambiar = () => {}) {
     alCambiar();
   };
   raiz.querySelectorAll('[data-act]').forEach((c) => { c.onchange = () => { lista[Number(c.dataset.act)].__fuera = !c.checked; actualizar(); }; });
+  // año del requerimiento (registro de la línea base, db/26): se aplica a todas sus actividades
+  raiz.querySelectorAll('[data-anio-req]').forEach((s) => { s.onchange = () => { if (!s.value) return; reqs[Number(s.dataset.anioReq)].acts.forEach((e) => { e.anio = Number(s.value); e.__anioFijo = true; }); actualizar(); }; });
   raiz.querySelectorAll('[data-req]').forEach((c) => { c.onchange = () => { reqs[Number(c.dataset.req)].acts.forEach((e) => { e.__fuera = !c.checked; }); raiz.querySelectorAll(`[data-de-req="${c.dataset.req}"]`).forEach((x) => { x.checked = c.checked; }); actualizar(); }; });
   actualizar();
 }
@@ -102,20 +112,30 @@ const zona = (tipo, nombre, detalle, accept = 'application/pdf,.pdf') => `<label
   <span class="zona-ico">${ICONOS.adendas}</span><span class="zona-txt"><b>${esc(nombre)}</b><small>${esc(detalle)}</small>
   <span class="zona-arch" data-arch data-vacio="Arrastre el archivo aquí o pulse para elegirlo">Arrastre el archivo aquí o pulse para elegirlo</span></span></label>`;
 
+// db/27: conformación del proyecto (se elige al registrarlo; se cambia con «Editar»)
+const CONFORMACION = [
+  ['INDIVIDUAL', 'Proyecto individual', 'Por profesional: lo desarrolla un solo profesional. Al registrarlo se ofrece registrar a ese profesional.'],
+  ['GRUPAL', 'Proyecto grupal', 'Agrupa a varios profesionales al mismo tiempo; se incorporan después, cada uno con su contratación.'],
+];
+
 function formContinuo(areas, mods, v) {
   const mod = mods.find((m) => m.codigo === v.modalidad) || mods[0];
   return `<div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start"><div class="reg" style="flex:999 1 560px;min-width:0">
-    <p class="mut" style="margin:0 0 4px"><b>Proyecto continuo:</b> continúa uno anterior. Registre sus datos y su periodo; los documentos los complementan y la <b>línea base</b> (opcional) guiará la incorporación de los profesionales y sus planes de trabajo.</p>
+    <p class="mut" style="margin:0 0 4px"><b>Proyecto continuo:</b> continúa uno anterior. Registre sus datos —también si es individual o grupal— y su periodo; los documentos los complementan y la <b>línea base</b> (opcional) guiará la incorporación de los profesionales y sus planes de trabajo.</p>
     <section class="reg-paso"><span class="reg-num">1</span><div class="reg-cont"><h3>Datos del proyecto</h3><div class="form">
       <div class="campo ancho"><label for="c-nombre">Nombre del proyecto</label><input id="c-nombre" name="nombre" value="${esc(v.nombre || '')}" maxlength="300" required placeholder="Denominación del proyecto o servicio"></div>
       <div class="campo"><label for="c-unidad">Unidad usuaria (quien requiere)</label><input id="c-unidad" name="unidad_usuaria" value="${esc(v.unidad_usuaria || '')}" maxlength="200"></div>
       <div class="campo"><label for="c-fin">Financiador / cooperante</label><input id="c-fin" name="financiador" value="${esc(v.financiador || '')}" maxlength="150" placeholder="Ej.: Presupuesto OTI, KfW, BID"></div>
       <div class="campo"><label for="c-area">Gestión del proyecto</label><select id="c-area" name="area_tecnica"><option value="">— Seleccione —</option>${opciones(areas.map((x) => [x, x]), v.area_tecnica)}</select></div>
+      <div class="campo ancho"><label for="c-obj">Objetivo</label><textarea id="c-obj" name="objetivo" maxlength="1000" rows="3" placeholder="Qué se busca lograr con el proyecto">${esc(v.objetivo || '')}</textarea></div>
+      <div class="campo ancho"><label for="c-desc">Descripción</label><textarea id="c-desc" name="descripcion" maxlength="1000" rows="3" placeholder="Alcance: qué comprende y qué continúa del proyecto anterior">${esc(v.descripcion || '')}</textarea></div>
+      <fieldset class="campo ancho" style="border:0;padding:0;margin:0"><legend style="font-weight:600;font-size:13px;margin-bottom:6px">¿Cómo se conforma el proyecto?</legend>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:10px">${CONFORMACION.map(([k, t, d]) => `<label class="opcion-conf" style="display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border:1px solid var(--line-strong);border-radius:10px;cursor:pointer;background:var(--surface)">
+          <input type="radio" name="conformacion" value="${k}" ${v.conformacion === k ? 'checked' : ''} style="margin-top:3px;width:auto;min-width:0;flex:none"><span><b>${t}</b><span class="mut2" style="display:block;font-size:12px;line-height:16px">${d}</span></span></label>`).join('')}</div></fieldset>
     </div></div></section>
     <section class="reg-paso"><span class="reg-num">2</span><div class="reg-cont" style="min-width:0"><h3>Línea base <span class="etq-oblig">· opcional</span></h3>
-      <p class="mut2">Documento con lo trabajado en el proyecto anterior (Excel, CSV, XML de MS Project, PDF o Word). Se lee al subirlo; revise lo propuesto y desmarque lo que no corresponda. Si aún no lo tiene, cárguelo después desde «Línea base».</p>
-      <div class="reg-docs" id="lb-zona">${zona('LINEA_BASE', 'Documento de línea base', 'Excel, CSV, XML de MS Project, PDF o Word · hasta 15 MB', FORMATOS_LB)}</div>
-      <p class="mut2" id="lb-estado" role="status"></p><div id="lb-tabla" style="min-width:0"></div><ul class="reg-adv" id="lb-adv" hidden></ul></div></section>
+      <p class="mut2">Tome lo que corresponde a este proyecto de las <b>líneas base registradas</b> por el Director OTI: una completa o parte de ella, de uno o más años. Luego elija al <b>profesional</b> entre los responsables que figuran en la línea base o regístrelo con sus documentos; con eso, el asistente cruza la línea base con los datos del proyecto y del profesional y propone lo que le corresponde. Usted decide. Si aún no corresponde, tómela después desde «Línea base» del proyecto.</p>
+      <div id="lb-sel" style="min-width:0"><p class="mut2">Cargando las líneas base registradas…</p></div></div></section>
     <section class="reg-paso"><span class="reg-num">3</span><div class="reg-cont"><h3>Periodo</h3>
       <p class="mut2">La fecha de registro es la del alta del proyecto en el sistema; la de inicio es cuando empieza el proyecto y puede ser otra o quedar para después.</p>
       <div class="form form-3">
@@ -138,9 +158,6 @@ function formContinuo(areas, mods, v) {
       <div class="campo"><select name="modalidad" aria-label="Modalidad">${opciones(mods.map((m) => [m.codigo, m.nombre]), mod.codigo)}</select></div>
       <p class="desc-mod" id="c-desc-mod">${esc(mod.descripcion)}</p>
       <div class="campo" id="c-atipico" ${mod.atipico ? '' : 'hidden'}><label>Motivo del caso atípico (obligatorio)</label><textarea name="motivo_atipico" maxlength="500">${esc(v.motivo_atipico || '')}</textarea></div></div></section>
-    <section class="reg-paso"><span class="reg-num">6</span><div class="reg-cont"><h3>Objetivo y descripción</h3>
-      <div class="campo"><label for="c-obj">Objetivo</label><textarea id="c-obj" name="objetivo" maxlength="1000" rows="3">${esc(v.objetivo || '')}</textarea></div>
-      <div class="campo"><label for="c-desc">Descripción</label><textarea id="c-desc" name="descripcion" maxlength="1000" rows="4">${esc(v.descripcion || '')}</textarea></div></div></section>
     <p class="reg-nota mut2">El código (PRY-AAAA-NNN) lo asigna el sistema. Después de registrarlo, asigne su equipo, incorpore a sus profesionales y asígneles sus entregables desde «Línea base».</p>
     <p class="reg-error" id="reg-error" role="alert" hidden></p>
   </div>
@@ -152,6 +169,7 @@ function enlazarContinuo(velo, { mods, archivos, subidos, lb }) {
   const el = (n) => form.elements[n];
   const $ = (s) => velo.querySelector(s);
   const modalidad = () => el('modalidad').value;
+  const conf = () => (form.querySelector('[name=conformacion]:checked') || {}).value || '';
   // periodo
   const pintarFin = () => { const ini = el('fecha_inicio').value; const n = Number(el('plazo_dias').value); $('#c-fin-calc').textContent = ini && Number.isInteger(n) && n >= 1 ? ff(deDia(aDiaN(ini) + n - 1)) : ini ? 'Indique el plazo' : 'Indique el inicio'; };
   // fecha de inicio: igual a la de registro (se copia y no se edita), otra registrada ahora, o para después
@@ -180,26 +198,121 @@ function enlazarContinuo(velo, { mods, archivos, subidos, lb }) {
   const dif = $('#doc-dif');
   dif.addEventListener('click', (e) => { const b = e.target.closest('[data-usar]'); if (!b) return; poner(el(b.dataset.usar), b.dataset.valor); pintarFin(); b.closest('li').remove(); if (!dif.querySelector('li')) dif.hidden = true; });
 
-  // línea base: al elegir el archivo se sube y se lee
-  const pintarLb = () => {
-    const hay = !!(lb.entregables && lb.entregables.length);
-    $('#lb-tabla').innerHTML = lb.entregables ? tablaLineaBase(lb.entregables, lb) : '';
-    $('#lb-zona').hidden = hay;
-    $('#lb-estado').textContent = hay ? `Leído con ${ORIGEN[lb.origen] || 'el documento'}.` : $('#lb-estado').textContent;
-    const cambiar = $('#lb-tabla [data-cambiar-lb]'); if (cambiar) cambiar.onclick = () => $('#lb-zona input').click();
-    enlazarTablaLineaBase($('#lb-tabla'), lb.entregables || [], pintarResumen);
+  // ---------------------------------------------------------------- profesional(es) del proyecto (paso 2)
+  // Se elige entre los responsables que figuran en la línea base o se registra; en ambos casos se adjuntan sus documentos
+  // (TDR, Orden de Servicio, adenda o contrato; uno o varios), que se analizan al adjuntarlos. El asistente de la línea
+  // base se habilita cuando el profesional está completo (o si se continúa sin profesional).
+  lb.profs = lb.profs || []; // [{ origen: 'LB'|'NUEVO', nombres, perfil, archivos: [{ file, tipo, token }], leido, leyendo }]
+  const individual = () => conf() === 'INDIVIDUAL';
+  const partesResp = (r) => String(r || '').split(/\s*(?:[/,;|&+]|\s-\s|\by\b)\s*/i).map((x) => x.replace(/\s+/g, ' ').trim()).filter((x) => x.length >= 5);
+  const responsablesLB = () => {
+    const m = new Map();
+    (lb.selector ? lb.selector.visibles() : []).forEach((e) => partesResp(e.responsable).forEach((n) => {
+      const k = n.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); const x = m.get(k) || { nombre: n, total: 0, abiertas: 0 }; // sin distinguir tildes
+      if (/[^\x00-\x7f]/.test(n) && !/[^\x00-\x7f]/.test(x.nombre)) x.nombre = n; // se muestra la forma con tildes
+      x.total += 1; if (sitDe(e) !== 'CONCLUIDO') x.abiertas += 1; m.set(k, x);
+    }));
+    return [...m.values()].sort((a, b) => b.abiertas - a.abiertas || a.nombre.localeCompare(b.nombre));
   };
-  const leerLineaBase = async (archivo) => {
-    $('#lb-estado').textContent = 'El asistente está analizando la línea base…'; $('#lb-adv').hidden = true; $('#lb-tabla').innerHTML = '';
+  const delProf = (pf) => (lb.selector ? lb.selector.visibles() : []).filter((e) => pf.nombres && String(pf.nombres).trim().length >= 5 && responsableEs(e.responsable, pf.nombres));
+  const TIPOS_PROF = [['TDR', 'TDR'], ['ORDEN_SERVICIO', 'Orden de Servicio'], ['ADENDA', 'Adenda'], ['CONTRATO', 'Contrato']];
+  const tipoPorNombre = (n) => { const x = String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); return /\btdr\b|terminos/.test(x) ? 'TDR' : /adenda/.test(x) ? 'ADENDA' : /orden[\s_-]*de[\s_-]*servicio|\bos[\s_-]*\d|^os\b/.test(x) ? 'ORDEN_SERVICIO' : /contrato/.test(x) ? 'CONTRATO' : ''; };
+  let slotProf = null;
+  const leidoTexto = (r) => [r.numero_os ? `Orden de Servicio N.° ${r.numero_os}` : null, r.numero_contrato ? `Contrato N.° ${r.numero_contrato}` : null,
+    r.adenda ? `Adenda${r.adenda.numero ? ` N.° ${String(r.adenda.numero).padStart(2, '0')}` : ''}${r.adenda.fecha_inicio && r.adenda.fecha_fin ? ` del ${ff(r.adenda.fecha_inicio)} al ${ff(r.adenda.fecha_fin)}` : ''}` : null,
+    r.plazo_dias ? `plazo de ${r.plazo_dias} días` : null, (r.entregables || []).length ? `${r.entregables.length} entregable(s)` : null, r.titulo_tdr ? `objeto: ${r.titulo_tdr.length > 120 ? `${r.titulo_tdr.slice(0, 120)}…` : r.titulo_tdr}` : null].filter(Boolean).join(' · ');
+  const pintarProf = () => {
+    if (!slotProf) return;
+    const resp = responsablesLB();
+    const ya = (n) => lb.profs.some((pf) => responsableEs(n, pf.nombres) || String(pf.nombres || '').toLowerCase() === n.toLowerCase());
+    const tarjeta = (pf, i) => {
+      const suyas = delProf(pf); const abiertas = suyas.filter((e) => sitDe(e) !== 'CONCLUIDO').length;
+      return `<div data-pf="${i}" style="border:1px solid var(--line);border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--surface-sunk)">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b>Profesional${individual() ? '' : ` ${i + 1}`}</b><span class="badge" style="background:${pf.origen === 'LB' ? 'var(--brand-soft);color:var(--brand-ink)' : 'var(--today-fill);color:var(--today)'}">${pf.origen === 'LB' ? 'Figura en la línea base' : 'Registrado aquí'}</span><button type="button" class="btn peq b-peligro" data-pf-quitar="${i}" style="margin-left:auto">Quitar</button></div>
+        <div class="form"><div class="campo ancho"><label>Nombres y apellidos</label><input data-pf-campo="nombres" data-i="${i}" maxlength="150" value="${esc(pf.nombres || '')}" placeholder="Como figura en su contrato u Orden de Servicio"></div>
+          <div class="campo ancho"><label>Perfil / servicio</label><input data-pf-campo="perfil" data-i="${i}" maxlength="200" value="${esc(pf.perfil || '')}" placeholder="Ej.: Analista programador"></div></div>
+        <label class="zona" data-pf-zona="${i}" style="min-height:0"><input type="file" multiple accept="application/pdf,.pdf" data-pf-docs="${i}" aria-label="Documentos del profesional">
+          <span class="zona-ico">${ICONOS.adendas}</span><span class="zona-txt"><b>Documentos del profesional</b><small>TDR, Orden de Servicio, adenda o contrato · PDF, uno o varios</small><span class="zona-arch">Arrastre los PDF aquí o pulse para elegirlos</span></span></label>
+        ${(pf.archivos || []).length ? `<ul style="margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px">${pf.archivos.map((a, j) => `<li style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px"><span style="flex:1 1 220px;min-width:0;overflow-wrap:anywhere">📄 ${esc(a.file.name)}</span>
+          <select data-pf-tipo="${i}:${j}" aria-label="Qué documento es" style="font-size:12px;padding:3px 6px"><option value="">¿Qué documento es?</option>${opciones(TIPOS_PROF, a.tipo || '')}</select><button type="button" class="btn peq" data-pf-qdoc="${i}:${j}">Quitar</button></li>`).join('')}</ul>` : ''}
+        ${pf.leyendo ? '<span class="mut2" style="font-size:12px" role="status">El asistente está analizando los documentos…</span>' : pf.leido ? `<span style="font-size:12px;line-height:17px"><b>Leído${pf.leido.origen === 'IA' ? ' con el asistente' : ''}:</b> ${esc(leidoTexto(pf.leido) || 'sin datos reconocibles')}${pf.leido.nombres && !responsableEs(pf.nombres, pf.leido.nombres) && !responsableEs(pf.leido.nombres, pf.nombres) ? ` · <span style="color:var(--warn-ink)">▲ El documento es de ${esc(pf.leido.nombres)}</span>` : ''}</span>${(pf.leido.advertencias || []).length ? `<ul class="reg-adv" style="margin:0">${pf.leido.advertencias.map((a) => `<li>${esc(a)}</li>`).join('')}</ul>` : ''}` : ''}
+        ${String(pf.nombres || '').trim().length >= 5 ? `<span style="font-size:12px;color:${suyas.length ? 'var(--ok-ink)' : 'var(--ink-muted)'}">${suyas.length ? `✓ En la línea base elegida figura como responsable de ${suyas.length} actividad(es) (${abiertas} pendiente(s)).` : 'No figura como responsable en la línea base elegida: el asistente lo relacionará por su perfil y sus documentos.'}</span>` : ''}</div>`;
+    };
+    slotProf.innerHTML = `<div style="border:1px solid var(--line-strong);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:10px;background:var(--surface)">
+      <div><span style="font-size:11px;line-height:14px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-muted)">${individual() ? 'Profesional del proyecto' : 'Profesionales del proyecto'}</span>
+        <p class="mut2" style="margin:4px 0 0;font-size:12px">${resp.length ? 'Elija al profesional entre los responsables que figuran en la línea base o registre a otro.' : 'La línea base elegida no trae los nombres de los profesionales: regístrelo.'} Adjunte sus documentos (TDR, Orden de Servicio, adenda o contrato): se analizan al adjuntarlos y, al registrar el proyecto, se usan para registrarlo.</p></div>
+      ${resp.length ? `<div style="display:flex;flex-wrap:wrap;gap:6px">${resp.slice(0, 30).map((x, i) => `<button type="button" class="btn peq ${ya(x.nombre) ? 'b-suave' : ''}" data-pf-lb="${i}" ${ya(x.nombre) ? 'disabled' : ''} title="${x.total} actividad(es) a su nombre">${ya(x.nombre) ? '✓ ' : ''}${esc(x.nombre)} <span class="mut2">· ${x.abiertas} pendiente(s)</span></button>`).join('')}</div>` : ''}
+      ${lb.profs.map(tarjeta).join('')}
+      ${individual() && lb.profs.length > 1 ? '<p class="reg-error" style="margin:0">El proyecto es individual: deje un solo profesional.</p>' : ''}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${individual() && lb.profs.length ? '' : `<button type="button" class="btn peq b-suave" data-pf-nuevo>＋ ${resp.length ? 'Registrar un profesional que no figura en la línea base' : 'Registrar profesional'}</button>`}
+        <label class="mut2" style="display:flex;gap:6px;align-items:center;font-size:12px;margin-left:auto"><input type="checkbox" data-pf-sin ${lb.sinProf ? 'checked' : ''}> Continuar sin profesional por ahora</label></div></div>`;
+    slotProf._resp = resp;
+  };
+  const cambioProf = () => { pintarProf(); if (lb.selector) lb.selector.refrescar(); pintarResumen(); };
+  const analizarProf = async (i) => {
+    const pf = lb.profs[i]; if (!pf) return;
+    if (!pf.archivos.length) { pf.leido = null; cambioProf(); return; }
+    pf.leyendo = true; cambioProf();
     try {
-      lb.token = await subirArchivo(archivo, 'el documento de línea base', 'linea_base');
-      const r = await api('POST', '/proyectos/leer-linea-base', { documento: lb.token });
-      Object.assign(lb, { entregables: r.entregables, origen: r.origen, fecha_corte: r.fecha_corte, columnas: r.columnas || null, hoja: r.hoja || null });
-      $('#lb-adv').innerHTML = (r.advertencias || []).map((a) => `<li>${esc(a)}</li>`).join(''); $('#lb-adv').hidden = !(r.advertencias || []).length;
-      if (!r.entregables.length) $('#lb-estado').textContent = 'No se identificaron requerimientos en el documento.';
-      pintarLb();
-    } catch (e) { lb.token = null; lb.entregables = null; $('#lb-estado').textContent = ''; fallo(e); }
+      for (const a of pf.archivos) if (!a.token) a.token = await subirArchivo(a.file, 'el documento del profesional');
+      const r = await api('POST', '/profesionales/leer-documentos', { documentos: pf.archivos.map((a) => ({ token: a.token, tipo: a.tipo || undefined })) });
+      pf.leido = r;
+      (r.documentos || []).forEach((x, j) => { if (pf.archivos[j] && !pf.archivos[j].tipo && x.tipo) pf.archivos[j].tipo = x.tipo; });
+      if (r.nombres && (!String(pf.nombres || '').trim() || (pf.origen === 'NUEVO' && !pf.tocado))) pf.nombres = r.nombres;
+      if (r.perfil && !String(pf.perfil || '').trim()) pf.perfil = r.perfil;
+    } catch (e) { fallo(e); }
+    pf.leyendo = false; cambioProf();
   };
+  const agregarDocs = (i, files) => {
+    const pf = lb.profs[i]; if (!pf) return;
+    const pdf = [...(files || [])].filter((f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
+    if (pdf.length < (files || []).length) aviso('Solo se admiten archivos PDF', 'error');
+    if (!pdf.length) return;
+    if (pf.archivos.length + pdf.length > 8) { aviso('Adjunte hasta 8 documentos por profesional', 'error'); return; }
+    pdf.forEach((f) => pf.archivos.push({ file: f, tipo: tipoPorNombre(f.name), token: null }));
+    analizarProf(i);
+  };
+  const enlazarSlotProf = (slotEl) => {
+    slotProf = slotEl;
+    slotEl.addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.pfLb !== undefined) { const x = (slotEl._resp || [])[Number(b.dataset.pfLb)]; if (!x) return; const nuevo = { origen: 'LB', nombres: x.nombre, perfil: '', archivos: [], leido: null }; if (individual()) lb.profs = [nuevo]; else lb.profs.push(nuevo); lb.sinProf = false; cambioProf(); }
+      else if (b.dataset.pfNuevo !== undefined) { lb.profs.push({ origen: 'NUEVO', nombres: '', perfil: '', archivos: [], leido: null }); lb.sinProf = false; cambioProf(); }
+      else if (b.dataset.pfQuitar !== undefined) { lb.profs.splice(Number(b.dataset.pfQuitar), 1); cambioProf(); }
+      else if (b.dataset.pfQdoc !== undefined) { const [i, j] = b.dataset.pfQdoc.split(':').map(Number); lb.profs[i].archivos.splice(j, 1); analizarProf(i); }
+    });
+    slotEl.addEventListener('input', (e) => { const c = e.target.closest('[data-pf-campo]'); if (!c) return; const pf = lb.profs[Number(c.dataset.i)]; if (pf) { pf[c.dataset.pfCampo] = c.value; if (c.dataset.pfCampo === 'nombres') pf.tocado = true; } e.stopPropagation(); });
+    slotEl.addEventListener('change', (e) => {
+      const t = e.target; e.stopPropagation();
+      if (t.dataset.pfCampo) cambioProf();
+      else if (t.dataset.pfDocs !== undefined) { agregarDocs(Number(t.dataset.pfDocs), t.files); t.value = ''; }
+      else if (t.dataset.pfTipo) { const [i, j] = t.dataset.pfTipo.split(':').map(Number); lb.profs[i].archivos[j].tipo = t.value; analizarProf(i); }
+      else if (t.dataset.pfSin !== undefined) { lb.sinProf = t.checked; cambioProf(); }
+    });
+    slotEl.addEventListener('dragover', (e) => { const z = e.target.closest('[data-pf-zona]'); if (z) { e.preventDefault(); z.classList.add('sobre'); } });
+    slotEl.addEventListener('dragleave', (e) => { const z = e.target.closest('[data-pf-zona]'); if (z) z.classList.remove('sobre'); });
+    slotEl.addEventListener('drop', (e) => { const z = e.target.closest('[data-pf-zona]'); if (!z) return; e.preventDefault(); z.classList.remove('sobre'); agregarDocs(Number(z.dataset.pfZona), e.dataTransfer.files); });
+    pintarProf();
+  };
+  form.querySelectorAll('[name=conformacion]').forEach((c) => c.addEventListener('change', () => { if (individual() && lb.profs.length > 1) aviso('Proyecto individual: deje un solo profesional', 'error'); cambioProf(); }));
+  const bloqueoProf = () => {
+    if (lb.sinProf) return '';
+    if (!lb.profs.length) return 'Primero elija al profesional entre los responsables de la línea base o regístrelo (o marque «Continuar sin profesional por ahora»).';
+    if (lb.profs.some((pf) => pf.leyendo)) return 'Espere a que termine el análisis de los documentos del profesional.';
+    if (lb.profs.some((pf) => String(pf.nombres || '').trim().length < 5)) return 'Complete el nombre de cada profesional (al menos 5 caracteres).';
+    if (individual() && lb.profs.length > 1) return 'El proyecto es individual: deje un solo profesional.';
+    return '';
+  };
+
+  // línea base (db/26): se toma de las líneas base registradas; el asistente propone con los datos del proyecto y del profesional
+  selectorLineaBase($('#lb-sel'), {
+    datosProyecto: () => ({ nombre: el('nombre').value, objetivo: el('objetivo').value, descripcion: el('descripcion').value, unidad_usuaria: el('unidad_usuaria').value, area_tecnica: el('area_tecnica').value }),
+    inicial: lb.marcadas,
+    slot: enlazarSlotProf,
+    profesionales: () => (lb.sinProf ? [] : lb.profs.map((pf) => ({ nombres: pf.nombres, perfil: pf.perfil || (pf.leido && pf.leido.perfil) || null, contexto: (pf.leido && pf.leido.contexto) || null }))),
+    puedeProponer: bloqueoProf,
+    alCambiar: () => { if (lb.selector) lb.marcadas = lb.selector.seleccion(); pintarProf(); pintarResumen(); },
+  }).then((s) => { lb.selector = s; lb.marcadas = s.seleccion(); pintarProf(); pintarResumen(); });
 
   // documentos que complementan: cada vez que se sube uno, se analizan todos los elegidos
   const analizarDocumentos = async () => {
@@ -235,34 +348,33 @@ function enlazarContinuo(velo, { mods, archivos, subidos, lb }) {
     const pintarZona = (f) => { const txt = z.querySelector('[data-arch]'); txt.textContent = f ? `${f.name} · ${f.size < 1048576 ? `${Math.max(1, Math.round(f.size / 1024))} KB` : `${(f.size / 1048576).toFixed(1).replace('.', ',')} MB`}` : txt.dataset.vacio; z.classList.toggle('lista', !!f); };
     const elegido = (f) => {
       if (!f) return;
-      if (t === 'LINEA_BASE') { lb.archivo = f; pintarZona(f); leerLineaBase(f); return; }
       if (!/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') { aviso('Solo se admiten archivos PDF', 'error'); return; }
       archivos[t] = f; pintarZona(f); analizarDocumentos(); pintarResumen();
     };
-    if (t === 'LINEA_BASE' ? lb.archivo : archivos[t]) pintarZona(t === 'LINEA_BASE' ? lb.archivo : archivos[t]);
+    if (archivos[t]) pintarZona(archivos[t]);
     input.addEventListener('change', () => elegido(input.files[0]));
     z.addEventListener('dragover', (e) => { e.preventDefault(); z.classList.add('sobre'); });
     z.addEventListener('dragleave', () => z.classList.remove('sobre'));
     z.addEventListener('drop', (e) => { e.preventDefault(); z.classList.remove('sobre'); elegido(e.dataTransfer.files[0]); });
   });
-  if (lb.entregables) setTimeout(pintarLb, 0); // después de definir el resumen
 
   // resumen fijo a la derecha: lo listo (✓), lo que falta (●) y lo opcional (–)
   function pintarResumen() {
+    velo.querySelectorAll('.opcion-conf').forEach((o) => { const on = o.querySelector('input').checked; o.style.borderColor = on ? 'var(--brand)' : 'var(--line-strong)'; o.style.background = on ? 'var(--brand-soft)' : 'var(--surface)'; });
     const linea = (marca, texto, sub = '') => `<div style="display:flex;gap:10px;font-size:13px;line-height:18px"><span style="font-weight:700;color:${marca === '✓' ? 'var(--ok)' : marca === '●' ? 'var(--warn)' : 'var(--ink-muted)'}">${marca}</span><span>${texto}${sub ? `<span class="mut2" style="display:block;font-size:12px">${sub}</span>` : ''}</span></div>`;
     const nombreOk = String(el('nombre').value || '').trim().length >= 5;
-    const inc = (lb.entregables || []).filter((e) => !e.__fuera);
-    const nReq = porRequerimiento(inc).length;
-    const g = (k) => enGrupo(inc, k).length;
+    const tom = lb.selector ? lb.selector.resumen() : { actividades: 0, requerimientos: 0 };
     const per = inicioDespues() ? ['–', 'Periodo: inicio por registrar después'] : !el('fecha_inicio').value ? ['●', 'Periodo: falta la fecha de inicio'] : !el('plazo_dias').value ? ['●', 'Periodo: falta el plazo'] : ['✓', `Periodo: ${ff(el('fecha_inicio').value)} · ${el('plazo_dias').value} días`];
     const docs = DOCS.filter(([k]) => archivos[k]).map(([, n]) => n);
     $('#c-resumen').innerHTML = `<h3 style="margin:0;font-size:15px">Resumen</h3>
       ${linea(nombreOk ? '✓' : '●', nombreOk ? 'Datos del proyecto' : 'Datos: falta el nombre')}
-      ${inc.length ? linea('✓', `Línea base: <b>${nReq} requerimientos, ${inc.length} actividades</b>`, `${g('T')} trabajadas · ${g('P')} por completar · ${g('N')} no completadas`) : linea('–', 'Línea base (opcional)', 'Se puede cargar después')}
+      ${conf() ? linea('✓', `Proyecto ${conf() === 'INDIVIDUAL' ? 'individual' : 'grupal'}`, conf() === 'INDIVIDUAL' ? 'Un solo profesional' : 'Varios profesionales') : linea('●', 'Falta elegir: individual o grupal')}
+      ${lb.sinProf || !(lb.profs || []).length ? linea('–', 'Profesional: se registra después') : linea(bloqueoProf() ? '●' : '✓', `Profesional${lb.profs.length > 1 ? 'es' : ''}: ${esc(lb.profs.map((pf) => pf.nombres || 'sin nombre').join(', '))}`, bloqueoProf() || 'Se registra al terminar, con sus documentos')}
+      ${tom.actividades ? linea('✓', `Línea base: <b>${plural(tom.requerimientos, 'requerimiento', 'requerimientos')}, ${plural(tom.actividades, 'actividad', 'actividades')}</b>`, 'Tomadas de las líneas base registradas') : linea('–', 'Línea base (opcional)', 'Se puede tomar después')}
       ${linea(per[0], per[1])}
       ${docs.length ? linea('✓', `Documentos: ${docs.join(', ')}`) : linea('–', 'Orden de Servicio, TDR, contrato y adenda')}
       ${linea('✓', `Modalidad: ${esc((mods.find((m) => m.codigo === modalidad()) || {}).nombre || '')}`)}
-      <div style="border-top:1px solid var(--line);padding-top:10px;font-size:12px;line-height:16px" class="mut2">Al registrar, las actividades de la línea base quedan en el proyecto sin profesional. Se asignan a cada uno cuando se incorpora, y su plan de trabajo se coteja con ellas.</div>`;
+      <div style="border-top:1px solid var(--line);padding-top:10px;font-size:12px;line-height:16px" class="mut2">Al registrar, lo tomado de la línea base queda en el proyecto sin profesional (como copia: la registrada no cambia). Se asigna a cada profesional cuando se incorpora, y su plan de trabajo se coteja con ello.</div>`;
   }
   form.addEventListener('input', pintarResumen); form.addEventListener('change', pintarResumen); pintarResumen();
 
@@ -271,6 +383,12 @@ function enlazarContinuo(velo, { mods, archivos, subidos, lb }) {
   const validar = () => {
     const faltan = [];
     if (String(el('nombre').value || '').trim().length < 5) faltan.push('el nombre del proyecto (al menos 5 caracteres)');
+    if (!conf()) faltan.push('si el proyecto es individual (un profesional) o grupal (varios profesionales)');
+    if (!lb.sinProf && (lb.profs || []).length) {
+      if (lb.profs.some((pf) => pf.leyendo)) faltan.push('esperar el análisis de los documentos del profesional');
+      if (lb.profs.some((pf) => String(pf.nombres || '').trim().length < 5)) faltan.push('el nombre de cada profesional (al menos 5 caracteres)');
+      if (individual() && lb.profs.length > 1) faltan.push('un solo profesional (el proyecto es individual)');
+    }
     const reg = el('fecha_registro').value;
     if (!reg) faltan.push('la fecha de registro del proyecto');
     else if (reg > hoy()) faltan.push('una fecha de registro que no sea posterior a hoy');
@@ -278,7 +396,6 @@ function enlazarContinuo(velo, { mods, archivos, subidos, lb }) {
     const n = inicioDespues() ? '' : el('plazo_dias').value;
     if (n !== '' && (!Number.isInteger(Number(n)) || Number(n) < 1 || Number(n) > 3650)) faltan.push('un plazo válido (de 1 a 3650 días)');
     if (n !== '' && !el('fecha_inicio').value) faltan.push('la fecha de inicio (para calcular el periodo)');
-    if (lb.entregables && lb.entregables.length && !lb.entregables.some((e) => !e.__fuera)) faltan.push('al menos una actividad marcada en la línea base (o cambie el documento)');
     if (!$('#c-atipico').hidden && String(el('motivo_atipico').value || '').trim().length < 15) faltan.push('el motivo del caso atípico (al menos 15 caracteres)');
     if (!faltan.length) { err.hidden = true; return true; }
     err.textContent = `Falta: ${faltan.join('; ')}.`; err.hidden = false; err.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -288,7 +405,7 @@ function enlazarContinuo(velo, { mods, archivos, subidos, lb }) {
   velo.querySelector('.pie').addEventListener('click', (e) => { if (e.target.closest('.btn') === prim && !validar()) e.stopPropagation(); }, true);
 }
 
-/** Ventana «Registrar proyecto continuo». Devuelve true si se registró. */
+/** Ventana «Registrar proyecto continuo». Devuelve el proyecto registrado (o false). */
 export async function registrarProyectoContinuo(previo = {}, archivos = {}, subidos = {}, lb = {}) {
   let areas = []; let mods = [];
   try { [areas, mods] = await Promise.all([api('GET', '/proyectos/areas'), api('GET', '/modalidades').then((c) => c.modalidades)]); } catch (err) { fallo(err); return false; }
@@ -313,13 +430,16 @@ export async function registrarProyectoContinuo(previo = {}, archivos = {}, subi
       if (!subidos[t] || subidos[t].archivo !== archivos[t]) subidos[t] = { archivo: archivos[t], token: await subirArchivo(archivos[t], rotulo) };
       documentos[t] = subidos[t].token;
     }
-    // la línea base es opcional: solo se envía si se cargó el documento y quedó algún entregable marcado
-    const entregables = (lb.entregables || []).filter((e) => !e.__fuera).map(({ __fuera, ...e }) => e);
-    const n = await api('POST', '/proyectos', { ...datos, tipo_registro: 'CONTINUO', documentos, ...(entregables.length ? { linea_base: { documento: lb.token, entregables, fecha_corte: lb.fecha_corte || null } } : {}) });
-    aviso(`Proyecto continuo registrado con el código ${n.codigo}${n.linea_base ? ` y ${n.linea_base.entregables} requerimiento(s) de línea base` : ''}. Asigne su equipo e incorpore a sus profesionales${n.linea_base ? '; asígneles sus requerimientos desde «Línea base»' : '; la línea base la puede cargar después desde «Línea base»'}.`, 'exito');
+    // la línea base es opcional: se envía lo elegido de las líneas base registradas (db/26)
+    const ids = lb.marcadas || [];
+    const n = await api('POST', '/proyectos', { ...datos, tipo_registro: 'CONTINUO', documentos, ...(ids.length ? { linea_base: { incorporar: ids } } : {}) });
+    // los profesionales del paso 2 se registran a continuación (proyectos.js), cada uno con sus documentos y lo que se le asigna
+    const asig = lb.selector ? lb.selector.asignacion() : new Map();
+    n.__profesionales = lb.sinProf ? [] : (lb.profs || []).map((pf, i) => ({ ...pf, entregables: [...asig].filter(([id, j]) => j === i && ids.includes(id)).map(([id]) => id) }));
+    aviso(`Proyecto continuo registrado con el código ${n.codigo}${n.linea_base ? ` y ${n.linea_base.entregables} actividad(es) de línea base` : ''}. Asigne su equipo e incorpore a sus profesionales${n.linea_base ? '; asígneles sus actividades desde «Línea base»' : '; la línea base la puede tomar después desde «Línea base»'}.`, 'exito');
     if (n.documentos_pendientes && n.documentos_pendientes.length) aviso(`No se pudo guardar: ${n.documentos_pendientes.join('; ')}.`, 'error');
     await cargarProyectos(); pintarSelectorProyecto();
-    return true;
+    return n;
   } catch (err) {
     fallo(err);
     if (/línea base|documento de línea base/i.test(err.message || '')) { lb.token = null; } // el temporal pudo vencer: se vuelve a subir
@@ -339,7 +459,7 @@ export async function elegirTipoProyecto() {
     titulo: 'Registrar proyecto', ancho: 720,
     contenido: `<p style="margin:0 0 10px">¿Qué tipo de proyecto va a registrar?</p>
       <div class="form">
-        <div class="tarjeta" style="${tarjetaTipo('--brand-soft', '--brand')}"><h3 style="${tituloTipo('--brand-ink')}">Proyecto continuo</h3><p style="${TEXTO_TIPO}">Continúa uno anterior. Se registra con todos sus datos, que la Orden de Servicio y los TDR complementan, y, si la tiene, con su <b>línea base</b>: el documento que guía y controla la incorporación de los profesionales y sus planes de trabajo. Los profesionales se registran después.</p></div>
+        <div class="tarjeta" style="${tarjetaTipo('--brand-soft', '--brand')}"><h3 style="${tituloTipo('--brand-ink')}">Proyecto continuo</h3><p style="${TEXTO_TIPO}">Continúa uno anterior. Se registra con todos sus datos, que la Orden de Servicio y los TDR complementan, y con lo que tome de las <b>líneas base registradas</b> (toda una o parte de ella): guía y controla la incorporación de los profesionales y sus planes de trabajo. Los profesionales se registran después.</p></div>
         <div class="tarjeta" style="${tarjetaTipo('--today-fill', '--today')}"><h3 style="${tituloTipo('--today')}">Proyecto inmediato</h3><p style="${TEXTO_TIPO}">El registro de siempre: la Orden de Servicio y los TDR son requisito y el sistema propone los datos del proyecto a partir de ellos.</p></div>
       </div>`,
     botones: [{ texto: 'Cancelar', valor: null }, { texto: 'Proyecto inmediato', clase: 'contorno', valor: 'INMEDIATO' }, { texto: 'Proyecto continuo', clase: 'prim', valor: 'CONTINUO' }],
@@ -407,50 +527,8 @@ export async function asignarLineaBase(proyectoId, lb, profesionales, preelegido
   } catch (err) { fallo(err); return false; }
 }
 
-/** Cargar la línea base de un proyecto continuo que aún no la tiene (o agregar entregables). */
-export async function cargarLineaBase(proyectoId) {
-  const lb = {};
-  const espera = modal({
-    titulo: 'Cargar línea base', ancho: 880,
-    contenido: `<p class="mut2" style="margin:0">Documento con lo trabajado a la fecha, lo pendiente por completar y lo que no se llegó a completar. El asistente lo analiza al subirlo y completa cada requerimiento; revise su estado y desmarque lo que no corresponda.</p>
-      <div class="reg-docs" style="margin-top:8px">${zona('LINEA_BASE', 'Documento de línea base', 'Excel, CSV, XML de MS Project, PDF o Word · hasta 15 MB', FORMATOS_LB)}</div>
-      <p class="mut2" id="lb-estado" role="status"></p><div id="lb-tabla" style="min-width:0"></div><ul class="reg-adv" id="lb-adv" hidden></ul>`,
-    botones: [{ texto: 'Cancelar', valor: null }, { texto: 'Registrar línea base', clase: 'prim', valor: 'ok' }],
-  });
-  const velo = [...document.querySelectorAll('.velo')].pop();
-  const $ = (s) => velo.querySelector(s);
-  const z = $('.zona'); const input = z.querySelector('input');
-  const leer = async (f) => {
-    if (!f) return;
-    z.querySelector('[data-arch]').textContent = f.name; z.classList.add('lista');
-    $('#lb-estado').textContent = 'El asistente está leyendo la línea base…'; $('#lb-tabla').innerHTML = ''; $('#lb-adv').hidden = true;
-    try {
-      lb.token = await subirArchivo(f, 'el documento de línea base', 'linea_base');
-      const r = await api('POST', '/proyectos/leer-linea-base', { documento: lb.token });
-      Object.assign(lb, { entregables: r.entregables, origen: r.origen, fecha_corte: r.fecha_corte });
-      Object.assign(lb, { columnas: r.columnas || null, hoja: r.hoja || null, archivo: f });
-      $('#lb-tabla').innerHTML = tablaLineaBase(lb.entregables, lb); enlazarTablaLineaBase($('#lb-tabla'), lb.entregables);
-      const cambiar = $('#lb-tabla [data-cambiar-lb]'); if (cambiar) cambiar.onclick = () => input.click();
-      $('#lb-estado').textContent = `${r.entregables.length} requerimiento(s) leído(s) con ${ORIGEN[r.origen] || 'el documento'}.`;
-      $('#lb-adv').innerHTML = (r.advertencias || []).map((a) => `<li>${esc(a)}</li>`).join(''); $('#lb-adv').hidden = !(r.advertencias || []).length;
-    } catch (e) { $('#lb-estado').textContent = ''; fallo(e); }
-  };
-  input.addEventListener('change', () => leer(input.files[0]));
-  z.addEventListener('dragover', (e) => { e.preventDefault(); z.classList.add('sobre'); });
-  z.addEventListener('dragleave', () => z.classList.remove('sobre'));
-  z.addEventListener('drop', (e) => { e.preventDefault(); z.classList.remove('sobre'); leer(e.dataTransfer.files[0]); });
-  const r = await espera;
-  if (r.valor !== 'ok') return false;
-  const entregables = (lb.entregables || []).filter((e) => !e.__fuera).map(({ __fuera, ...e }) => e);
-  if (!entregables.length) { aviso('Adjunte el documento y deje marcado al menos un requerimiento', 'error'); return false; }
-  try {
-    const n = await api('POST', `/proyectos/${proyectoId}/linea-base`, { documento: lb.token, entregables, fecha_corte: lb.fecha_corte || null });
-    aviso(`Línea base registrada: ${n.entregables} requerimiento(s)`, 'exito');
-    if (n.pendientes && n.pendientes.length) aviso(n.pendientes.join('; '), 'error');
-    return true;
-  } catch (err) { fallo(err); return false; }
-}
-
+/** La línea base de un proyecto continuo se toma de las líneas base registradas (db/26; solo el Director OTI). */
+export const cargarLineaBase = (proy) => tomarDeLineaBase(proy);
 
 /**
  * Tras incorporar un profesional a un proyecto continuo: si la línea base tiene entregables sin asignar, ofrece

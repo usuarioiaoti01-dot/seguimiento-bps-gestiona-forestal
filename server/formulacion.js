@@ -142,7 +142,8 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     const contratacion = datosContratacion(k, adenda);
     return {
       consultor: { consultor_id: consultor.consultor_id, clave: consultor.clave, nombres: consultor.nombres, perfil: consultor.perfil },
-      contrato: k && { numero: k.numero, expediente: k.expediente, tipo_documento: k.tipo_documento || 'CONTRATO', fecha_notificacion: k.fecha_notificacion || null, plazo_dias: k.plazo_dias || null },
+      // sin el monto (confidencial); contrato_id, estado y revisión permiten registrar la notificación desde aquí
+      contrato: k && { contrato_id: k.contrato_id, numero: k.numero, expediente: k.expediente, tipo_documento: k.tipo_documento || 'CONTRATO', estado_contratacion: k.estado_contratacion || null, fecha_notificacion: k.fecha_notificacion || null, medio_notificacion: k.medio_notificacion || null, plazo_dias: k.plazo_dias || null, revision: k.revision },
       contratacion,
       proyecto: (proy && proy.nombre) || PROYECTO, area_tecnica: (proy && proy.area_tecnica) || AREA_TECNICA,
       periodo: per,
@@ -277,7 +278,8 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     if (suma > f.dias_plan) throw error(400, `Las subactividades suman ${suma} días y no pueden exceder los ${f.dias_plan} días de la actividad`);
     if (f.subactividades && f.subactividades.length > MAX_SUB.total) throw error(400, 'Las subactividades superan el máximo permitido');
     const per = periodo(c.adenda, c.d);
-    if (otrasDias + f.dias_plan > per.dias_habiles) throw error(400, `Las actividades sumarían ${otrasDias + f.dias_plan} días hábiles y la adenda vigente tiene ${per.dias_habiles}`);
+    const delPeriodo = c.contrato && c.contrato.tipo_documento === 'ORDEN_SERVICIO' ? 'el plazo de la Orden de Servicio tiene' : 'la adenda vigente tiene';
+    if (otrasDias + f.dias_plan > per.dias_habiles) throw error(400, `Las actividades sumarían ${otrasDias + f.dias_plan} días hábiles y ${delPeriodo} ${per.dias_habiles}`);
   }
 
   /**
@@ -489,14 +491,14 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
       }
     } else if (textos.length) for (const t of textos) leidos.find((x) => x.archivo === t.nombre).nota = 'Los PDF y Word los lee el asistente de IA, que no está configurado en este servidor';
     const plan = componerPlan({ fuentes, entregables: ents, periodo: per, feriados: c.d.feriados || [], planTrabajo: ia && ia.plan_trabajo });
-    // misma validación que una actividad registrada a mano (días, producto, subactividades y tope del periodo)
+    // misma validación que una actividad registrada a mano (días, producto, subactividades); el tope del periodo se mide
+    // con el plan completo en la ventana (medidor), donde se puede reemplazar lo existente o ajustar los días
     const existentes = c.plan ? activasDe(c.d, c.plan) : [];
-    let acumulado = existentes.reduce((t, a) => t + (Number(a.dias_plan) || 0), 0);
     for (const a of plan.actividades) {
       try {
         const { f, subs } = preparar({ descripcion: a.descripcion, producto: a.producto, dias_plan: a.dias, subactividades: a.subactividades, entregable_servicio_id: a.entregable_servicio_id, hito_numero: a.hito_numero });
-        validarActividad(f, subs, c, acumulado);
-        acumulado += f.dias_plan; a.valida = true;
+        validarActividad(f, subs, c, 0);
+        a.valida = true;
       } catch (e) { a.valida = false; a.error = e.message; }
     }
     const dictamen = dictaminar(plan.actividades);
@@ -519,7 +521,11 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
    * Genera el plan con las actividades que el usuario confirmó (las del análisis, completadas por él donde faltaba).
    * Cada una pasa por la misma validación que el registro a mano; origen IA. El plan sigue en formulación.
    */
-  async function asistenteGenerar(consultor_id, { sesion_id, actividades }, ctx) {
+  /**
+   * Crea las actividades que el usuario confirmó. Con `reemplazar`, antes retira (baja lógica, con bitácora) las que el
+   * plan ya tenía, solo si lo elegido cabe en el periodo: así un plan formulado antes se sustituye por el del asistente.
+   */
+  async function asistenteGenerar(consultor_id, { sesion_id, actividades, reemplazar = false }, ctx) {
     const s = sesionDe(sesion_id, consultor_id, ctx);
     if (!s || !s.analisis) throw error(404, 'El análisis venció: vuelva a analizar los documentos');
     const lista = (Array.isArray(actividades) ? actividades : []).slice(0, 60);
@@ -530,6 +536,16 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     const motivo = `Plan formulado con el Asistente de formulación${fuentes ? ` (documentos: ${fuentes})` : ' (TDR registrado)'}`.slice(0, 480);
     const ctxAct = { ...ctx, origen: 'IA', motivo };
     const creadas = []; const fallidas = [];
+    let reemplazadas = 0;
+    const actuales = c.plan ? activasDe(c.d, c.plan) : [];
+    if (reemplazar === true && actuales.length) {
+      const per = periodo(c.adenda, c.d);
+      const total = lista.reduce((t, a) => t + (Number(a.dias) || 0), 0);
+      if (!per) throw error(409, 'El plan aún no tiene periodo: no se puede reemplazar');
+      if (total > per.dias_habiles) throw error(400, `Las actividades elegidas suman ${total} días hábiles y el periodo tiene ${per.dias_habiles}: ajústelas antes de reemplazar el plan`);
+      for (const a of actuales) await quitarActividad(a.actividad_id, { ...ctx, motivo: `Reemplazada por el plan del Asistente de formulación${fuentes ? ` (${fuentes})` : ''}`.slice(0, 480) });
+      reemplazadas = actuales.length;
+    }
     for (const a of lista) {
       const entrada = { descripcion: a.descripcion, producto: a.producto, dias_plan: a.dias === '' || a.dias === null || a.dias === undefined ? NaN : Number(a.dias), subactividades: Array.isArray(a.subactividades) ? a.subactividades : [], entregable_servicio_id: a.entregable_servicio_id || null, hito_numero: Number(a.hito_numero) === 0 && a.hito_numero !== null && a.hito_numero !== '' ? 0 : null };
       try {
@@ -539,7 +555,7 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     }
     if (creadas.length) await cerrarRegistro(consultor_id, s.analisis.plan, s.analisis.archivos, ctxAct, motivo);
     if (!fallidas.length) sesiones.delete(String(sesion_id));
-    return { creadas, fallidas };
+    return { creadas, fallidas, reemplazadas };
   }
 
   /** Último documento con el que se registró el plan (para verlo o descargarlo). */

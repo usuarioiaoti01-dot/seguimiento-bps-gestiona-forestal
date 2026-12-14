@@ -2,7 +2,7 @@ import { verPlanPdf } from './plan-pdf.js';
 import { api, estado, esc, ff, titulo, badge, puede, aviso, fallo, modal, esProfesional, avatarIA, ASISTENTES, dia, pedirTexto } from '../util.js';
 import { pistaAvance } from './acciones.js';
 import { abrirAsistentePlan } from './asistente-plan.js';
-import { nombreEntregable } from './orden-servicio.js';
+import { nombreEntregable, registrarNotificacion } from './orden-servicio.js';
 
 const ETAPAS = ['Formulación', 'Revisión del Jefe de Proyecto', 'Revisión del Director OTI', 'Plan aprobado'];
 const ETAPA_DE = { POR_REGISTRAR: 0, EN_FORMULACION: 0, EN_REVISION_JEFE: 1, OBSERVADO: 1, EN_REVISION_ADMIN: 2, APROBADO: 3 };
@@ -143,7 +143,15 @@ async function formulario(el, consultorId) {
     const etapa = ETAPA_DE[perm.estado] ?? 0;
     const dis = ed ? '' : 'disabled';
     const aviso1 = (() => {
-      if (!per) return '<div class="alerta"><div class="t">Sin adenda vigente</div><div class="d">El plazo del plan lo fija la adenda vigente del profesional; registre la adenda para poder formular el plan.</div></div>';
+      if (!per) {
+        // modalidad Orden de Servicio: el periodo nace con la notificación (inicio = día siguiente; fin = notificación + plazo)
+        const k = d.contrato || {};
+        if (k.tipo_documento === 'ORDEN_SERVICIO' && !k.fecha_notificacion) {
+          const puedeNotificar = puede('EDITOR') && !esProfesional() && k.estado_contratacion === 'REGISTRADA';
+          return `<div class="alerta"><span class="badge b-ambar">Sin notificar</span><div class="t">La Orden de Servicio N.° ${esc(k.numero)} aún no se ha notificado</div><div class="d">El plazo del plan se cuenta desde el día siguiente de la notificación${k.plazo_dias ? `, durante ${k.plazo_dias} días calendario` : ''}. Al registrar la notificación queda fijado el periodo y se puede formular el plan con sus actividades.</div><div class="a">→ ${puedeNotificar ? '<button type="button" class="btn prim peq" id="b-notificar-os">Registrar la notificación</button>' : 'El Jefe de Proyecto o el Director OTI registra la notificación.'}</div></div>`;
+        }
+        return '<div class="alerta"><div class="t">Sin adenda vigente</div><div class="d">El plazo del plan lo fija la adenda vigente del profesional; registre la adenda para poder formular el plan.</div></div>';
+      }
       if (perm.estado === 'OBSERVADO' && p.observacion_revision) return `<div class="alerta"><span class="badge b-rojo">Observado</span><div class="t">Observación del Director OTI</div><div class="d">${esc(p.observacion_revision)}</div><div class="a">→ ${perm.puedeAprobarJefe ? 'Corrija el plan y vuelva a aprobarlo para el Director OTI.' : 'Pendiente de la corrección del Jefe de Proyecto.'}</div></div>`;
       if (['POR_REGISTRAR', 'EN_FORMULACION'].includes(perm.estado) && p && p.observacion_revision) return `<div class="alerta"><span class="badge b-ambar">Devuelto</span><div class="t">El Jefe de Proyecto devolvió el plan para su modificación o complemento</div><div class="d">${esc(p.observacion_revision)}</div><div class="a">→ ${ed ? 'Haga los ajustes y vuelva a enviarlo para revisión y aprobación.' : 'Pendiente de los ajustes del profesional.'}</div></div>`;
       if (perm.estado === 'APROBADO') return `<div class="alerta"><span class="badge b-verde">Aprobado</span><div class="t">Plan aprobado el ${ff(p.fecha_aprobacion)}</div><div class="d">El plan quedó fijo y el seguimiento de fechas y actividades está en marcha.</div><div class="a">→ <a href="#/consultor/${d.consultor.consultor_id}">Ver en Seguimiento Actividades</a></div></div>`;
@@ -190,7 +198,7 @@ ${lineaHitos(d)}
           <td class="num c-fecha"><b>${ff(a.inicio_plan)}</b></td><td class="num c-fecha"><b>${ff(a.fin_plan)}</b></td><td class="d num"><b>${a.dias_habiles}</b></td>
           <td class="c-acc">${ed ? '<button type="button" class="btn peq" data-editar>Editar</button><button type="button" class="btn peq" data-quitar>Quitar</button>' : ''}</td></tr>
           ${subDe(a).map((x, k) => `<tr class="act-sub"><td></td><td class="num mut2">${esc(a.numero)}.${k + 1}</td><td class="desc" style="white-space:pre-wrap">${esc(x.texto)}<div class="en-act fechas-en-act mut2">${ff(x.inicio_plan)} – ${ff(x.fin_plan)}</div></td><td class="desc" style="white-space:pre-wrap">${esc(x.producto || '')}</td><td class="c-doc"></td><td class="num c-fecha">${ff(x.inicio_plan)}</td><td class="num c-fecha">${ff(x.fin_plan)}</td><td class="d num">${x.dias}</td><td class="c-acc"></td></tr>`).join('')}</tbody>`) || `<tbody><tr><td colspan="9" class="vacio">${ed ? 'Aún no hay actividades: pulse «Agregar actividad» y registre una por una.' : 'Sin actividades'}</td></tr></tbody>`}</table></div>
-      <div class="cuerpo mut2">Total de las actividades: <b>${d.resumen.total_dias}</b>${d.resumen.dias_periodo ? ` de ${d.resumen.dias_periodo}` : ''} días hábiles de la adenda vigente.</div></div>
+      <div class="cuerpo mut2">Total de las actividades: <b>${d.resumen.total_dias}</b>${d.resumen.dias_periodo ? ` de ${d.resumen.dias_periodo}` : ''} días hábiles ${d.contrato && d.contrato.tipo_documento === 'ORDEN_SERVICIO' ? 'del plazo de la Orden de Servicio' : 'de la adenda vigente'}.</div></div>
 
     <div class="tarjeta"><div class="cab"><h2>COMENTARIOS</h2><span class="mut2" id="guardado" aria-live="polite">${ed ? 'Se graba al escribir' : ''}</span></div><div class="cuerpo">
       <textarea class="en-linea" style="width:100%;min-height:110px" name="supuestos" maxlength="2000" placeholder="Escriba los comentarios del plan de trabajo" ${dis}>${esc(p ? p.supuestos : '')}</textarea></div></div>
@@ -471,6 +479,7 @@ ${lineaHitos(d)}
     });
     el.querySelectorAll('[name=supuestos]').forEach((c) => { if (!c.disabled) autoguardar(c); });
     on('#b-agregar', () => pedirActividad(null));
+    on('#b-notificar-os', async () => { if (await registrarNotificacion({ ...d.contrato, nombres: d.consultor.nombres })) { aviso('Notificación registrada: ya puede formular el plan', 'exito'); recargar(); } });
     on('#b-importar', () => el.querySelector('#f-plan').click());
     on('#o-importar', () => el.querySelector('#f-plan').click());
     on('#o-agregar', () => pedirActividad(null));

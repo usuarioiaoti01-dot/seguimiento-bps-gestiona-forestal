@@ -305,7 +305,8 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
 
   /**
    * Alta del proyecto con su periodo y sus documentos (TDR y OS). Con `tipo_registro: 'CONTINUO'` admite la línea base
-   * (`linea_base: { documento, entregables, fecha_corte }`, opcional), que se valida antes de crear nada y se registra con él.
+   * (opcional): `linea_base: { incorporar: [ids] }` toma lo elegido de las líneas base registradas por el Director OTI (db/26);
+   * la forma anterior `{ documento, entregables, fecha_corte }` la registra y la toma completa. Se valida antes de crear nada.
    */
   async function registrar(entrada, ctx) {
     const { documentos, tipo_registro: tipo, linea_base: lb, ...resto } = entrada || {};
@@ -314,7 +315,9 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
       resto.modalidad = resto.modalidad || 'ORDEN_SERVICIO';
       if (!['ORDEN_SERVICIO', 'CONTRATO_ADENDAS'].includes(resto.modalidad)) throw error(400, 'Un proyecto continuo se registra con la modalidad Orden de Servicio o Contrato con adendas');
       if (!lineaBase) throw error(503, 'El registro de la línea base no está disponible');
-      if (lb && !normalizarEntregables(lb.entregables).filas.length) throw error(400, 'La línea base no tiene entregables con nombre: revise el documento o regístrelo sin línea base');
+      // db/26: lo elegido de las líneas base registradas (`incorporar`) o, en la forma anterior, lo leído de un documento
+      if (lb && Array.isArray(lb.incorporar)) { if (!lb.incorporar.length) throw error(400, 'Elija al menos una actividad de la línea base registrada o registre el proyecto sin línea base'); }
+      else if (lb && !normalizarEntregables(lb.entregables).filas.length) throw error(400, 'La línea base no tiene entregables con nombre: revise el documento o regístrelo sin línea base');
       resto.es_continuidad = true; // con línea base (en la modalidad Orden de Servicio la fija la continuidad)
     }
     const datos = periodo(resto);
@@ -514,7 +517,92 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
     return { ...propuesta, repetida: !!repetida, origen, advertencias, datos_personales_omitidos: omitidos };
   }
 
-  return { registrar, actualizar, leerDocumentos, leerOrdenServicio, leerDocumentoProfesional };
+  /**
+   * Documentos de un profesional que aún no tiene proyecto (registro del proyecto continuo, paso 2): uno o más PDF —TDR,
+   * Orden de Servicio, adenda(s) o contrato—, cada uno con su tipo o reconocido por su nombre y su texto. Propone
+   * nombres, clave, perfil, N.° de la OS o del contrato, la adenda más reciente, plazo y entregables, y un `contexto`
+   * breve (perfil, objeto y entregables, sin datos personales ni montos) para cruzarlo con la línea base. No escribe.
+   * entrada: [{ token, tipo? }]
+   */
+  async function leerProfesional(entrada, ctx) {
+    const lista = Array.isArray(entrada) ? entrada.filter((x) => x && x.token) : [];
+    if (!lista.length) throw error(400, 'Adjunte al menos un documento del profesional: TDR, Orden de Servicio, adenda o contrato (PDF)');
+    if (lista.length > 8) throw error(400, 'Adjunte hasta 8 documentos por profesional');
+    if (!leerDocumento) throw error(503, 'La lectura de documentos no está disponible');
+    const d = await servicio.datos(true);
+    const claves = d.consultores.map((c) => c.clave);
+    const advertencias = []; const documentos = [];
+    const textos = { os: [], tdr: [], adenda: [], contrato: [] };
+    const CLAVE = { ORDEN_SERVICIO: 'os', TDR: 'tdr', ADENDA: 'adenda', CONTRATO: 'contrato' };
+    for (const x of lista) {
+      const archivo = contrataciones.tomarTemporal(x.token, ctx, 'el documento del profesional');
+      const l = await leerDocumento(archivo.buffer, archivo.nombre).catch(() => null);
+      const texto = (l && l.texto) || '';
+      const tipo = CLAVE[x.tipo] ? x.tipo : tipoDeDocumento(archivo.nombre, texto);
+      documentos.push({ token: x.token, nombre: archivo.nombre, tipo, leido: texto.trim().length >= 50 });
+      if (texto.trim().length < 50) { advertencias.push(`No se pudo leer texto de ${archivo.nombre} (¿es un PDF escaneado?): complete los datos a mano`); continue; }
+      if (!tipo) { advertencias.push(`No se reconoció qué documento es ${archivo.nombre}: indique si es TDR, Orden de Servicio, adenda o contrato`); continue; }
+      textos[CLAVE[tipo]].push(texto);
+    }
+    const r = { origen: 'TEXTO', documentos, advertencias };
+    if (textos.os.length || textos.tdr.length) {
+      const os = textos.os.join('\n\n'); const tdr = textos.tdr.join('\n\n');
+      const directo = extraerOrdenServicioSinIA({ os, tdr, claves });
+      let o = directo;
+      if (extraerConIA) {
+        try {
+          const res = await extraerConIA({ texto: quitarMontos(juntar({ os, tdr })), usuario: { correo: ctx.usuario } }, 'orden_servicio');
+          const ia = { ...(res.orden || {}) }; delete ia.monto; delete ia.clave; // el monto solo se lee del texto
+          o = Object.fromEntries(Object.keys({ ...directo, ...ia }).map((k) => [k, lleno(ia[k]) ? ia[k] : directo[k] ?? null]));
+          if (directo.nombres) o.nombres = lleno(ia.nombres) && mismaPersona(ia.nombres, directo.nombres) ? ia.nombres : directo.nombres; // manda la OS
+          r.origen = 'IA';
+          if (res.truncado) advertencias.push('Los documentos son extensos: el asistente leyó solo la primera parte');
+        } catch (e) { advertencias.push(`No se pudo usar el asistente de IA (${e.message}): los datos se tomaron del texto de los documentos`); }
+      }
+      Object.assign(r, { nombres: o.nombres || null, perfil: o.perfil || null, numero_os: textos.os.length ? o.numero || null : null, expediente: o.expediente || null,
+        titulo_tdr: o.titulo_tdr || null, monto: o.monto || null, plazo_dias: o.plazo_dias || null, entregables: Array.isArray(o.entregables) ? o.entregables : [] });
+    }
+    if (textos.adenda.length || textos.contrato.length) {
+      // la adenda más reciente (el mayor número de su título) es la vigente; sin adenda, el contrato
+      const adendas = textos.adenda.map((t) => ({ t, ad: datosAdendaSinIA(t) || {}, n: numeroDelTitulo(t) })).map((x) => ({ ...x, n: x.n || Number(x.ad.numero) || 0 })).sort((a, b) => b.n - a.n);
+      const base = adendas.length ? adendas[0] : { t: textos.contrato[0], ad: datosAdendaSinIA(textos.contrato[0]) || {}, n: 0 };
+      if (!r.nombres) r.nombres = contratistaDe(base.t) || (textos.contrato[0] ? contratistaDe(textos.contrato[0]) : null);
+      r.numero_contrato = base.ad.contrato || ((/contrato\s*(?:nro\.?|n[uú]mero|n[°ºo.]*)\s*:?\s*([A-Z0-9][\w./-]{1,40})/i.exec(textos.contrato[0] || base.t) || [])[1] || '').replace(/[.,;:/-]+$/, '') || null;
+      if (adendas.length) {
+        const a = base.ad;
+        r.adenda = { numero: base.n || null, fecha_inicio: a.fecha_inicio || null, plazo_dias: a.plazo_dias || null, fecha_fin: a.fecha_fin || (a.fecha_inicio && a.plazo_dias ? finPorPlazo(a.fecha_inicio, a.plazo_dias) : null) };
+        if (adendas.length > 1) advertencias.push(`Se adjuntaron ${adendas.length} adendas: se toma la N.° ${String(base.n).padStart(2, '0')} como la vigente`);
+      }
+    }
+    // objeto del servicio que declara la adenda o el contrato («… el servicio de analista programador para …»)
+    if (textos.adenda.length || textos.contrato.length) {
+      const t = [...textos.adenda, ...textos.contrato].join(' ').replace(/\s+/g, ' ');
+      const m = /servicios?\s+(?:de|para|como)\s+([^.;]{10,300})/i.exec(t);
+      if (m) r.objeto = m[1].trim();
+    }
+    if (r.nombres) r.clave = sugerirClave(r.nombres, claves);
+    if (!r.nombres) advertencias.push('No se identificó el nombre del profesional: escríbalo');
+    // para el asistente de la línea base: perfil, objeto y entregables (sin datos personales ni montos)
+    r.contexto = quitarMontos([r.perfil, r.titulo_tdr, r.objeto, (r.entregables || []).map((e) => e.nombre).filter(Boolean).join('; ')].filter(Boolean).join(' · ')).slice(0, 1500) || null;
+    return r;
+  }
+
+  return { registrar, actualizar, leerDocumentos, leerOrdenServicio, leerDocumentoProfesional, leerProfesional };
 }
 
-module.exports = { crearProyectos, extraerDatosSinIA, datosAdendaSinIA, aFechaTexto, extraerOrdenServicioSinIA, proveedorDeOS, ordenarNombre, mismaPersona, sugerirClave, quitarMontos, aMonto, finPorPlazo, plazoDe };
+/** Tipo de un documento del profesional por su nombre de archivo y, si no, por el comienzo de su texto. */
+function tipoDeDocumento(nombre, texto = '') {
+  const n = String(nombre || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (/\btdr\b|terminos?[\s_-]*de[\s_-]*referencia/.test(n)) return 'TDR';
+  if (/adenda/.test(n)) return 'ADENDA';
+  if (/orden[\s_-]*de[\s_-]*servicio|\bos[\s_-]*\d|^os\b/.test(n)) return 'ORDEN_SERVICIO';
+  if (/contrato/.test(n)) return 'CONTRATO';
+  const t = String(texto || '').slice(0, 1500).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+  if (/ADENDA\s*(N|NRO|NUMERO)?[^A-Z]{0,8}\d{1,3}\s+AL\s+CONTRATO/.test(t)) return 'ADENDA';
+  if (/TERMINOS\s+DE\s+REFERENCIA/.test(t)) return 'TDR';
+  if (/ORDEN\s+DE\s+SERVICIO/.test(t)) return 'ORDEN_SERVICIO';
+  if (/\bCONTRATO\b/.test(t)) return 'CONTRATO';
+  return null;
+}
+
+module.exports = { crearProyectos, tipoDeDocumento, extraerDatosSinIA, datosAdendaSinIA, aFechaTexto, extraerOrdenServicioSinIA, proveedorDeOS, ordenarNombre, mismaPersona, sugerirClave, quitarMontos, aMonto, finPorPlazo, plazoDe };

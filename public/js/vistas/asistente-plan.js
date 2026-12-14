@@ -20,7 +20,7 @@ export async function abrirAsistentePlan({ consultorId, d, manual, cargar, termi
   let ctx;
   try { ctx = await api('GET', `/formulacion/${consultorId}/asistente`); } catch (err) { fallo(err); return; }
   const per = ctx.periodo;
-  let sesion = null; let archivos = []; let analisis = null; let ocupado = false;
+  let sesion = null; let archivos = []; let analisis = null; let ocupado = false; let reemplazar = false;
 
   const velo = document.createElement('div');
   velo.className = 'velo';
@@ -137,10 +137,10 @@ export async function abrirAsistentePlan({ consultorId, d, manual, cargar, termi
     }
     const completo = r.dictamen === 'COMPLETO';
     const texto = completo
-      ? `<p>Con la información de los documentos puedo elaborar su plan: <b>${r.resumen.actividades} actividad${r.resumen.actividades === 1 ? '' : 'es'}</b> que suman <b>${r.resumen.dias_total}</b> de ${r.resumen.dias_periodo ?? '—'} días hábiles${r.base === 'DERIVADO' ? ', armadas con las actividades y los entregables del TDR' : ', copiadas del plan elaborado'}.${r.resumen.estimadas ? ` Estimé los días de ${r.resumen.estimadas} con el plazo de su entregable: revíselos.` : ''} Revise y pulse <b>Generar el plan</b>.</p>${obs}`
+      ? `<p>Con la información de los documentos puedo elaborar su plan: <b>${r.resumen.actividades} actividad${r.resumen.actividades === 1 ? '' : 'es'}</b> que suman <b>${r.resumen.dias_total}</b> días hábiles según los documentos (el periodo tiene ${r.resumen.dias_periodo ?? '—'}; el resumen de la derecha muestra cómo quedan)${r.base === 'DERIVADO' ? ', armadas con las actividades y los entregables del TDR' : ', copiadas del plan elaborado'}.${r.resumen.estimadas ? ` Estimé los días de ${r.resumen.estimadas} con el plazo de su entregable: revíselos.` : ''} Revise y pulse <b>Generar el plan</b>.</p>${obs}`
       : r.hito0 && !r.hito0.presentado
         ? `<p>El TDR exige presentar un <b>plan de trabajo</b>${r.hito0.plazo_dias ? ` en ${r.hito0.plazo_dias} días calendario` : ''}: lo dejé como <b>${tituloHito(0)}</b>, cuya actividad es elaborarlo. Las actividades de los demás hitos que derivé del TDR son <b>provisionales</b> (sin marcar): los hitos siguientes se formulan con el plan que presente el profesional.</p>${obs}${pide}`
-        : `<p>Con la información de los documentos armé una parte del plan: <b>${r.resumen.validas} de ${r.resumen.actividades}</b> actividades están listas. Las demás están marcadas: complete aquí lo que falta o agregue documentos.</p>${obs}${pide}`;
+        : `<p>Con la información de los documentos armé una parte del plan: <b>${lista().filter(estaLista).length} de ${r.resumen.actividades}</b> actividades están listas. Las demás están marcadas: complete aquí lo que falta o agregue documentos.</p>${obs}${pide}`;
     lista().forEach(sincronizarDias);
     velo.querySelector('.modal').classList.add('ap-ancha');
     pie.innerHTML = '';
@@ -148,7 +148,7 @@ export async function abrirAsistentePlan({ consultorId, d, manual, cargar, termi
       <div class="ap-izq">
         ${docs}<div class="ap-dictamen"><span class="badge ${completo ? 'b-verde' : 'b-ambar'}">${completo ? 'Plan listo para generar' : 'Plan parcial'}</span><span class="mut2" id="ap-cuenta"></span></div>
         ${burbuja(texto)}
-        ${r.existentes ? `<p class="mut2" style="margin:0">El plan ya tiene ${r.existentes} actividad(es): las nuevas se agregan a continuación.</p>` : ''}
+        ${r.existentes ? `<label class="ap-reemplazo" style="display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--warn);border-radius:8px;background:var(--warn-fill);color:var(--warn-ink);font-size:13px;line-height:18px;cursor:pointer"><input type="checkbox" id="ap-reemplazar" ${reemplazar ? 'checked' : ''} style="width:auto;margin-top:2px"><span><b>Reemplazar las ${r.existentes} actividad${r.existentes === 1 ? '' : 'es'} que ya tiene el plan</b> (${r.resumen.dias_existentes || 0} días hábiles del periodo). Si no lo marca, las nuevas se agregan a continuación y solo caben en los días que quedan libres. Las reemplazadas se retiran del plan (no se borran: quedan en la bitácora).</span></label>` : ''}
         <ol class="ap-acts">${listaAgrupada()}</ol>
         <p class="mut2" style="margin:0">Las fechas las calcula la aplicación con los días hábiles, una actividad tras otra desde el inicio del periodo. El plan queda en formulación: luego lo envía para revisión como siempre.</p>
       </div>
@@ -194,7 +194,33 @@ export async function abrirAsistentePlan({ consultorId, d, manual, cargar, termi
         contar();
       }
     });
+    const cr = cuerpo.querySelector('#ap-reemplazar');
+    if (cr) cr.addEventListener('change', () => { reemplazar = cr.checked; contar(); });
     contar();
+  }
+
+  /**
+   * Reparte los días libres del periodo entre las actividades incluidas, en proporción a los que tenían (mínimo 1 día
+   * por actividad o subactividad) y usando todo el periodo. Devuelve false si ni con 1 día cada una caben.
+   */
+  function ajustarAlPeriodo(indices, libre) {
+    const unidades = [];
+    indices.forEach((i) => { const a = lista()[i]; const subs = subsDe(a); if (subs.length) subs.forEach((s) => unidades.push({ a, s, w: Number(s.dias) || 1 })); else unidades.push({ a, w: Number(a.dias) || 1 }); });
+    if (!unidades.length || unidades.length > libre) return false;
+    const total = unidades.reduce((t, u) => t + u.w, 0);
+    unidades.forEach((u) => { u.v = Math.max(1, Math.floor((u.w * libre) / total)); });
+    let suma = unidades.reduce((t, u) => t + u.v, 0);
+    const orden = [...unidades].sort((x, y) => y.w - x.w);
+    for (let k = 0; suma > libre; k = (k + 1) % orden.length) if (orden[k].v > 1) { orden[k].v -= 1; suma -= 1; }
+    for (let k = 0; suma < libre; k = (k + 1) % orden.length) { orden[k].v += 1; suma += 1; }
+    unidades.forEach((u) => { if (u.s) u.s.dias = u.v; else u.a.dias = u.v; u.a.estimada = false; });
+    indices.forEach((i) => sincronizarDias(lista()[i]));
+    // se vuelve a pintar la lista conservando lo que el usuario marcó o desmarcó
+    const marcadas = new Set(indices);
+    cuerpo.querySelector('.ap-acts').innerHTML = listaAgrupada();
+    cuerpo.querySelectorAll('.ap-acts > li[data-i]').forEach((li) => { const sel = li.querySelector('[name=sel]'); const i = Number(li.dataset.i); sel.checked = marcadas.has(i) && estaLista(lista()[i]); sel.dataset.tocado = '1'; });
+    contar();
+    return true;
   }
 
   /** Actividades bajo la cabecera de su hito (HITO 0, 1, 2…; las que aún no tienen hito, al final). */
@@ -262,16 +288,17 @@ export async function abrirAsistentePlan({ consultorId, d, manual, cargar, termi
     items.forEach((li) => li.classList.toggle('fuera', !elegidas.includes(li))); // desmarcadas: atenuadas y fuera de la suma
     const total = elegidas.reduce((t, li) => t + Number(lista()[Number(li.dataset.i)].dias || 0), 0);
     const listas = items.filter((li) => estaLista(lista()[Number(li.dataset.i)])).length;
-    const libre = analisis.resumen.dias_periodo === null ? null : analisis.resumen.dias_periodo - (analisis.resumen.dias_existentes || 0); // lo que queda libre del periodo
-    const pasa = libre && total > libre;
+    // lo que queda libre del periodo (todo, si se reemplazan las actividades que el plan ya tiene)
+    const libre = analisis.resumen.dias_periodo === null || analisis.resumen.dias_periodo === undefined ? null : analisis.resumen.dias_periodo - (reemplazar ? 0 : (analisis.resumen.dias_existentes || 0));
+    const pasa = libre !== null && total > libre;
     const c = cuerpo.querySelector('#ap-cuenta');
     if (c) c.textContent = `${listas} de ${items.length} listas`;
     // medidor: verde bajo el 90 %, ámbar del 90 % al 100 %, rojo si excede; el estado va también en texto e ícono
     const q = (s) => cuerpo.querySelector(s);
-    const pct = libre ? total / libre : 0;
-    const nivel = !libre ? 'sin' : pct > 1 ? 'excede' : pct >= 0.9 ? 'limite' : 'ok';
+    const pct = libre > 0 ? total / libre : total > 0 ? 2 : 0;
+    const nivel = libre === null ? 'sin' : pct > 1 ? 'excede' : pct >= 0.9 ? 'limite' : 'ok';
     const estadoTxt = { ok: '✓ Dentro del periodo', limite: '▲ Cerca del límite', excede: '✖ Excede el periodo', sin: 'Sin periodo definido' }[nivel];
-    q('#ap-libre').textContent = libre === null ? '—' : `${libre}${analisis.resumen.dias_existentes ? ` (de ${analisis.resumen.dias_periodo}; ${analisis.resumen.dias_existentes} ya usados en el plan)` : ''}`;
+    q('#ap-libre').textContent = libre === null ? '—' : `${libre}${analisis.resumen.dias_existentes ? (reemplazar ? ` (las ${analisis.existentes} actividades actuales se reemplazan)` : ` (de ${analisis.resumen.dias_periodo}; ${analisis.resumen.dias_existentes} ya usados en el plan)`) : ''}`;
     const barra = q('#ap-barra');
     barra.className = `ap-barra ${nivel}`;
     barra.querySelector('span').style.width = `${Math.min(100, Math.round(pct * 100))}%`;
@@ -279,12 +306,13 @@ export async function abrirAsistentePlan({ consultorId, d, manual, cargar, termi
     q('#ap-barra-txt').innerHTML = `<b>${total} de ${libre ?? '—'} días hábiles</b><span class="ap-nivel ${nivel}">${estadoTxt}</span>`;
     const ex = q('#ap-exceso');
     ex.hidden = !pasa;
-    if (pasa) ex.textContent = `Sobran ${total - libre} día${total - libre === 1 ? '' : 's'}: reduzca días o desmarque actividades. «Generar el plan» se habilita al ajustarlo.`;
+    if (pasa) ex.textContent = `Sobran ${total - libre} día${total - libre === 1 ? '' : 's'}: use «Ajustar los días al periodo», reduzca días o desmarque actividades${analisis.existentes && !reemplazar ? ', o marque «Reemplazar las actividades que ya tiene el plan»' : ''}. «Generar el plan» se habilita al ajustarlo.`;
     q('#ap-incluidas').textContent = `${elegidas.length} de ${items.length} actividad${items.length === 1 ? '' : 'es'} incluida${elegidas.length === 1 ? '' : 's'}`;
     q('#ap-res-lista').innerHTML = elegidas.map((li) => { const i = Number(li.dataset.i); const a = lista()[i]; return `<li><span class="ap-res-n">${i + 1}</span><span class="ap-res-d">${esc(a.descripcion)}</span><b>${a.dias || 0} d</b></li>`; }).join('') || '<li class="mut2">Ninguna actividad incluida</li>';
     const todas = listas === items.length;
     const acciones = [
       { texto: todas && elegidas.length === items.length ? 'Generar el plan' : `Incorporar ${elegidas.length} actividad${elegidas.length === 1 ? '' : 'es'}`, clase: 'prim ap-generar', off: !elegidas.length || pasa, accion: () => generar(elegidas.map((li) => lista()[Number(li.dataset.i)])) },
+      ...(pasa && libre > 0 ? [{ texto: 'Ajustar los días al periodo', clase: 'ap-sec', accion: () => { if (!ajustarAlPeriodo(elegidas.map((li) => Number(li.dataset.i)), libre)) aviso(`No caben: hay más actividades y subactividades que días libres (${libre}). Desmarque algunas.`, 'error'); else aviso(`Días repartidos en proporción: el plan usa los ${libre} días hábiles disponibles. Revíselos.`, 'exito'); } }] : []),
       { texto: 'Agregar otros documentos', clase: 'ap-sec', accion: pasoDocumentos },
       ...(todas ? [] : [{ texto: 'Formular a mano', clase: 'ap-sec', accion: () => { cerrar(); manual(); } }]),
     ];
@@ -303,14 +331,14 @@ export async function abrirAsistentePlan({ consultorId, d, manual, cargar, termi
     cuerpo.scrollTop = cuerpo.scrollHeight;
     try {
       const x = await api('POST', `/formulacion/${consultorId}/asistente/generar`, {
-        sesion_id: sesion,
+        sesion_id: sesion, reemplazar: reemplazar && !!analisis.existentes,
         actividades: elegidas.map((a) => ({ descripcion: a.descripcion, producto: a.producto, dias: a.dias, entregable_servicio_id: a.entregable_servicio_id, hito_numero: a.hito_numero, subactividades: subsDe(a).map((s) => ({ texto: s.texto, dias: s.dias, producto: s.producto })) })),
       });
       ocupado = false;
       await terminado();
       const pendientes = lista().length - x.creadas.length;
       velo.querySelector('.modal').classList.remove('ap-ancha');
-      cuerpo.innerHTML = burbuja(`<p>Listo: agregué <b>${x.creadas.length} actividad${x.creadas.length === 1 ? '' : 'es'}</b> a su plan de trabajo; las fechas ya están calculadas.</p>
+      cuerpo.innerHTML = burbuja(`<p>Listo: ${x.reemplazadas ? `retiré las ${x.reemplazadas} actividad${x.reemplazadas === 1 ? '' : 'es'} que tenía el plan y ` : ''}agregué <b>${x.creadas.length} actividad${x.creadas.length === 1 ? '' : 'es'}</b> a su plan de trabajo; las fechas ya están calculadas.</p>
         ${x.fallidas.length ? `<p>No pude agregar estas:</p><ul>${x.fallidas.map((f) => `<li><b>${esc(f.descripcion)}</b>: ${esc(f.motivo)}</li>`).join('')}</ul>` : ''}
         ${pendientes > 0 ? `<p>Quedan ${pendientes} actividad${pendientes === 1 ? '' : 'es'} por registrar: hágalo con <b>Agregar actividad</b>.</p>` : ''}
         <p>Revise el plan en pantalla y, cuando esté conforme, envíelo para revisión y aprobación.</p>`);

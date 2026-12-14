@@ -19,6 +19,7 @@
  * - asignar: asigna (o libera) entregables de la línea base del proyecto a uno de sus profesionales.
  */
 const { aDia } = require('./motor/calendario');
+const { crearRegistroLineaBase, anioDeTexto } = require('./linea-base-registro');
 
 const error = (estado, mensaje) => Object.assign(new Error(mensaje), { estado });
 const MAX_ENTREGABLES = 500;
@@ -158,7 +159,8 @@ function normalizarEntregables(lista, { existentes = [] } = {}) {
       tipo: ['ANALISIS', 'DESARROLLO', 'AJUSTE'].includes(x.tipo) ? x.tipo : null, estado_desarrollo: limpio(x.estado_desarrollo, 100), estado_revision: limpio(x.estado_revision, 200), situacion_lb: situacionLb,
       avance_inferido: x.avance_inferido ? 1 : 0, hallazgos: Array.isArray(x.hallazgos) ? x.hallazgos : [], fila: x.fila ?? null } : {};
     const tareas = Array.isArray(x.tareas) ? x.tareas.map((y) => limpio(y, 1000)).filter(Boolean).slice(0, 100) : [];
-    filas.push({ ...detalle, tareas, edt, nombre, descripcion: limpio(x.descripcion, 1000), estado, realizado: limpio(x.realizado, 1000), pendiente: limpio(x.pendiente, 1000), inicio_lb: inicio, fin_lb: fin, responsable: limpio(x.responsable, 200), avance_corte: avance ?? 0 });
+    const anio = Number(x.anio); // db/26: año al que corresponde (lo elige el Director al registrar)
+    filas.push({ ...detalle, ...(Number.isInteger(anio) && anio >= 2000 && anio <= 2100 ? { anio } : {}), tareas, edt, nombre, descripcion: limpio(x.descripcion, 1000), estado, realizado: limpio(x.realizado, 1000), pendiente: limpio(x.pendiente, 1000), inicio_lb: inicio, fin_lb: fin, responsable: limpio(x.responsable, 200), avance_corte: avance ?? 0 });
   }
   if ((lista || []).length > MAX_ENTREGABLES) advertencias.push(`Solo se toman los primeros ${MAX_ENTREGABLES} entregables`);
   return { filas, advertencias };
@@ -438,7 +440,9 @@ function tablasATexto(hojas, max = 60000) {
 const l2 = (s) => String(s || '');
 
 // ---------------------------------------------------------------- servicio
-function crearLineaBase({ servicio, repo, almacen, contrataciones, leerDocumento = null, extraerConIA = null, quitarMontos = (t) => t }) {
+function crearLineaBase({ servicio, repo, almacen, contrataciones, leerDocumento = null, extraerConIA = null, seleccionarConIA = null, quitarMontos = (t) => t }) {
+  // líneas base registradas por el Director OTI, independientes de los proyectos (db/26)
+  const registro = crearRegistroLineaBase({ servicio, repo, almacen, contrataciones, normalizarEntregables, fechaDe, formatos: FORMATOS_LINEA_BASE, seleccionarConIA, quitarMontos });
   /** Lee el documento de línea base (token temporal) y propone sus entregables; nada se graba. */
   async function leer(token, ctx) {
     const t = contrataciones.tomarTemporal(token, ctx, 'el documento de línea base', { soloPdf: false });
@@ -477,42 +481,32 @@ function crearLineaBase({ servicio, repo, almacen, contrataciones, leerDocumento
     const { filas, advertencias: adv } = normalizarEntregables(lista);
     // corte tomado del nombre del documento (« - 041226» = 04/12/2026) si el documento no lo dice
     if (!fechaCorte) { const m = /(\d{2})(\d{2})(\d{2})(?=\D*$)/.exec(String(t.nombre).replace(/\.[a-z0-9]+$/i, '')); if (m) fechaCorte = fechaDe(`${m[1]}/${m[2]}/20${m[3]}`); }
-    return { documento: t.nombre, origen, hoja, columnas, fecha_corte: fechaCorte, entregables: filas, advertencias: [...advertencias, ...adv], datos_personales_omitidos: omitidos };
+    // año de referencia (db/26): el que nombra el documento (« 2027 v.05 ») o el en curso
+    const anioReferencia = anioDeTexto(String(t.nombre).replace(/\s*-\s*\d{6}(?=\D*$)/, '')) || Number(new Date(Date.now() - 5 * 3600000).toISOString().slice(0, 4));
+    return { documento: t.nombre, origen, hoja, columnas, fecha_corte: fechaCorte, anio_referencia: anioReferencia, entregables: filas, advertencias: [...advertencias, ...adv], datos_personales_omitidos: omitidos };
   }
 
   /**
-   * Crea los entregables de la línea base del proyecto (sin profesional asignado) en una sola transacción y guarda el
-   * documento en el almacén. `entrada`: { documento: token, entregables: [...], fecha_corte }.
+   * Línea base de un proyecto continuo (db/26): siempre sale de una línea base REGISTRADA.
+   *   { incorporar: [ids] }                         toma esas actividades de las líneas base registradas
+   *   { documento, entregables, fecha_corte, nombre } (forma anterior) registra la línea base con lo leído y la toma
+   *                                                 completa para el proyecto
    */
   async function registrar(proyecto_id, entrada, ctx) {
     const d = await servicio.datos(true);
     const p = d.proyectos.find((x) => x.proyecto_id === Number(proyecto_id) && x.activo !== 0);
     if (!p) throw error(404, 'Proyecto no encontrado');
     if (!Number(p.con_linea_base)) throw error(409, 'El proyecto no maneja línea base: solo la tiene el proyecto que continúa uno anterior');
-    const existentes = (d.linea_base || []).filter((e) => Number(e.proyecto_id) === p.proyecto_id || (e.consultor_id && (d.consultores.find((c) => c.consultor_id === e.consultor_id) || {}).proyecto_id === p.proyecto_id)).map((e) => e.edt);
-    const { filas, advertencias } = normalizarEntregables(entrada && entrada.entregables, { existentes });
-    if (!filas.length) throw error(400, 'La línea base debe tener al menos un entregable con nombre');
-    const doc = entrada && entrada.documento ? contrataciones.tomarTemporal(entrada.documento, ctx, 'el documento de línea base', { soloPdf: false }) : null;
-    const corte = fechaDe(entrada && entrada.fecha_corte);
-    const opts = { usuario: ctx.usuario, origen: ctx.origen || 'UI', motivo: `Línea base del proyecto ${p.codigo}${doc ? ` (${doc.nombre})` : ''}` };
-    const creados = await repo.transaccion(async (t) => {
-      const r = [];
-      for (const f of filas) {
-        const { fila, hallazgos, tareas, ...resto } = f; // la fila del documento solo se usa en la vista previa
-        r.push(await t.crear('linea_base_entregable', { ...resto, ...(tareas && tareas.length ? { tareas: JSON.stringify(tareas) } : {}), hallazgos: Array.isArray(hallazgos) && hallazgos.length ? JSON.stringify(hallazgos) : null, proyecto_id: p.proyecto_id, consultor_id: null, fecha_corte_lb: corte, fuente: doc ? limpio(doc.nombre, 200) : 'Registro del proyecto continuo' }, opts));
-      }
-      return r;
-    });
-    let documento = null; const pendientes = [];
-    if (doc) {
-      try {
-        const g = await almacen.guardar({ tipo: 'LINEA_BASE', entidad: 'proyecto', entidad_id: p.proyecto_id, proyecto_id: p.proyecto_id, buffer: doc.buffer, nombre: doc.nombre, permitidos: FORMATOS_LINEA_BASE }, { usuario: ctx.usuario, origen: ctx.origen || 'UI' });
-        contrataciones.liberarTemporal(entrada.documento);
-        documento = { documento_id: g.documento_id, nombre_original: g.nombre_original };
-      } catch (e) { pendientes.push(`Documento de línea base: ${e.message}`); }
+    const e = entrada || {};
+    if (Array.isArray(e.incorporar)) {
+      const r = await registro.incorporar(p.proyecto_id, { entregables: e.incorporar, motivo: e.motivo || 'Tomado al registrar el proyecto' }, ctx);
+      return { entregables: r.incorporadas, documento: null, advertencias: r.advertencias, pendientes: [], lineas_base: r.lineas_base };
     }
-    await servicio.recalcularYGuardar(ctx.usuario, `Línea base del proyecto ${p.codigo}`);
-    return { entregables: creados.length, documento, advertencias, pendientes };
+    if (!normalizarEntregables(e.entregables).filas.length) throw error(400, 'La línea base debe tener al menos un entregable con nombre');
+    const reg = await registro.registrar({ nombre: e.nombre || `Línea base del proyecto ${p.codigo}`, descripcion: e.descripcion, anio_referencia: e.anio_referencia, documento: e.documento, entregables: e.entregables, fecha_corte: e.fecha_corte, formato: e.formato }, ctx);
+    const todas = (await registro.detalle(reg.linea_base_id)).entregables.map((x) => x.entregable_id);
+    const inc = await registro.incorporar(p.proyecto_id, { entregables: todas, motivo: `Línea base ${reg.codigo} del proyecto` }, ctx);
+    return { entregables: inc.incorporadas, documento: reg.documento, advertencias: [...reg.advertencias, ...inc.advertencias], pendientes: reg.pendientes, linea_base_id: reg.linea_base_id, codigo: reg.codigo };
   }
 
   /**
@@ -569,7 +563,11 @@ function crearLineaBase({ servicio, repo, almacen, contrataciones, leerDocumento
     const motivo = limpio(entrada && entrada.motivo, 300);
     if (!motivo || motivo.length < 5) throw error(400, 'Indique el motivo de la separación (al menos 5 caracteres)');
     const proyecto_id = lb.proyecto_id ? Number(lb.proyecto_id) : ((d.consultores.find((c) => c.consultor_id === lb.consultor_id) || {}).proyecto_id ?? null);
-    const delProyecto = (d.linea_base || []).filter((e) => (e.proyecto_id ? Number(e.proyecto_id) : ((d.consultores.find((c) => c.consultor_id === e.consultor_id) || {}).proyecto_id)) === proyecto_id);
+    // una actividad de la línea base registrada (db/26, sin proyecto) se numera dentro de su línea base
+    const registrada = !proyecto_id && lb.linea_base_id;
+    const delProyecto = registrada
+      ? (d.linea_base || []).filter((e) => e.activo !== 0 && !e.proyecto_id && Number(e.linea_base_id) === Number(lb.linea_base_id))
+      : (d.linea_base || []).filter((e) => (e.proyecto_id ? Number(e.proyecto_id) : ((d.consultores.find((c) => c.consultor_id === e.consultor_id) || {}).proyecto_id)) === proyecto_id);
     const usados = new Set(delProyecto.map((e) => String(e.edt).toUpperCase()));
     const m = /^(.*\.)(\d+)$/.exec(String(lb.edt));
     let n = m ? Math.max(...delProyecto.filter((e) => String(e.edt).startsWith(m[1])).map((e) => Number(String(e.edt).slice(m[1].length)) || 0)) : 1;
@@ -578,7 +576,7 @@ function crearLineaBase({ servicio, repo, almacen, contrataciones, leerDocumento
     const quedan = (Array.isArray(hallazgos) ? hallazgos : []).filter((h) => !/varios requerimientos|más de un responsable/i.test(h));
     const hJson = quedan.length ? JSON.stringify(quedan) : null;
     const opts = { usuario: ctx.usuario, origen: ctx.origen || 'UI', motivo: `Actividad ${lb.edt} de la línea base separada en ${partes.length}: ${motivo}`, consultor_id: lb.consultor_id ?? null };
-    const COPIA = ['consultor_id', 'proyecto_id', 'descripcion', 'estado', 'realizado', 'pendiente', 'inicio_lb', 'fin_lb', 'avance_corte', 'fecha_corte_lb', 'situacion', 'situacion_oti', 'fuente',
+    const COPIA = ['consultor_id', 'proyecto_id', 'linea_base_id', 'anio', 'descripcion', 'estado', 'realizado', 'pendiente', 'inicio_lb', 'fin_lb', 'avance_corte', 'fecha_corte_lb', 'situacion', 'situacion_oti', 'fuente',
       'requerimiento_nombre', 'requerimiento_grupo', 'tipo', 'estado_desarrollo', 'estado_revision', 'situacion_lb', 'avance_inferido', 'tareas'];
     const base = Object.fromEntries(COPIA.filter((k) => lb[k] !== undefined).map((k) => [k, lb[k]]));
     if (proyecto_id && !base.proyecto_id) base.proyecto_id = proyecto_id;
@@ -644,7 +642,7 @@ function crearLineaBase({ servicio, repo, almacen, contrataciones, leerDocumento
     return { control_cambio_id: fila.control_cambio_id };
   }
 
-  return { leer, registrar, asignar, separar, cotejo, excluir, huecosDelPlan };
+  return { leer, registrar, asignar, separar, cotejo, excluir, huecosDelPlan, registro };
 }
 
 module.exports = { responsableEs, lineaBaseDelProfesional, cotejoPuro, lineaBaseConsolidado, leerTablasLineaBase, situacionDe, tipoDe, porcentajeDoc, SITUACIONES, GRUPO_SITUACION, crearLineaBase, normalizarEntregables, lineaBaseDeTablas, lineaBaseDeTexto, tablasATexto, estadoDe, fechaDe, avanceDe, FORMATOS_LINEA_BASE, ESTADOS };

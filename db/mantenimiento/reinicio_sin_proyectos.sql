@@ -9,7 +9,7 @@
      · sgf.parametro y sgf.feriado.
    BORRA (también de sus tablas de historial temporal)
      proyectos, equipos, profesionales, contratos y órdenes de servicio, adendas, entregables, planes, actividades,
-     dependencias, línea base, controles de cambio, partes diarios, metadatos de documentos, pronósticos, recálculos,
+     dependencias, línea base (también las líneas base registradas, db/26), controles de cambio, partes diarios, metadatos de documentos, pronósticos, recálculos,
      conversaciones del asistente de IA y la bitácora. Deja una sola fila en la bitácora con este reinicio.
 
    ANTES DE EJECUTARLO
@@ -41,7 +41,7 @@ PRINT N'Base: ' + DB_NAME() + N' · inicio: ' + CONVERT(NVARCHAR(30), SYSDATETIM
 DECLARE @temporales TABLE (nombre SYSNAME PRIMARY KEY);
 INSERT INTO @temporales VALUES (N'proyecto'), (N'proyecto_miembro'), (N'consultor'), (N'contrato'), (N'adenda'),
     (N'entregable_servicio'), (N'plan_trabajo'), (N'actividad'), (N'actividad_dependencia'), (N'linea_base_entregable'),
-    (N'control_cambio'), (N'documento');
+    (N'control_cambio'), (N'documento'), (N'linea_base');
 DECLARE @comunes TABLE (nombre SYSNAME PRIMARY KEY);
 INSERT INTO @comunes VALUES (N'parte_diario_item'), (N'parte_diario'), (N'actividad_pronostico'), (N'plan_pronostico'),
     (N'plan_pronostico_historial'), (N'recalculo'), (N'ia_mensaje'), (N'ia_conversacion'), (N'bitacora');

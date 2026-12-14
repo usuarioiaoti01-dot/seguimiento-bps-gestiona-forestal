@@ -52,7 +52,9 @@ export const enGrupo = (lista, g) => lista.filter((e) => SIT[sitDe(e)].g === g);
 export function porRequerimiento(lista) {
   const grupos = new Map();
   lista.forEach((e, i) => {
-    const k = e.requerimiento_grupo != null ? `g${e.requerimiento_grupo}` : `a${e.entregable_id ?? i}`;
+    // en las líneas base registradas (db/26, sin proyecto) el grupo es de cada línea base: no se mezclan
+    const lb = e.linea_base_id && !e.proyecto_id ? `l${e.linea_base_id}` : '';
+    const k = e.requerimiento_grupo != null ? `${lb}g${e.requerimiento_grupo}` : `a${e.entregable_id ?? i}`;
     if (!grupos.has(k)) grupos.set(k, []);
     grupos.get(k).push(e);
   });
@@ -84,3 +86,22 @@ export function responsableEs(responsable, nombres) {
     return ps.length > 0 && ps.every(parecida);
   });
 }
+
+// ---------------------------------------------------------------- años de la línea base registrada (db/26)
+/**
+ * Año sugerido para una actividad leída (la misma regla que anioSugerido del servidor): lo indicado; lo trasladado, el
+ * año que nombre su estado si no es anterior a la referencia o, sin año nombrado, el siguiente cuando la línea base
+ * informa del año en curso o de uno pasado; si no, la referencia.
+ */
+export function anioPorDefecto(e, ref) {
+  if (Number.isInteger(Number(e.anio)) && e.anio) return Number(e.anio);
+  if (e.situacion_lb !== 'TRASLADADO') return ref;
+  const m = String(`${e.estado_desarrollo || ''} ${e.estado_revision || ''}`).match(/(?<!\d)20\d{2}(?!\d)/g);
+  const dicho = m ? Number(m[m.length - 1]) : null;
+  if (dicho && dicho >= ref) return dicho;
+  return ref > new Date().getFullYear() ? ref : ref + 1;
+}
+/** Años que se ofrecen al programar: desde uno antes de la referencia hasta cinco después. */
+export const aniosOfrecidos = (ref) => Array.from({ length: 7 }, (_, i) => ref - 1 + i);
+/** Insignia del año (el en curso en verde; los futuros en azul andino; los pasados en gris). */
+export const insigniaAnio = (a) => { const hoy = new Date().getFullYear(); const n = Number(a); const est = !n ? 'background:var(--neutral-fill);color:var(--ink-muted)' : n === hoy ? 'background:var(--brand-soft);color:var(--brand-ink)' : n > hoy ? 'background:var(--today-fill);color:var(--today)' : 'background:var(--neutral-fill);color:var(--ink-muted)'; return `<span class="badge" style="${est}">${n || 'Sin año'}</span>`; };

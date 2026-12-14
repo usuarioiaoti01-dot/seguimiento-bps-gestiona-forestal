@@ -133,6 +133,20 @@ test('asistente de formulación: completo se genera, parcial pide lo faltante, i
   det = await f.detalle(id, prof);
   assert.deepEqual(det.actividades.map((a) => a.numero), ['1', '2', '3', '4']);
   await rechaza(f.asistenteGenerar(id, { sesion_id: s.sesion_id, actividades: r.plan.actividades }, prof), 404, /venció/);
+
+  // REEMPLAZAR: el plan ya tiene 4 actividades; el nuevo análisis las sustituye (baja lógica) si lo elegido cabe en el periodo
+  s = await f.asistenteSubir(id, { buffer: csv, nombre: 'plan.csv' }, prof);
+  r = await f.asistenteAnalizar(id, { sesion_id: s.sesion_id }, prof);
+  assert.equal(r.existentes, 4);
+  assert.ok(r.plan.actividades.every((a) => a.valida), 'lo ya registrado no invalida cada actividad: el tope se mide en la ventana');
+  await rechaza(f.asistenteGenerar(id, { sesion_id: s.sesion_id, reemplazar: true, actividades: r.plan.actividades.map((a) => ({ ...a, dias: 99 })) }, prof), 400, /ajústelas/);
+  assert.equal((await f.detalle(id, prof)).actividades.length, 4, 'si no cabe, no se retira nada');
+  g = await f.asistenteGenerar(id, { sesion_id: s.sesion_id, reemplazar: true, actividades: r.plan.actividades }, prof);
+  assert.deepEqual([g.reemplazadas, g.creadas.length, g.fallidas.length], [4, 2, 0]);
+  det = await f.detalle(id, prof);
+  assert.deepEqual(det.actividades.map((a) => [a.numero, a.descripcion]), [['1', 'Pruebas integrales'], ['2', 'Pase a producción']]);
+  const bajas = await repo.listarBitacora({ entidad: 'actividad', limite: 50 });
+  assert.ok(bajas.some((b) => /Reemplazada por el plan del Asistente/.test(b.motivo)), 'las reemplazadas quedan en la bitácora');
 });
 
 test('asistente de formulación (puro): la ventana del entregable descuenta feriados; no se piden fechas ni días ya resueltos', () => {

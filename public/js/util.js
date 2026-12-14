@@ -165,6 +165,7 @@ export function datosForm(form) {
   for (const el of form.elements) {
     if (!el.name) continue;
     if (el.type === 'checkbox') out[el.name] = el.checked ? 1 : 0;
+    else if (el.type === 'radio') { if (el.checked) out[el.name] = el.value; } // solo la opción elegida
     else out[el.name] = el.value === '' ? null : el.value;
   }
   return out;

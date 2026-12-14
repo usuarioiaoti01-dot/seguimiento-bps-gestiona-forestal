@@ -8,7 +8,8 @@ const ENTIDADES = {
     tabla: 'sgf.proyecto', pk: 'proyecto_id', coleccion: 'proyectos',
     columnas: ['codigo', 'nombre', 'financiador', 'area_tecnica', 'jefe_proyecto', 'fecha_inicio', 'fecha_fin', 'descripcion', 'con_profesionales', 'con_adendas', 'con_linea_base', 'con_orden_servicio', 'con_tdr', 'estado', 'activo',
       'modalidad', 'es_atipico', 'motivo_atipico', 'unidad_usuaria', 'objetivo', 'fecha_cierre', 'lecciones_aprendidas', // db/16
-      'fecha_registro'], // db/23: fecha en que se registró, independiente del inicio
+      'fecha_registro', // db/23: fecha en que se registró, independiente del inicio
+      'conformacion'], // db/27: INDIVIDUAL (un profesional) o GRUPAL (varios; NULL = GRUPAL)
   },
   consultor: {
     tabla: 'sgf.consultor', pk: 'consultor_id', coleccion: 'consultores',
@@ -45,7 +46,15 @@ const ENTIDADES = {
       // db/24: requerimiento de la matriz, tipo, estados tal como vienen, situación, avance inferido y hallazgos (JSON)
       'requerimiento_codigo', 'requerimiento_nombre', 'requerimiento_grupo', 'tipo', 'estado_desarrollo', 'estado_revision', 'situacion_lb', 'avance_inferido', 'hallazgos',
       // db/25: tareas de la actividad (JSON, lista de textos en el orden del documento)
-      'tareas'],
+      'tareas',
+      // db/26: línea base registrada a la que pertenece, año al que corresponde y, en la de un proyecto, la actividad de
+      // la línea base registrada de la que se tomó
+      'linea_base_id', 'anio', 'origen_entregable_id'],
+  },
+  // db/26: línea base registrada por el Director OTI, independiente de los proyectos (se usa al registrar uno o más)
+  linea_base: {
+    tabla: 'sgf.linea_base', pk: 'linea_base_id', coleccion: 'lineas_base',
+    columnas: ['codigo', 'nombre', 'descripcion', 'anio_referencia', 'fecha_corte', 'fuente', 'formato', 'observacion', 'activo'],
   },
   // db/17: entregables del TDR de cada Orden de Servicio (plazo en días calendario desde la notificación)
   entregable_servicio: {
@@ -87,7 +96,7 @@ const COLUMNAS_FECHA = new Set([
   'fecha_notificacion', 'fecha_culminacion', 'fecha_registro', 'fecha_limite', 'fecha_presentacion', 'fecha_observacion', 'fecha_limite_subsanacion', 'fecha_conformidad', 'fecha_cierre', 'fecha_subsanacion',
 ]);
 
-const NUMERICAS = new Set(['requerimiento_grupo', 'avance_inferido', 'con_profesionales', 'con_adendas', 'con_linea_base', 'con_orden_servicio', 'con_tdr', 'proyecto_id', 'consultor_id', 'contrato_id', 'adenda_id', 'plan_id', 'actividad_id', 'predecesora_id', 'entregable_id', 'control_cambio_id', 'orden', 'dias_plan', 'plazo_dias', 'plazo_solicitado_dias', 'inicio_calculado', 'es_hito', 'es_resumen', 'avance', 'avance_corte', 'desfase_dias', 'activo', 'entidad_id', 'bytes', 'version', 'reemplaza_id', 'confidencial', 'usuario_id', 'es_responsable', 'es_atipico', 'contrato_anterior_id', 'entregable_servicio_id', 'plazo_subsanacion_dias', 'monto', 'porcentaje_pago', 'parte_id', 'rectifica_parte_id', 'item_id', 'subactividad_indice', 'avance_anterior', 'avance_reportado']);
+const NUMERICAS = new Set(['linea_base_id', 'anio', 'anio_referencia', 'origen_entregable_id', 'requerimiento_grupo', 'avance_inferido', 'con_profesionales', 'con_adendas', 'con_linea_base', 'con_orden_servicio', 'con_tdr', 'proyecto_id', 'consultor_id', 'contrato_id', 'adenda_id', 'plan_id', 'actividad_id', 'predecesora_id', 'entregable_id', 'control_cambio_id', 'orden', 'dias_plan', 'plazo_dias', 'plazo_solicitado_dias', 'inicio_calculado', 'es_hito', 'es_resumen', 'avance', 'avance_corte', 'desfase_dias', 'activo', 'entidad_id', 'bytes', 'version', 'reemplaza_id', 'confidencial', 'usuario_id', 'es_responsable', 'es_atipico', 'contrato_anterior_id', 'entregable_servicio_id', 'plazo_subsanacion_dias', 'monto', 'porcentaje_pago', 'parte_id', 'rectifica_parte_id', 'item_id', 'subactividad_indice', 'avance_anterior', 'avance_reportado']);
 
 function filtrarColumnas(entidad, cambios) {
   const meta = ENTIDADES[entidad];

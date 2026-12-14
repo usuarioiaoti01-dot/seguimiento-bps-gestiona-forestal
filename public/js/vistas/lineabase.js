@@ -1,4 +1,4 @@
-import { api, esc, ff, pct, titulo, badge, puedeProyecto, aviso, fallo, modal, estado, accionesCabecera, opciones } from '../util.js';
+import { api, esc, ff, pct, titulo, badge, puedeProyecto, puede, aviso, fallo, modal, estado, accionesCabecera, opciones } from '../util.js';
 import { asignarLineaBase, cargarLineaBase } from './proyecto-continuo.js';
 import { cargarProyectos } from './proyectos.js';
 import { SIT, ORDEN_SIT, GRUPOS_SIT, sitDe, estiloSit, insigniaSit, insigniaTipo, implica, barraSit, contarSit, porRequerimiento, listaTareas } from './linea-base-comun.js';
@@ -35,7 +35,7 @@ export async function vistaLineaBase(el) {
       <td class="num">${ff(x.inicio_lb)}</td><td class="num">${ff(x.fin_lb)}</td><td class="d num">${pct(x.avance_corte)}</td><td>${badge(x.cobertura)}</td>
       <td class="mut2">${x.actividades.map((a) => esc(a.numero)).join(', ') || '—'}</td>
       <td class="mut2 desc">${esc(x.situacion || '')}${x.situacion_oti ? `<br><b>OTI:</b> ${esc(x.situacion_oti)}` : ''}</td>
-      <td>${puedeProyecto() ? `<button class="btn peq" data-lb="${x.entregable_id}">Anotar</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="10" class="vacio">Sin resultados</td></tr>';
+      <td>${puede('ADMIN') ? `<button class="btn peq" data-lb="${x.entregable_id}">Anotar</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="10" class="vacio">Sin resultados</td></tr>';
     el.querySelectorAll('[data-lb]').forEach((b) => { b.onclick = () => anotar(lb.find((x) => x.entregable_id === Number(b.dataset.lb))); });
   };
   el.querySelector('#f-cob').onchange = pintar;
@@ -64,7 +64,9 @@ const tarjeta = 'background:var(--surface);border:1px solid var(--line-strong);b
 async function vistaContinuo(el, lb, proy) {
   titulo('Línea base', 'Lo que dejó el proyecto anterior: guía la asignación de cada profesional y el control de su plan de trabajo');
   const escribe = puedeProyecto(proy.proyecto_id);
-  accionesCabecera(escribe ? `<button class="btn contorno" id="b-cargar-lb" type="button">${lb.length ? 'Cargar nueva versión' : 'Cargar línea base'}</button>${lb.length ? '<button class="btn prim" id="b-asignar-lb" type="button">Asignar actividades</button>' : ''}` : '');
+  // db/26: la línea base la registra y la corrige solo el Director OTI (se toma de las registradas); el equipo la asigna
+  const director = puede('ADMIN');
+  accionesCabecera(`${director ? `<button class="btn contorno" id="b-cargar-lb" type="button">${lb.length ? 'Tomar más de la línea base registrada' : 'Tomar de la línea base registrada'}</button>` : ''}${escribe && lb.length ? '<button class="btn prim" id="b-asignar-lb" type="button">Asignar actividades</button>' : ''}`);
   let profesionales = [];
   try { profesionales = await api('GET', `/proyectos/${proy.proyecto_id}/profesionales`); } catch { profesionales = []; }
   const st = { tab: 'req', sit: null, grupo: null, abiertos: new Set(), resaltar: new Set() };
@@ -81,7 +83,7 @@ async function vistaContinuo(el, lb, proy) {
   const pasa = (e) => (st.sit ? sitDe(e) === st.sit : st.grupo ? SIT[sitDe(e)].g === st.grupo : true);
 
   const banda = () => {
-    if (!lb.length) return `<div class="alerta"><div class="t">El proyecto aún no tiene línea base</div><div class="d">Cárguela con «Cargar línea base»: se lee al subirla y se revisa antes de registrarla.</div></div>`;
+    if (!lb.length) return `<div class="alerta"><div class="t">El proyecto aún no tiene línea base</div><div class="d">${director ? 'Use «Tomar de la línea base registrada»: elija lo que corresponde a este proyecto (el asistente lo propone). Si aún no la registró, hágalo en el menú «Líneas base».' : 'El Director OTI la toma de las líneas base registradas.'}</div></div>`;
     const c = contarSit(lb);
     const prom = Math.round(lb.reduce((s, e) => s + Number(e.avance_corte || 0), 0) / lb.length);
     const resp = new Set(lb.flatMap(personas)).size;
@@ -112,7 +114,7 @@ async function vistaContinuo(el, lb, proy) {
     return `<section aria-labelledby="t-como" style="${tarjeta};padding:16px 20px;display:flex;flex-direction:column;gap:14px">
       <h2 id="t-como" style="margin:0;font-size:16px;line-height:22px">Cómo se usa la línea base</h2>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:16px">
-        ${paso(1, 'Se carga y se depura', 'El documento del proyecto anterior queda como referencia. Se corrigen las filas inconsistentes.')}
+        ${paso(1, 'Se toma y se depura', 'El Director OTI toma lo que corresponde de la línea base registrada (el proyecto trabaja sobre su copia) y corrige las filas inconsistentes.')}
         ${paso(2, 'Se asigna al incorporarse', 'Cada actividad pasa al profesional que la continúa. Se sugieren las de su nombre en el documento.')}
         ${paso(3, 'Se coteja con su plan', 'Lo pendiente debe tener actividad y acciones en el plan; lo que el plan agrega sin base requiere control de cambios.')}
       </div>
@@ -196,11 +198,11 @@ async function vistaContinuo(el, lb, proy) {
     const con = lb.filter((e) => (e.hallazgos || []).length && pasa(e));
     const cat = CATEGORIAS.map(([t, re]) => ({ t, n: lb.reduce((a, e) => a + (e.hallazgos || []).filter((h) => re.test(h)).length, 0) }));
     return `<div style="padding:16px 20px;display:flex;flex-direction:column;gap:14px">
-      <p class="mut2" style="margin:0;font-size:13px">La lectura no corrige el documento: señala lo que conviene aclarar antes de asignar. Cada corrección queda en la bitácora con su motivo.</p>
+      <p class="mut2" style="margin:0;font-size:13px">La lectura no corrige el documento: señala lo que conviene aclarar antes de asignar. Corrige o separa el Director OTI; cada corrección queda en la bitácora con su motivo y cambia solo la copia de este proyecto.</p>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr));gap:10px">${cat.map((k) => `<div style="border:1px solid var(--line);border-radius:10px;padding:12px"><span style="display:block;font-size:22px;font-weight:700;color:var(--warn-ink)">${k.n}</span><span class="mut2" style="font-size:12px;line-height:16px">${k.t}</span></div>`).join('')}</div>
       <div style="overflow-x:auto"><table style="width:100%;min-width:900px;border-collapse:collapse;font-size:13px;line-height:18px">
         <thead><tr style="text-align:left;background:var(--surface-sunk)"><th style="${T11};padding:10px 12px">Actividad</th><th style="${T11};padding:10px 12px">Código</th><th style="${T11};padding:10px 12px">Descripción</th><th style="${T11};padding:10px 12px">Responsable</th><th style="${T11};padding:10px 12px">Hallazgo</th><th style="padding:10px 12px"></th></tr></thead>
-        <tbody>${con.map((e) => `<tr style="border-top:1px solid var(--line);vertical-align:top"><td style="padding:10px 12px" class="num">${esc(e.edt)}</td><td style="padding:10px 12px;font-weight:700;color:var(--sidebar-inst)">${esc(e.requerimiento_codigo || '—')}</td><td style="padding:10px 12px">${esc(e.nombre)}</td><td style="padding:10px 12px">${esc(e.responsable || '—')}</td><td style="padding:10px 12px;color:var(--warn-ink)">${esc(e.hallazgos.join(' · '))}</td><td style="padding:10px 12px;white-space:nowrap">${escribe ? `<span style="display:inline-flex;flex-direction:column;gap:6px"><button type="button" class="btn peq" data-corregir="${e.entregable_id}">Corregir</button>${partesDe(e).length > 1 ? `<button type="button" class="btn peq b-editar" data-separar="${e.entregable_id}" title="Una actividad por requerimiento o por responsable">Separar</button>` : ''}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="vacio">Sin filas por depurar.</td></tr>'}</tbody></table></div></div>`;
+        <tbody>${con.map((e) => `<tr style="border-top:1px solid var(--line);vertical-align:top"><td style="padding:10px 12px" class="num">${esc(e.edt)}</td><td style="padding:10px 12px;font-weight:700;color:var(--sidebar-inst)">${esc(e.requerimiento_codigo || '—')}</td><td style="padding:10px 12px">${esc(e.nombre)}</td><td style="padding:10px 12px">${esc(e.responsable || '—')}</td><td style="padding:10px 12px;color:var(--warn-ink)">${esc(e.hallazgos.join(' · '))}</td><td style="padding:10px 12px;white-space:nowrap">${director ? `<span style="display:inline-flex;flex-direction:column;gap:6px"><button type="button" class="btn peq" data-corregir="${e.entregable_id}">Corregir</button>${partesDe(e).length > 1 ? `<button type="button" class="btn peq b-editar" data-separar="${e.entregable_id}" title="Una actividad por requerimiento o por responsable">Separar</button>` : ''}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="vacio">Sin filas por depurar.</td></tr>'}</tbody></table></div></div>`;
   };
 
   const pintar = () => {
@@ -230,12 +232,12 @@ async function vistaContinuo(el, lb, proy) {
   const bA = document.getElementById('b-asignar-lb');
   if (bA) bA.onclick = async () => { if (await asignarLineaBase(proy.proyecto_id, lb, profesionales.filter((p) => p.estado === 'ACTIVO' || !p.estado))) window.sgfRefrescar(); };
   const bC = document.getElementById('b-cargar-lb');
-  if (bC) bC.onclick = async () => { if (await cargarLineaBase(proy.proyecto_id)) window.sgfRefrescar(); };
+  if (bC) bC.onclick = async () => { if (await cargarLineaBase(proy)) window.sgfRefrescar(); };
 }
 
 /** Partes de una fila con varios códigos («17A y 18», «38/39») o varios responsables («Ana Ruiz, Luis Paz»), emparejados por orden. */
 const separarTexto = (s) => String(s || '').split(/\s*(?:,|\/|;|\s+y\s+)\s*/i).map((x) => x.trim()).filter(Boolean);
-function partesDe(e) {
+export function partesDe(e) {
   const cods = separarTexto(e.requerimiento_codigo); const resp = separarTexto(e.responsable);
   const n = Math.max(cods.length, resp.length);
   if (n < 2) return [];
@@ -246,7 +248,7 @@ function partesDe(e) {
  * Separar una actividad con varios requerimientos o responsables en una por parte (Revisión de consistencia): cada parte
  * con su código, su responsable y su actividad, que se pueden ajustar; la primera se queda en la fila original.
  */
-async function separarActividad(x) {
+export async function separarActividad(x) {
   let partes = partesDe(x);
   const fila = (p, i) => `<fieldset class="sep-parte" data-parte="${i}"><legend>Parte ${i + 1}${i === 0 ? ' · se queda en ' + esc(x.edt) : ' · actividad nueva'}</legend>
     <div class="sep-campos">
@@ -286,7 +288,7 @@ async function separarActividad(x) {
 }
 
 /** Corregir una actividad de la línea base (Revisión de consistencia): con motivo, revisión optimista y bitácora. */
-async function corregirActividad(x) {
+export async function corregirActividad(x) {
   const r = await modal({
     titulo: `Corregir ${x.edt}${x.requerimiento_codigo ? ` · ${x.requerimiento_codigo}` : ''}`, ancho: 780,
     contenido: `<p style="margin:0"><b>${esc(x.nombre)}</b></p>

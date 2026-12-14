@@ -119,13 +119,14 @@ async function crearRepositorioSqlServer(config) {
         SELECT * FROM sgf.proyecto WHERE activo = 1 ORDER BY proyecto_id;
         SELECT * FROM sgf.proyecto_miembro WHERE activo = 1 ORDER BY proyecto_id, miembro_id;
         SELECT * FROM sgf.entregable_servicio WHERE activo = 1 ORDER BY contrato_id, numero;
-        SELECT consultor_id, CONVERT(CHAR(10), MAX(fecha), 23) AS ultimo FROM sgf.parte_diario WHERE activo = 1 GROUP BY consultor_id;`);
-      const [consultores, contratos, adendas, planes, actividades, dependencias, linea_base, controles_cambio, feriados, parametros, proyectos, miembros, entregables_servicio, ultimos_partes] = r.recordsets.map((rs) => normalizarTodas(rs));
+        SELECT consultor_id, CONVERT(CHAR(10), MAX(fecha), 23) AS ultimo FROM sgf.parte_diario WHERE activo = 1 GROUP BY consultor_id;
+        IF OBJECT_ID('sgf.linea_base', 'U') IS NOT NULL SELECT * FROM sgf.linea_base ORDER BY linea_base_id; ELSE SELECT TOP 0 1 AS linea_base_id;`);
+      const [consultores, contratos, adendas, planes, actividades, dependencias, linea_base, controles_cambio, feriados, parametros, proyectos, miembros, entregables_servicio, ultimos_partes, lineas_base] = r.recordsets.map((rs) => normalizarTodas(rs));
       for (const k of contratos) if (k.monto !== null && k.monto !== undefined) k.monto = Number(k.monto);
       for (const e of entregables_servicio) if (e.porcentaje_pago !== null && e.porcentaje_pago !== undefined) e.porcentaje_pago = Number(e.porcentaje_pago);
       for (const a of actividades) a.avance = Number(a.avance);
       for (const e of linea_base) e.avance_corte = Number(e.avance_corte);
-      return { proyectos, miembros, entregables_servicio, ultimos_partes, consultores, contratos, adendas, planes, actividades, dependencias, linea_base, controles_cambio, feriados, parametros };
+      return { proyectos, miembros, entregables_servicio, ultimos_partes, consultores, contratos, adendas, planes, actividades, dependencias, linea_base, lineas_base, controles_cambio, feriados, parametros };
     },
 
     /** Escrituras de entidad: cada una en su propia transacción, o en la de `opts.tx` (ver `transaccion`). */

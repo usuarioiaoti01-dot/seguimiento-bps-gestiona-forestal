@@ -135,7 +135,7 @@ export async function registrarOrdenServicio(p, consultor = null, previo = {}, s
     aviso(`Orden de Servicio N.° ${n.contrato.numero} registrada. Registre la notificación para iniciar el plazo.`, 'exito');
     for (const a of n.advertencias || []) aviso(a);
     if (n.documentos_pendientes && n.documentos_pendientes.length) aviso(`No se pudo guardar: ${n.documentos_pendientes.join('; ')}. Adjúntelo desde la lista de profesionales.`, 'error');
-    return true;
+    return { consultor_id: n.consultor && n.consultor.consultor_id, contrato_id: n.contrato && n.contrato.contrato_id };
   } catch (err) { fallo(err); return registrarOrdenServicio(p, consultor, datos, st); }
 }
 
