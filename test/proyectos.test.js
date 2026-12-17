@@ -114,12 +114,12 @@ test('API: registrar proyecto con OS y TDR calcula el periodo y guarda los docum
   assert.equal(docs.find((d) => d.tipo === 'ORDEN_SERVICIO').confidencial, true);
   assert.equal(docs.find((d) => d.tipo === 'TDR').confidencial, false);
 
-  // un Jefe de Proyecto fuera del equipo ve que existe la OS, pero no su archivo
+  // un Jefe de Proyecto fuera del equipo no ve el proyecto ni sus documentos (17/12/2026: solo los que tiene designados)
   const alta = await admin('POST', '/api/usuarios', { correo: 'jefe.proyectos@serfor.gob.pe', nombre: 'Jefe de prueba', rol: 'JEFE_PROYECTO' });
   const jefe = cliente(); await jefe.entrar('jefe.proyectos@serfor.gob.pe', alta.cuerpo.clave_temporal);
-  const visto = (await jefe('GET', '/api/proyectos')).cuerpo.find((x) => x.proyecto_id === p.proyecto_id);
-  assert.deepEqual(visto.documentos.find((d) => d.tipo === 'ORDEN_SERVICIO'), { tipo: 'ORDEN_SERVICIO', oculto: true });
-  assert.ok(visto.documentos.find((d) => d.tipo === 'TDR').documento_id);
+  assert.equal((await jefe('GET', '/api/proyectos')).cuerpo.find((x) => x.proyecto_id === p.proyecto_id), undefined);
+  assert.equal((await jefe('GET', `/api/documentos?entidad=proyecto&entidad_id=${p.proyecto_id}`)).estado, 403);
+  assert.equal((await jefe('GET', `/api/documentos/${docs.find((d) => d.tipo === 'TDR').documento_id}/archivo`)).estado, 403, 'ni los TDR');
   // solo el Administrador registra proyectos o lee sus documentos para registrarlos
   assert.equal((await jefe('POST', '/api/proyectos', { nombre: 'No permitido' })).estado, 403);
   assert.equal((await jefe('POST', '/api/proyectos/leer-documentos', { documentos: {} })).estado, 403);

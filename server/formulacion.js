@@ -828,7 +828,8 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     if (!jefeOAdmin(ctx)) throw error(403, 'Sin permiso');
     const d = await servicio.datos();
     const bit = await repo.listarBitacora({ entidad: 'plan_trabajo', limite: 500 });
-    return bit.map((b) => {
+    const visibles = Array.isArray(ctx.proyectos) ? ctx.proyectos.map(Number) : null; // el Jefe de Proyecto: solo sus proyectos
+    return bit.filter((b) => { if (!visibles) return true; const k = d.consultores.find((x) => x.consultor_id === b.consultor_id); return !!k && visibles.includes(Number(k.proyecto_id)); }).map((b) => {
       let c = b.cambios_json; try { if (typeof c === 'string') c = JSON.parse(c); } catch { c = null; }
       if (!c || !c.despues || !c.despues.estado) return null;
       const k = d.consultores.find((x) => x.consultor_id === b.consultor_id);

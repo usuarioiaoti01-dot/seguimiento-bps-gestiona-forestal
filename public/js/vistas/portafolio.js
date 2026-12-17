@@ -106,7 +106,7 @@ function banda(r, d) {
   return `<section class="banda aparecer" aria-label="Resumen de la cartera">
     <div class="banda-cab">
       <div class="banda-logo"><img src="img/serfor.png" alt="SERFOR – Servicio Nacional Forestal y de Fauna Silvestre" width="265" height="60"></div>
-      <div class="banda-id"><h2 class="banda-titulo">${TITULO_APP}</h2><span class="banda-sub">Tablero general · todos los proyectos de la OTI, en curso y terminados</span></div>
+      <div class="banda-id"><h2 class="banda-titulo">${TITULO_APP}</h2><span class="banda-sub">${estado.usuario && estado.usuario.rol === 'JEFE_PROYECTO' ? 'Tablero general · los proyectos que tiene designados, en curso y terminados' : 'Tablero general · todos los proyectos de la OTI, en curso y terminados'}</span></div>
     </div>
     <div class="banda-cifras">
     <button type="button" class="banda-celda" data-banda="en_curso"><span class="ov">Proyectos en curso</span><span class="banda-num">${contar(r.en_curso)}</span><span class="banda-sub">${r.terminados_anio} terminado(s) en ${String(r.corte).slice(0, 4)}</span></button>
@@ -309,7 +309,6 @@ export async function vistaPortafolio(el) {
   const cab = accionesCabecera(`<button type="button" class="btn fantasma" id="b-guia">${ICONOS.ayuda}Cómo leer este tablero</button>`);
   if (cab) cab.querySelector('#b-guia').onclick = () => panelLateral({ titulo: 'Cómo leer este tablero', contenido: guia() });
 
-  const jefe = estado.usuario && estado.usuario.rol === 'JEFE_PROYECTO';
   const deUrl = leerUrl();
   const f = { ...BASE, ...(Object.keys(deUrl).length ? {} : leerGuardados()), ...deUrl };
   let vista = leerVista();
@@ -340,7 +339,6 @@ export async function vistaPortafolio(el) {
         <label><span class="ov">Responsable</span><select class="sel" id="f-responsable"><option value="">Todos</option>${opciones(unicos('responsable').map((x) => [x, x]), f.responsable)}</select></label>
         <label><span class="ov">Año</span><select class="sel" id="f-anio" style="min-width:110px"><option value="">Todos</option>${opciones(unicos('anio').map((x) => [x, x]), f.anio)}</select></label>
         <label><span class="ov">Semáforo</span><select class="sel" id="f-semaforo" style="min-width:130px"><option value="">Todos</option>${opciones([['ROJO', '▲ Atrasado o en riesgo'], ['AMBAR', '● Requiere atención'], ['VERDE', '✓ En plazo'], ['GRIS', '– Sin seguimiento']], f.semaforo)}</select></label>
-        ${jefe ? `<label class="chk"><input type="checkbox" id="f-mios" ${f.mios ? 'checked' : ''}> Mis proyectos</label>` : ''}
         <span class="cuenta-proy" id="cuenta-proy"></span>
       </div>
       <div class="filtro-activo" id="f-tema" hidden></div>

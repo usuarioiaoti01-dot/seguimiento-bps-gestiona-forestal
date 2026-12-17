@@ -122,6 +122,45 @@ async function crearApp() {
     } catch (err) { return next(err); }
   });
 
+  // Perfil JEFE_PROYECTO: solo ve los proyectos que tiene designados (su equipo, db/15; decisión del 17/12/2026). Solo el
+  // Director OTI y el Administrador ven todos a la vez. Toda petición que nombra un registro de otro proyecto (en la
+  // ruta, en la consulta o en el cuerpo) se rechaza aquí, antes de la ruta; las listas se filtran en cada ruta
+  // (permisos.proyectosVisibles). Las escrituras las sigue vigilando además el repositorio envuelto (permisos.js).
+  const RECURSOS_JEFE = [
+    [/^\/proyectos\/(\d+)(?:\/|$)/, 'proyecto'], [/^\/consultores\/(\d+)(?:\/|$)/, 'consultor'],
+    [/^\/formulacion\/actividades\/(\d+)(?:\/|$)/, 'actividad'], [/^\/formulacion\/(\d+)(?:\/|$)/, 'consultor'],
+    [/^\/planes\/(\d+)(?:\/|$)/, 'plan_trabajo'], [/^\/adendas\/(\d+)(?:\/|$)/, 'adenda'], [/^\/contratos\/(\d+)(?:\/|$)/, 'contrato'],
+    [/^\/actividades\/(\d+)(?:\/|$)/, 'actividad'], [/^\/entregables\/(\d+)(?:\/|$)/, 'entregable_servicio'],
+    [/^\/linea-base\/(\d+)(?:\/|$)/, 'linea_base_entregable'], [/^\/controles-cambio\/(\d+)(?:\/|$)/, 'control_cambio'],
+  ];
+  app.use('/api', async (req, res, next) => {
+    if (!req.usuario || req.usuario.rol !== 'JEFE_PROYECTO' || req.path.startsWith('/auth/')) return next();
+    try {
+      const pedidos = []; // [entidad, id]
+      const p = req.path; let g;
+      for (const [re, entidad] of RECURSOS_JEFE) { if ((g = p.match(re))) { pedidos.push([entidad, g[1]]); break; } }
+      if ((g = p.match(/^\/historial\/([a-z_]+)\/(\d+)$/))) pedidos.push([g[1], g[2]]);
+      const num = (v) => (v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+      const b = req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body) ? req.body : {};
+      for (const fuente of [req.query || {}, b]) {
+        if (num(fuente.proyecto_id) !== null) pedidos.push(['proyecto', num(fuente.proyecto_id)]);
+        if (num(fuente.consultor_id) !== null) pedidos.push(['consultor', num(fuente.consultor_id)]);
+      }
+      if (req.query && req.query.entidad && num(req.query.entidad_id) !== null) pedidos.push([String(req.query.entidad), num(req.query.entidad_id)]);
+      if (p === '/simular' && Array.isArray(b.cambios)) for (const c of b.cambios) if (num(c && c.actividad_id) !== null) pedidos.push(['actividad', num(c.actividad_id)]);
+      if ((g = p.match(/^\/documentos\/(\d+)\/(?:archivo|contenido)$/))) {
+        const f = almacen.buscar(g[1]);
+        if (f && !permisos.puedeVerProyecto(req.usuario, f.proyecto_id)) return res.status(403).json({ error: permisos.MENSAJE_LECTURA });
+      }
+      for (const [entidad, id] of pedidos) {
+        if (entidad === 'proyecto') { if (!permisos.puedeVerProyecto(req.usuario, id)) return res.status(403).json({ error: permisos.MENSAJE_LECTURA }); continue; }
+        const proys = await repo.proyectosDeRegistro(entidad, id); // null: no existe (la ruta responde 404) o la entidad no es de proyecto
+        if (proys && proys.some((x) => !permisos.puedeVerProyecto(req.usuario, x))) return res.status(403).json({ error: permisos.MENSAJE_LECTURA });
+      }
+      return next();
+    } catch (err) { return next(err); }
+  });
+
   // Almacén documental único (db/14): los PDF nuevos van a DOCUMENTOS_RAIZ con sus metadatos en sgf.documento;
   // los que ya estaban en las carpetas anteriores se siguen encontrando (adaptador `coleccion`).
   const almacen = crearAlmacen({
@@ -344,7 +383,7 @@ async function crearApp() {
     semaforo: x.semaforo, vencido: !!x.vencido, dias_atraso: x.dias_atraso ?? null,
   }));
   app.get('/api/estado', seg.requiere('LECTOR'), h(async (req) => {
-    const e = await servicio.estado({ corte: req.query.corte, proyecto_id: req.query.proyecto_id });
+    const e = await servicio.estado({ corte: req.query.corte, proyecto_id: req.query.proyecto_id, proyectos: permisos.proyectosVisibles(req.usuario) });
     return {
       corte: e.corte, metodo: e.metodo, indicadores: e.indicadores, alertas: e.alertas, resumen_entregables: e.entregables,
       consultores: e.consultores.map((it) => ({
@@ -489,7 +528,7 @@ async function crearApp() {
   });
   // PUT y POST: algunos IIS (módulo WebDAV) rechazan PUT con 405; la interfaz usa POST.
   for (const metodo of ['put', 'post']) app[metodo]('/api/adendas/:id/pdf', seg.requiere('EDITOR'), express.raw({ type: 'application/pdf', limit: adendasPdf.MAX_BYTES }), guardarPdfAdenda);
-  app.get('/api/linea-base', seg.requiere('LECTOR'), h((req) => servicio.lineaBase({ proyecto_id: req.query.proyecto_id })));
+  app.get('/api/linea-base', seg.requiere('LECTOR'), h((req) => servicio.lineaBase({ proyecto_id: req.query.proyecto_id, proyectos: permisos.proyectosVisibles(req.usuario) })));
   // Plan de trabajo aprobado de la adenda (si su PDF existe): la lista de adendas lo muestra en «Documento»
   const planAprobadoDe = (d, a) => {
     const p = d.planes.filter((x) => x.adenda_id === a.adenda_id && x.estado === 'APROBADO' && x.activo !== 0 && x.activo !== false).sort((x, y) => y.plan_id - x.plan_id)[0];
@@ -498,7 +537,8 @@ async function crearApp() {
   app.get('/api/adendas', seg.requiere('LECTOR'), h(async (req) => {
     const d = await servicio.datos();
     const pid = req.query.proyecto_id ? Number(req.query.proyecto_id) : null;
-    const enProyecto = (a) => { if (!pid) return true; const k = d.contratos.find((x) => x.contrato_id === a.contrato_id); const c = k && d.consultores.find((x) => x.consultor_id === k.consultor_id); return !!c && c.proyecto_id === pid; };
+    const visibles = permisos.proyectosVisibles(req.usuario); // el Jefe de Proyecto: solo sus proyectos
+    const enProyecto = (a) => { if (!pid && !visibles) return true; const k = d.contratos.find((x) => x.contrato_id === a.contrato_id); const c = k && d.consultores.find((x) => x.consultor_id === k.consultor_id); return !!c && (!pid || c.proyecto_id === pid) && (!visibles || visibles.includes(Number(c.proyecto_id))); };
     // solo adendas vigentes de profesionales y contratos activos (los dados de baja no se listan)
     const vigente = (a) => { const k = d.contratos.find((x) => x.contrato_id === a.contrato_id && x.activo !== 0 && x.activo !== false); return !!k && d.consultores.some((x) => x.consultor_id === k.consultor_id && x.activo !== 0 && x.activo !== false); };
     return d.adendas.filter((a) => a.activo !== 0 && a.activo !== false && vigente(a) && enProyecto(a)).map((a) => {
@@ -508,7 +548,16 @@ async function crearApp() {
     }).sort((x, y) => (x.clave || '').localeCompare(y.clave || '') || x.numero - y.numero);
   }));
   app.get('/api/bitacora', seg.requiere('LECTOR'), h(async (req) => {
-    const filas = await repo.listarBitacora({ consultor_id: req.query.consultor_id, entidad: req.query.entidad, entidad_id: req.query.entidad_id, proyecto_id: req.query.proyecto_id, limite: req.query.limite });
+    const filtro = { consultor_id: req.query.consultor_id, entidad: req.query.entidad, entidad_id: req.query.entidad_id, proyecto_id: req.query.proyecto_id, limite: req.query.limite };
+    const visibles = permisos.proyectosVisibles(req.usuario);
+    // el Jefe de Proyecto sin un proyecto, profesional o registro elegido: la bitácora de cada uno de sus proyectos (no la general)
+    const general = visibles && !filtro.proyecto_id && !filtro.consultor_id && !(filtro.entidad && filtro.entidad_id);
+    // (más lo que registró él mismo, p. ej. una carga de documento, que no es de un proyecto)
+    const propias = async () => (await repo.listarBitacora(filtro)).filter((f) => String(f.usuario || '').toLowerCase() === String(req.usuario.correo).toLowerCase());
+    const filas = general
+      ? [...new Map([...(await Promise.all(visibles.map((pid) => repo.listarBitacora({ ...filtro, proyecto_id: pid })))).flat(), ...(await propias())].map((f) => [f.bitacora_id ?? `${f.fecha}|${f.entidad}|${f.entidad_id}|${f.accion}`, f])).values()]
+        .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha))).slice(0, Number(filtro.limite) || 200)
+      : await repo.listarBitacora(filtro);
     const d = await servicio.datos();
     const proyectoDe = new Map(d.consultores.map((c) => [c.consultor_id, c.proyecto_id]));
     return servicio.sanearBitacora(filas, { verPersonales: req.usuario.rol === 'ADMIN', verMonto: (f) => permisos.puedeVerConfidencial(req.usuario, f.consultor_id ? proyectoDe.get(f.consultor_id) ?? null : null) });
@@ -525,7 +574,7 @@ async function crearApp() {
   // Exportación CSV (abre en Excel con separador ;)
   app.get('/api/exportar/actividades.csv', seg.requiere('LECTOR'), async (req, res, next) => {
     try {
-      const e = await servicio.estado({ proyecto_id: req.query.proyecto_id });
+      const e = await servicio.estado({ proyecto_id: req.query.proyecto_id, proyectos: permisos.proyectosVisibles(req.usuario) });
       const cols = ['clave', 'consultor', 'numero', 'descripcion', 'clasificacion', 'edt', 'inicio_plan', 'fin_plan', 'inicio_real', 'fin_real', 'avance', 'estado', 'inicio_probable', 'fin_probable', 'desvio_dias', 'situacion', 'critica', 'fin_vigencia'];
       const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
       const filas = [cols.join(';')];
@@ -547,7 +596,7 @@ async function crearApp() {
     : servicio.actualizarSubactividad(req.params.id, req.params.k, req.body.avance, req.body.revision, ctx(req)))));
   app.put('/api/actividades/:id/predecesoras', seg.requiere('EDITOR'), h((req) => servicio.definirDependencias(req.params.id, req.body.predecesoras, ctx(req))));
   app.post('/api/planes/:id/adoptar-pronostico', seg.requiere('EDITOR'), h((req) => servicio.adoptarPronostico(req.params.id, ctx(req))));
-  app.post('/api/simular', seg.requiere('LECTOR'), h((req) => servicio.simular(req.body.cambios, { corte: req.body.corte })));
+  app.post('/api/simular', seg.requiere('LECTOR'), h((req) => servicio.simular(req.body.cambios, { corte: req.body.corte, proyectos: permisos.proyectosVisibles(req.usuario) })));
   app.post('/api/recalcular', seg.requiere('EDITOR'), h((req) => servicio.recalcularYGuardar(req.usuario.correo, (req.body && req.body.motivo) || 'Recálculo manual')));
 
   // Proyectos: lista con sus cifras y alta de profesionales dentro de un proyecto (Jefe de Proyecto y Administrador)
@@ -555,7 +604,7 @@ async function crearApp() {
     const d = await servicio.datos();
     const e = await servicio.estado();
     const alcance = permisos.alcanceDe(req.usuario);
-    const vivos = d.proyectos.filter((p) => p.activo !== 0 && p.activo !== false);
+    const vivos = d.proyectos.filter((p) => p.activo !== 0 && p.activo !== false && permisos.puedeVerProyecto(req.usuario, p.proyecto_id)); // el Jefe: solo los suyos
     const equipos = Object.fromEntries(await Promise.all(vivos.map(async (p) => [p.proyecto_id, await servicio.equipoDe(p.proyecto_id)])));
     return vivos.map((p) => {
       const items = e.consultores.filter((it) => it.consultor.proyecto_id === p.proyecto_id);
@@ -578,7 +627,7 @@ async function crearApp() {
   const docPublico = (f) => ({ documento_id: f.documento_id, tipo: f.tipo, entidad: f.entidad, entidad_id: f.entidad_id, proyecto_id: f.proyecto_id, nombre_original: f.nombre_original, tipo_mime: f.tipo_mime, bytes: f.bytes, sha256: f.sha256, version: f.version, confidencial: !!f.confidencial, subido_por: f.subido_por, subido_en: f.subido_en });
   app.get('/api/documentos', seg.requiere('EDITOR'), h((req) => {
     if (!req.query.entidad) throw Object.assign(new Error('Indique la entidad'), { estado: 400 });
-    return almacen.deEntidad(String(req.query.entidad), req.query.entidad_id ? Number(req.query.entidad_id) : null).filter(f => !f.confidencial || permisos.puedeVerConfidencial(req.usuario, f.proyecto_id)).map(docPublico);
+    return almacen.deEntidad(String(req.query.entidad), req.query.entidad_id ? Number(req.query.entidad_id) : null).filter(f => (!f.confidencial || permisos.puedeVerConfidencial(req.usuario, f.proyecto_id)) && permisos.puedeVerProyecto(req.usuario, f.proyecto_id)).map(docPublico);
   }));
   app.get('/api/documentos/:id(\\d+)/archivo', (req, res, next) => (req.usuario && req.usuario.rol === 'PROFESIONAL' ? next() : seg.requiere('EDITOR')(req, res, next)), (req, res, next) => { // el PROFESIONAL: solo las evidencias de sus acciones (lista blanca)
     try {
@@ -687,8 +736,10 @@ async function crearApp() {
   // ------------------------------------------------------------ tablero general (Etapa 4): todos los proyectos
   // Lo ven el Administrador y los Jefes de Proyecto (D2: todos los proyectos). El monto, solo en los proyectos propios (D4).
   async function portafolio(req, corte = req.query.corte) {
-    const d = await servicio.datos();
-    const e = await servicio.estado({ corte });
+    const visibles = permisos.proyectosVisibles(req.usuario); // el Jefe de Proyecto: solo los proyectos que tiene designados
+    const todo = await servicio.datos();
+    const d = visibles ? { ...todo, proyectos: todo.proyectos.filter((p) => visibles.includes(Number(p.proyecto_id))) } : todo;
+    const e = await servicio.estado({ corte, proyectos: visibles });
     const vivos = d.proyectos.filter((p) => p.activo !== 0 && p.activo !== false);
     const equipos = Object.fromEntries(await Promise.all(vivos.map(async (p) => [p.proyecto_id, await servicio.equipoDe(p.proyecto_id)])));
     const r = construirPortafolio(d, e, { equipos });
@@ -711,7 +762,9 @@ async function crearApp() {
     if (desde > hoy) throw Object.assign(new Error('El mes aún no empieza'), { estado: 400 });
     const p = await portafolio({ usuario, query: {} }, hasta < hoy ? hasta : hoy);
     if (sinMontos) { for (const f of p.proyectos) { delete f.monto_comprometido; delete f.monto_conforme; } p.montos = null; }
-    const partes = await repo.listarPartes({ desde, hasta, limite: 1000 });
+    const visibles = permisos.proyectosVisibles(usuario);
+    const delConsultor = new Map(p.datos.consultores.map((c) => [c.consultor_id, Number(c.proyecto_id)]));
+    const partes = (await repo.listarPartes({ desde, hasta, limite: 1000 })).filter((x) => !visibles || visibles.includes(delConsultor.get(x.consultor_id)));
     return construirReporte({ mes, datos: p.datos, estado: p.estado, portafolio: p, partes, montos: p.montos, generado_por: usuario.nombre || usuario.correo, generado_en: new Date().toLocaleString('es-PE', { timeZone: 'America/Lima' }) });
   }
   app.get('/api/reportes/mensual', seg.requiere('EDITOR'), h((req) => reporteMensual(req.usuario, req.query.mes)));
@@ -816,10 +869,18 @@ async function crearApp() {
   // año. El equipo del proyecto asigna a sus profesionales lo que el proyecto tomó (permisos.js: solo su equipo).
   app.post('/api/lineas-base/leer', seg.requiere('ADMIN'), h((req) => lineaBase.leer((req.body || {}).documento, ctx(req))));
   app.post('/api/proyectos/leer-linea-base', seg.requiere('ADMIN'), h((req) => lineaBase.leer((req.body || {}).documento, ctx(req))));
-  app.get('/api/lineas-base', seg.requiere('EDITOR'), h(() => lineaBase.registro.listar()));
+  // Líneas base registradas (no son de un proyecto): el Jefe de Proyecto no ve el nombre de los proyectos ajenos que las tomaron
+  const sinProyectosAjenos = (req, x) => {
+    if (!permisos.proyectosVisibles(req.usuario)) return x;
+    const ajeno = (p) => p && typeof p === 'object' && 'proyecto_id' in p && 'codigo' in p && !permisos.puedeVerProyecto(req.usuario, p.proyecto_id);
+    const recorrer = (v) => (Array.isArray(v) ? v.map((p) => (ajeno(p) ? { proyecto_id: null, codigo: 'Otro proyecto', nombre: 'Otro proyecto' } : recorrer(p)))
+      : v && typeof v === 'object' && !(v instanceof Date) ? Object.fromEntries(Object.entries(v).map(([k, y]) => [k, recorrer(y)])) : v);
+    return recorrer(x);
+  };
+  app.get('/api/lineas-base', seg.requiere('EDITOR'), h(async (req) => sinProyectosAjenos(req, await lineaBase.registro.listar())));
   app.post('/api/lineas-base', seg.requiere('ADMIN'), h((req) => lineaBase.registro.registrar(req.body || {}, ctx(req))));
   app.post('/api/lineas-base/sugerir', seg.requiere('ADMIN'), h((req) => lineaBase.registro.sugerir(req.body || {}, ctx(req))));
-  app.get('/api/lineas-base/:id', seg.requiere('EDITOR'), h((req) => lineaBase.registro.detalle(req.params.id)));
+  app.get('/api/lineas-base/:id', seg.requiere('EDITOR'), h(async (req) => sinProyectosAjenos(req, await lineaBase.registro.detalle(req.params.id))));
   app.patch('/api/lineas-base/:id', seg.requiere('ADMIN'), h((req) => lineaBase.registro.editar(req.params.id, req.body || {}, ctx(req))));
   app.post('/api/lineas-base/:id/anio', seg.requiere('ADMIN'), h((req) => lineaBase.registro.programarAnio(req.params.id, req.body || {}, ctx(req))));
   app.post('/api/lineas-base/:id/baja', seg.requiere('ADMIN'), h((req) => lineaBase.registro.baja(req.params.id, req.body || {}, ctx(req))));
@@ -926,10 +987,14 @@ async function crearApp() {
     if (!nombre) throw Object.assign(new Error('Falta el nombre del archivo'), { estado: 400 });
     return documentos.actualizarDesdeArchivo({ buffer: req.body, nombre: nombre.slice(0, 200), usuario: req.usuario });
   }));
-  app.get('/api/actualizar-archivo', seg.requiere('JEFE_PROYECTO'), h(() => documentos.listarArchivos()));
-  app.get('/api/actualizar-archivo/:id/contenido', seg.requiere('JEFE_PROYECTO'), h((req) => documentos.contenidoArchivo(req.params.id)));
+  // El índice no dice de qué proyecto es cada archivo: el Jefe de Proyecto ve solo los que él subió (17/12/2026)
+  const archivoPropio = (req, entrada) => req.usuario.rol !== 'JEFE_PROYECTO' || String(entrada.usuario || '').toLowerCase() === String(req.usuario.correo).toLowerCase();
+  const exigirArchivoPropio = (req) => { const { entrada } = documentos.buscarArchivo(req.params.id); if (!archivoPropio(req, entrada)) throw Object.assign(new Error('Solo puede ver los archivos que usted subió'), { estado: 403 }); };
+  app.get('/api/actualizar-archivo', seg.requiere('JEFE_PROYECTO'), h((req) => documentos.listarArchivos().filter((x) => archivoPropio(req, x))));
+  app.get('/api/actualizar-archivo/:id/contenido', seg.requiere('JEFE_PROYECTO'), h((req) => { exigirArchivoPropio(req); return documentos.contenidoArchivo(req.params.id); }));
   app.get('/api/actualizar-archivo/:id/archivo', seg.requiere('JEFE_PROYECTO'), (req, res, next) => {
     try {
+      exigirArchivoPropio(req);
       const { entrada, archivo } = documentos.buscarArchivo(req.params.id);
       const inline = entrada.formato === 'pdf' && req.query.descargar !== '1';
       res.set({ 'Content-Type': entrada.formato === 'pdf' ? 'application/pdf' : 'application/octet-stream', 'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(entrada.archivo)}`, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });

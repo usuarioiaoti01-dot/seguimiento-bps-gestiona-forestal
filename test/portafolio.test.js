@@ -95,7 +95,7 @@ test('portafolio: planes por revisar — el Jefe de Proyecto remite al Director 
   assert.deepEqual(p.planes_por_revisar.jefe.map((x) => x.consultor_id).sort(), [902, 903], 'enviados por el profesional u observados por el Director OTI');
 });
 
-test('API: todos los proyectos para el Jefe de Proyecto; el monto solo en los suyos; exportación CSV', async (t) => {
+test('API: el Jefe de Proyecto solo ve los proyectos que tiene designados (el Director OTI, todos); exportación CSV y reporte', async (t) => {
   const { app, generarReporteCorreo } = await crearApp();
   let servidor;
   await new Promise((ok) => { servidor = app.listen(0, ok); });
@@ -126,18 +126,20 @@ test('API: todos los proyectos para el Jefe de Proyecto; el monto solo en los su
 
   const deAna = (await ana.c('GET', '/api/portafolio')).cuerpo;
   const deBeto = (await beto.c('GET', '/api/portafolio')).cuerpo;
-  assert.equal(deBeto.proyectos.length, deAna.proyectos.length, 'todos ven todos los proyectos (D2)');
+  const deAdmin = (await admin('GET', '/api/portafolio')).cuerpo;
+  // 17/12/2026: solo el Director OTI (y el Administrador) ve todos los proyectos; cada Jefe, los que tiene designados
+  assert.deepEqual(deAna.proyectos.map((x) => x.proyecto_id), [p.proyecto_id], 'Ana solo ve su proyecto');
+  assert.equal(deBeto.proyectos.length, 0, 'Beto no tiene proyectos designados');
+  assert.ok(deAdmin.proyectos.length >= 2 && deAdmin.proyectos.some((x) => x.proyecto_id === p.proyecto_id), 'el Director OTI ve todos');
+  assert.equal(deBeto.resumen.en_curso, 0, 'el resumen también es solo de sus proyectos');
   const filaAna = deAna.proyectos.find((x) => x.proyecto_id === p.proyecto_id);
-  const filaBeto = deBeto.proyectos.find((x) => x.proyecto_id === p.proyecto_id);
   assert.equal(filaAna.monto_comprometido, 20000); assert.equal(filaAna.mio, true); assert.equal(filaAna.escribe, true);
-  assert.equal(filaBeto.monto_comprometido, undefined, 'un Jefe ajeno no ve el monto'); assert.equal(filaBeto.mio, false);
   assert.equal(deBeto.montos.comprometido, 0);
   assert.equal(filaAna.estado, 'EN_EJECUCION'); assert.equal(filaAna.os_en_ejecucion, 1); assert.equal(filaAna.responsable, 'ana.p4');
-  assert.ok(deAna.resumen.en_curso >= 2);
+  assert.equal(deAna.resumen.en_curso, 1);
   const csv = await beto.c('GET', '/api/portafolio.csv');
   assert.equal(csv.estado, 200); assert.match(csv.tipo, /text\/csv/);
-  assert.match(csv.cuerpo, /codigo;proyecto;modalidad/); assert.match(csv.cuerpo, /Sistema de alertas tempranas/);
-  assert.ok(!/20000/.test(csv.cuerpo), 'tampoco en la exportación');
+  assert.match(csv.cuerpo, /codigo;proyecto;modalidad/); assert.ok(!/Sistema de alertas tempranas/.test(csv.cuerpo), 'tampoco en la exportación');
   assert.match((await ana.c('GET', '/api/portafolio.csv')).cuerpo, /20000/);
   // reporte mensual: hechos del mes por proyecto; el monto, solo para quien puede verlo; PDF válido
   const mesNotif = aFecha(aDia(hoyLima()) - 3).slice(0, 7);
@@ -145,7 +147,9 @@ test('API: todos los proyectos para el Jefe de Proyecto; el monto solo en los su
   const filaRep = rep.proyectos.find((x) => x.proyecto_id === p.proyecto_id);
   assert.ok(filaRep && filaRep.hechos.some((h) => /OS N\.° OS-P4-1 notificada/.test(h)), JSON.stringify(filaRep && filaRep.hechos));
   assert.equal(rep.montos.comprometido, 20000);
-  assert.equal((await beto.c('GET', `/api/reportes/mensual?mes=${mesNotif}`)).cuerpo.montos.comprometido, 0, 'un Jefe ajeno no ve montos en el reporte');
+  const repBeto = (await beto.c('GET', `/api/reportes/mensual?mes=${mesNotif}`)).cuerpo;
+  assert.equal(repBeto.montos.comprometido, 0, 'un Jefe ajeno no ve montos en el reporte');
+  assert.ok(!repBeto.proyectos.some((x) => x.proyecto_id === p.proyecto_id), 'ni el proyecto ajeno');
   assert.equal((await ana.c('GET', '/api/reportes/mensual?mes=2026-13')).estado, 400);
   assert.equal((await ana.c('GET', '/api/reportes/mensual?mes=2099-01')).estado, 400, 'mes que aún no empieza');
   const pdf = await fetch(`${base}/api/reportes/mensual.pdf?mes=${mesNotif}`);

@@ -123,7 +123,7 @@ test('Orden de Servicio: registro con TDR, OS, monto y entregables; notificació
   assert.equal((await reg(ana.c, { ...datos, documentos: { ORDEN_SERVICIO: osPdf } })).estado, 400, 'sin TDR no se registra');
   assert.equal((await reg(ana.c, { ...datos, monto: undefined })).estado, 400, 'el monto es obligatorio (D4)');
   assert.equal((await reg(ana.c, { ...datos, entregables: [{ nombre: 'Informe', plazo_dias: 90 }] })).estado, 400, 'el entregable no puede superar el plazo');
-  assert.equal((await reg(beto.c, datos)).estado, 400, 'los PDF temporales son de quien los subió');
+  assert.equal((await reg(beto.c, datos)).estado, 403, 'Beto no está designado en el proyecto: ni lo ve (17/12/2026)');
   const tdrB = (await beto.c.pdf()).cuerpo.token; const osB = (await beto.c.pdf()).cuerpo.token;
   assert.equal((await reg(beto.c, { ...datos, documentos: { TDR: tdrB, ORDEN_SERVICIO: osB } })).estado, 403, 'fuera del equipo no registra');
   const r = await reg(ana.c, datos);
@@ -139,9 +139,11 @@ test('Orden de Servicio: registro con TDR, OS, monto y entregables; notificació
   let lista = (await ana.c('GET', `/api/proyectos/${pid}/profesionales`)).cuerpo;
   assert.equal(lista[0].situacion, 'SIN_NOTIFICAR');
   assert.equal(lista[0].monto, 18000, 'el equipo ve el monto');
-  assert.equal((await beto.c('GET', `/api/proyectos/${pid}/profesionales`)).cuerpo[0].monto, undefined, 'un Jefe ajeno no ve el monto');
-  assert.equal((await beto.c('GET', `/api/consultores/${cid}`)).cuerpo.contrato.monto, undefined);
-  assert.ok(!/18000/.test(JSON.stringify((await beto.c('GET', `/api/bitacora?consultor_id=${cid}`)).cuerpo)), 'ni en la bitácora');
+  // un Jefe no designado en el proyecto no ve nada de él (17/12/2026), así que tampoco el monto
+  assert.equal((await beto.c('GET', `/api/proyectos/${pid}/profesionales`)).estado, 403, 'un Jefe ajeno no ve el proyecto');
+  assert.equal((await beto.c('GET', `/api/consultores/${cid}`)).estado, 403);
+  assert.equal((await beto.c('GET', `/api/bitacora?consultor_id=${cid}`)).estado, 403, 'ni su bitácora');
+  assert.ok(!/18000/.test(JSON.stringify((await beto.c('GET', '/api/bitacora')).cuerpo)), 'ni en la bitácora general');
   assert.ok(/18000/.test(JSON.stringify((await ana.c('GET', `/api/bitacora?consultor_id=${cid}`)).cuerpo)));
   assert.equal((await ana.c('GET', '/api/proyectos')).cuerpo.find((x) => x.proyecto_id === pid).estado, 'REGISTRADO');
 

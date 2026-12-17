@@ -17,7 +17,8 @@ function parametro(datos, codigo, defecto) {
   return p && p.valor !== '' && p.valor !== null && p.valor !== undefined ? p.valor : defecto;
 }
 
-function construirEstado(datos, { corte, metodo, spiMinimo, umbralVigencia, umbralHolgura, proyecto_id } = {}) {
+// `proyectos`: lista de proyectos visibles (el Jefe de Proyecto solo ve los que tiene designados, 17/12/2026); null = todos
+function construirEstado(datos, { corte, metodo, spiMinimo, umbralVigencia, umbralHolgura, proyecto_id, proyectos = null } = {}) {
   metodo = metodo || parametro(datos, 'METODO_PRONOSTICO', 'RENDIMIENTO');
   spiMinimo = Number(spiMinimo ?? parametro(datos, 'SPI_MINIMO', 0.4));
   umbralVigencia = Number(umbralVigencia ?? parametro(datos, 'UMBRAL_VIGENCIA_DIAS', 15));
@@ -28,7 +29,8 @@ function construirEstado(datos, { corte, metodo, spiMinimo, umbralVigencia, umbr
   const umbralSinParte = Number(parametro(datos, 'UMBRAL_SIN_PARTE_DIAS', 3));
   const feriados = (datos.feriados || []).map((f) => f.fecha);
 
-  const consultores = datos.consultores.filter((c) => c.activo !== 0 && c.activo !== false && (!proyecto_id || c.proyecto_id === Number(proyecto_id)));
+  const consultores = datos.consultores.filter((c) => c.activo !== 0 && c.activo !== false && (!proyecto_id || c.proyecto_id === Number(proyecto_id))
+    && (!Array.isArray(proyectos) || proyectos.map(Number).includes(Number(c.proyecto_id))));
   const resultado = [];
 
   for (const c of consultores) {

@@ -208,7 +208,7 @@ function cliente() {
   return llamar;
 }
 
-test('API: el Administrador define el equipo; el Jefe de Proyecto lee todo y escribe solo en lo suyo; la OS es confidencial', async (t) => {
+test('API: el Administrador define el equipo; el Jefe de Proyecto solo ve y escribe en los proyectos que tiene designados; la OS es confidencial', async (t) => {
   const { app } = await crearApp();
   await new Promise((ok) => { servidor = app.listen(0, ok); });
   t.after(() => servidor.close());
@@ -239,9 +239,18 @@ test('API: el Administrador define el equipo; el Jefe de Proyecto lee todo y esc
   assert.equal((await admin('POST', `/api/proyectos/${p.proyecto_id}/equipo`, { usuario_id: ana.id })).estado, 409, 'no se repite');
   assert.equal((await ana.c('GET', '/api/auth/yo')).cuerpo.usuario.proyectos.includes(p.proyecto_id), true);
 
-  // lee todo (D2) pero solo escribe en lo suyo
-  assert.equal((await beto.c('GET', `/api/estado?proyecto_id=${p.proyecto_id}`)).estado, 200);
-  const c = (await beto.c('GET', `/api/consultores/${alta.cuerpo.consultor.consultor_id}`)).cuerpo.consultor;
+  // solo ve y escribe en los proyectos que tiene designados (17/12/2026; antes D2 le dejaba leer todos): Beto, ajeno, no ve nada
+  const cid = alta.cuerpo.consultor.consultor_id;
+  assert.equal((await beto.c('GET', `/api/estado?proyecto_id=${p.proyecto_id}`)).estado, 403);
+  assert.equal((await beto.c('GET', '/api/estado')).cuerpo.consultores.some((x) => x.consultor_id === cid), false, 'ni en la lista general');
+  assert.equal((await beto.c('GET', '/api/proyectos')).cuerpo.some((x) => x.proyecto_id === p.proyecto_id), false);
+  assert.equal((await beto.c('GET', `/api/consultores/${cid}`)).estado, 403);
+  assert.equal((await beto.c('GET', `/api/proyectos/${p.proyecto_id}/profesionales`)).estado, 403);
+  assert.equal((await beto.c('GET', `/api/bitacora?consultor_id=${cid}`)).estado, 403);
+  assert.equal((await beto.c('GET', `/api/documentos?entidad=contrato&entidad_id=${kid}`)).estado, 403);
+  assert.equal((await beto.c('GET', '/api/adendas')).cuerpo.some((x) => x.consultor_id === cid), false);
+  assert.equal((await ana.c('GET', '/api/estado')).cuerpo.consultores.some((x) => x.consultor_id === cid), true, 'Ana, designada, sí lo ve');
+  const c = (await ana.c('GET', `/api/consultores/${cid}`)).cuerpo.consultor;
   assert.equal((await beto.c('PATCH', `/api/consultores/${c.consultor_id}`, { sede: 'LIMA', revision: c.revision })).estado, 403);
   assert.equal((await subir(beto.c, 'tdr')).status, 403, 'tampoco sube documentos');
   const okAna = await ana.c('PATCH', `/api/consultores/${c.consultor_id}`, { sede: 'LIMA', revision: c.revision });
@@ -251,7 +260,8 @@ test('API: el Administrador define el equipo; el Jefe de Proyecto lee todo y esc
   // la Orden de Servicio es confidencial: el Jefe ajeno al proyecto no la ve
   assert.equal((await fetch(`${base}/api/contratos/${kid}/documento`, { headers: { Cookie: beto.c.cookie() } })).status, 403);
   assert.equal((await fetch(`${base}/api/contratos/${kid}/documento`, { headers: { Cookie: ana.c.cookie() } })).status, 200);
-  assert.equal((await fetch(`${base}/api/contratos/${kid}/tdr`, { headers: { Cookie: beto.c.cookie() } })).status, 200, 'los TDR no son confidenciales');
+  assert.equal((await fetch(`${base}/api/contratos/${kid}/tdr`, { headers: { Cookie: beto.c.cookie() } })).status, 403, 'los TDR no son confidenciales, pero el proyecto no es suyo');
+  assert.equal((await fetch(`${base}/api/contratos/${kid}/tdr`, { headers: { Cookie: ana.c.cookie() } })).status, 200);
   const docs = (await ana.c('GET', `/api/documentos?entidad=contrato&entidad_id=${kid}`)).cuerpo;
   const os_ = docs.find((d) => d.tipo === 'ORDEN_SERVICIO');
   assert.ok(os_ && os_.confidencial && docs.some((d) => d.tipo === 'TDR' && !d.confidencial));
@@ -268,9 +278,11 @@ test('API: el Administrador define el equipo; el Jefe de Proyecto lee todo y esc
   assert.equal(equipo.filter((m) => m.es_responsable).length, 1);
   assert.equal(equipo.find((m) => m.es_responsable).nombre, 'Ana Desarrollo');
 
-  // al salir del equipo deja de escribir de inmediato (se lee en cada petición)
-  assert.equal((await admin('POST', `/api/proyectos/${p.proyecto_id}/equipo/${mB.cuerpo.miembro_id}/quitar`)).estado, 200);
+  // mientras está designado, Beto lo ve; al salir del equipo deja de verlo y de escribir de inmediato (se lee en cada petición)
   const c2 = (await beto.c('GET', `/api/consultores/${c.consultor_id}`)).cuerpo.consultor;
+  assert.ok(c2 && c2.consultor_id === c.consultor_id, 'designado, lo ve');
+  assert.equal((await admin('POST', `/api/proyectos/${p.proyecto_id}/equipo/${mB.cuerpo.miembro_id}/quitar`)).estado, 200);
+  assert.equal((await beto.c('GET', `/api/consultores/${c.consultor_id}`)).estado, 403, 'fuera del equipo ya no lo ve');
   assert.equal((await beto.c('PATCH', `/api/consultores/${c.consultor_id}`, { sede: 'CUSCO', revision: c2.revision })).estado, 403);
   const bit = (await admin('GET', '/api/bitacora?entidad=proyecto_miembro')).cuerpo;
   assert.ok(bit.some((b) => b.accion === 'ANULAR') && bit.some((b) => b.accion === 'CREAR'), 'los cambios de equipo quedan en la bitácora');

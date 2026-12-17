@@ -2,9 +2,11 @@
 /**
  * Permisos por proyecto (criterio C6 de PLAN_DE_MEJORAS.md; equipos en sgf.proyecto_miembro, db/15).
  *
- * Decisiones D1 y D2: el Equipo de Desarrollo usa el perfil JEFE_PROYECTO; un Jefe de Proyecto LEE todos los
- * proyectos pero solo ESCRIBE en los de su equipo. El Administrador escribe en todos. El alcance del PROFESIONAL
- * lo siguen imponiendo server.js (lista blanca) y los servicios.
+ * Decisiones D1 y D2: el Equipo de Desarrollo usa el perfil JEFE_PROYECTO y solo ESCRIBE en los proyectos de su
+ * equipo. Desde el 17/12/2026 (decisión del usuario) tampoco LEE los demás: solo el Director OTI (y el Administrador,
+ * que tiene sus mismas prerrogativas) ve todos los proyectos a la vez; el Jefe de Proyecto ve solo los proyectos en
+ * los que fue designado (`proyectosVisibles`; server.js rechaza toda ruta que nombre un registro de otro proyecto y
+ * filtra las listas). El alcance del PROFESIONAL lo siguen imponiendo server.js (lista blanca) y los servicios.
  *
  * Cómo se impone: cada petición de la API corre dentro de un «alcance» (AsyncLocalStorage) con el perfil y los
  * proyectos del usuario, leídos de la base en esa misma petición. El repositorio va envuelto: toda escritura de
@@ -16,7 +18,7 @@
  * Matriz (§7 del plan; funciones de cada perfil decididas el 04/12/2026). ADMIN = Director OTI y Administrador
  * (la misma cuenta): registra los proyectos, ve toda la información y modifica o agrega cualquier dato.
  *   acción                                         ADMIN  JEFE_PROYECTO        PROFESIONAL
- *   ver tablero y cualquier proyecto                 ✔     ✔ todos              ✘ (solo su ficha)
+ *   ver tablero y cualquier proyecto                 ✔     ✔ solo sus proyectos  ✘ (solo su ficha)
  *   crear/editar proyectos y su equipo               ✔     ✘                    ✘
  *   cerrar un proyecto, resolver una OS              ✔     ✘ (informa)          ✘
  *   configuración global (parámetros, feriados)      ✔     ✘                    ✘
@@ -42,6 +44,21 @@ function alcanceDe(usuario) {
 
 const ejecutarConAlcance = (alcance, fn) => als.run(alcance, fn);
 const alcanceActual = () => als.getStore() || null;
+
+/**
+ * Proyectos que el usuario puede ver: null = todos (Director OTI y Administrador); el Jefe de Proyecto, solo los de su
+ * equipo (los que tiene designados). El PROFESIONAL no ve proyectos: solo su ficha (lista blanca de server.js).
+ */
+function proyectosVisibles(usuario) {
+  if (!usuario || usuario.rol !== 'JEFE_PROYECTO') return null;
+  return (usuario.proyectos || []).map(Number);
+}
+/** ¿Puede ver el proyecto? (null o sin proyecto: no es de ningún proyecto, p. ej. una línea base registrada). */
+function puedeVerProyecto(usuario, proyectoId) {
+  const v = proyectosVisibles(usuario);
+  return !v || proyectoId === null || proyectoId === undefined || v.includes(Number(proyectoId));
+}
+const MENSAJE_LECTURA = 'Este proyecto no está entre los que tiene designados. Pida al Director OTI que lo incluya en su equipo.';
 
 /** ¿Puede escribir en el proyecto? (sin alcance = proceso del sistema: sí). */
 function puedeEscribirProyecto(alcance, proyectoId) {
@@ -155,9 +172,22 @@ function envolverRepositorio(repo, { proyectoDeConsultor, datos = null }) {
     actualizar: async (entidad, id, cambios, opts = {}) => { await verificar(entidad, { id: Number(id), cambios, opts }); return base.actualizar(entidad, id, cambios, opts); },
   });
 
+  /** Proyectos a los que pertenece un registro existente (null si no existe), siguiendo sus claves. Solo lectura. */
+  async function proyectosDeRegistro(entidad, id) {
+    if (!ENTIDADES[entidad] || id === null || id === undefined || !Number.isFinite(Number(id))) return null;
+    const a = { creados: new Map() };
+    const f = await buscar(a, entidad, Number(id));
+    if (!f) return null;
+    const s = new Set();
+    if (entidad === 'consultor') { const p = await proyectoDe(a, Number(id)); if (p) s.add(p); }
+    await proyectosDe(a, entidad, f, s);
+    return [...s];
+  }
+
   return {
     ...repo,
     ...envolver(repo),
+    proyectosDeRegistro,
     transaccion: async (fn) => {
       const a = alcanceActual();
       const previo = a ? a.enTransaccion : false;
@@ -168,4 +198,4 @@ function envolverRepositorio(repo, { proyectoDeConsultor, datos = null }) {
   };
 }
 
-module.exports = { alcanceDe, ejecutarConAlcance, alcanceActual, puedeEscribirProyecto, puedeVerConfidencial, envolverRepositorio, MENSAJE };
+module.exports = { alcanceDe, ejecutarConAlcance, alcanceActual, puedeEscribirProyecto, puedeVerConfidencial, proyectosVisibles, puedeVerProyecto, envolverRepositorio, MENSAJE, MENSAJE_LECTURA };

@@ -61,9 +61,10 @@ function crearServicio(repo) {
     return esFecha(p) ? p : hoyLima();
   }
 
-  async function estado({ corte, proyecto_id } = {}) {
+  /** `proyectos`: solo esos proyectos (lo que ve un Jefe de Proyecto); sin indicarlo, todos. */
+  async function estado({ corte, proyecto_id, proyectos = null } = {}) {
     const d = await datos();
-    return construirEstado(d, { corte: esFecha(corte) ? corte : await corteVigente(), proyecto_id: proyecto_id ? Number(proyecto_id) : null });
+    return construirEstado(d, { corte: esFecha(corte) ? corte : await corteVigente(), proyecto_id: proyecto_id ? Number(proyecto_id) : null, proyectos });
   }
 
   async function recalcularYGuardar(usuario, motivo) {
@@ -239,10 +240,10 @@ function crearServicio(repo) {
    * Simulación ("¿qué pasa si...?") sin guardar.
    * cambios = [{ actividad_id, avance?, estado?, inicio_plan?, fin_plan?, inicio_real?, fin_real? }]
    */
-  async function simular(cambios = [], { corte } = {}) {
+  async function simular(cambios = [], { corte, proyectos = null } = {}) {
     const d = JSON.parse(JSON.stringify(await datos()));
     const c = esFecha(corte) ? corte : await corteVigente();
-    const antes = construirEstado(d, { corte: c });
+    const antes = construirEstado(d, { corte: c, proyectos });
     const hoy = hoyLima();
     for (const ch of cambios) {
       const a = d.actividades.find((x) => x.actividad_id === Number(ch.actividad_id));
@@ -250,7 +251,7 @@ function crearServicio(repo) {
       const { cambios: cc } = consolidarActividad(a, filtrarColumnas('actividad', ch), hoy, 'simulación');
       Object.assign(a, cc);
     }
-    const despues = construirEstado(d, { corte: c });
+    const despues = construirEstado(d, { corte: c, proyectos });
     const impacto = [];
     for (const it of despues.consultores) {
       const prev = antes.consultores.find((x) => x.consultor.consultor_id === it.consultor.consultor_id);
@@ -904,10 +905,10 @@ function crearServicio(repo) {
    * tener profesional todavía (proyecto continuo: se asigna cuando el profesional se incorpora). Los de GF2026 sin
    * proyecto_id lo toman de su profesional.
    */
-  async function lineaBase({ proyecto_id } = {}) {
+  async function lineaBase({ proyecto_id, proyectos = null } = {}) {
     const d = await datos();
     const proyectoDe = (lb) => (lb.proyecto_id ? Number(lb.proyecto_id) : ((d.consultores.find((x) => x.consultor_id === lb.consultor_id) || {}).proyecto_id ?? null));
-    const deProyecto = (lb) => !proyecto_id || proyectoDe(lb) === Number(proyecto_id);
+    const deProyecto = (lb) => (!proyecto_id || proyectoDe(lb) === Number(proyecto_id)) && (!Array.isArray(proyectos) || proyectos.includes(Number(proyectoDe(lb))));
     // las líneas base registradas (db/26, sin proyecto) se consultan en /api/lineas-base
     const registrada = (lb) => lb.linea_base_id && !lb.proyecto_id && !lb.consultor_id;
     return d.linea_base.filter((lb) => !registrada(lb) && deProyecto(lb)).map((lb) => {

@@ -449,28 +449,45 @@ function crearAgente({ servicio, cliente: clienteInyectado = null }) {
     return cliente;
   }
 
-  const porClave = async (clave) => {
+  /** Proyectos que ve quien consulta: el Jefe de Proyecto, solo los que tiene designados (17/12/2026); null = todos. */
+  const equipoDe = (ctx) => (ctx && Array.isArray(ctx.equipo) ? ctx.equipo : null);
+  const porClave = async (clave, ctx = null) => {
     const d = await servicio.datos();
-    const c = d.consultores.find((x) => x.clave.toUpperCase() === String(clave || '').toUpperCase());
-    if (!c) throw new Error(`No existe un consultor con clave ${clave}. Claves válidas: ${d.consultores.map((x) => x.clave).join(', ')}`);
+    const eq = equipoDe(ctx);
+    const lista = eq ? d.consultores.filter((x) => eq.includes(Number(x.proyecto_id))) : d.consultores;
+    const c = lista.find((x) => x.clave.toUpperCase() === String(clave || '').toUpperCase());
+    if (!c) throw new Error(`No existe un consultor con clave ${clave}${eq ? ' en los proyectos que tiene designados' : ''}. Claves válidas: ${lista.map((x) => x.clave).join(', ')}`);
     return c;
   };
 
   /** Profesionales del proyecto en pantalla (null = sin filtro). */
   const delProyecto = async (ctx) => {
-    if (!ctx || !ctx.proyecto) return null;
+    const eq = equipoDe(ctx);
+    if (!ctx || (!ctx.proyecto && !eq)) return null;
     const d = await servicio.datos();
-    return new Set(d.consultores.filter((c) => c.proyecto_id === ctx.proyecto.proyecto_id).map((c) => c.consultor_id));
+    return new Set(d.consultores.filter((c) => (ctx.proyecto ? c.proyecto_id === ctx.proyecto.proyecto_id : eq.includes(Number(c.proyecto_id)))).map((c) => c.consultor_id));
   };
   // Lo que el modelo ve de una Orden de Servicio y de sus entregables (nunca el monto: D4)
   const osPublica = (k) => (k ? { numero: k.numero, tipo: k.tipo_documento === 'ORDEN_SERVICIO' ? 'Orden de Servicio' : 'Contrato', estado: k.estado_contratacion || null, notificacion: ff(k.fecha_notificacion), medio_notificacion: k.medio_notificacion || null, plazo_dias: k.plazo_dias ?? null, inicio: ff(k.fecha_inicio), fin: ff(k.fecha_fin), culminacion: ff(k.fecha_culminacion) } : null);
   const entregablePublico = (e) => ({ numero: e.numero, nombre: e.nombre, plazo_dias: e.plazo_dias, fecha_limite: ff(e.fecha_limite), porcentaje_pago: e.porcentaje_pago ?? null, estado: e.estado, semaforo: e.semaforo, situacion: e.motivo, dias_para_vencer: e.dias_para_vencer, dias_atraso: e.dias_atraso, avance: e.avance, presentado: ff(e.fecha_presentacion), observado: ff(e.fecha_observacion), subsanar_hasta: ff(e.fecha_limite_subsanacion), conforme: ff(e.fecha_conformidad) });
 
+  /** El Jefe de Proyecto solo simula o propone cambios en actividades de sus proyectos. */
+  const exigirActividadesDelEquipo = async (cambios, ctx) => {
+    const eq = equipoDe(ctx);
+    if (!eq) return;
+    const d = await servicio.datos();
+    const proyectoDePlan = (plan_id) => { const p = d.planes.find((x) => x.plan_id === plan_id); const c = p && d.consultores.find((x) => x.consultor_id === p.consultor_id); return c ? Number(c.proyecto_id) : null; };
+    for (const ch of cambios || []) {
+      const a = d.actividades.find((x) => x.actividad_id === Number(ch.actividad_id));
+      if (a && !eq.includes(proyectoDePlan(a.plan_id))) throw new Error('Esa actividad no pertenece a los proyectos que tiene designados');
+    }
+  };
+
   const EJECUTORES = {
     async resumen_portafolio({ fecha_corte }, ctx) {
-      const e = await servicio.estado({ corte: fecha_corte, proyecto_id: ctx && ctx.proyecto ? ctx.proyecto.proyecto_id : undefined });
+      const e = await servicio.estado({ corte: fecha_corte, proyecto_id: ctx && ctx.proyecto ? ctx.proyecto.proyecto_id : undefined, proyectos: equipoDe(ctx) });
       return {
-        fecha_corte: ff(e.corte), metodo: e.metodo, proyecto: ctx && ctx.proyecto ? `${ctx.proyecto.codigo} · ${ctx.proyecto.nombre}` : 'todos los proyectos', indicadores: e.indicadores, entregables: e.entregables,
+        fecha_corte: ff(e.corte), metodo: e.metodo, proyecto: ctx && ctx.proyecto ? `${ctx.proyecto.codigo} · ${ctx.proyecto.nombre}` : equipoDe(ctx) ? 'los proyectos que tiene designados' : 'todos los proyectos', indicadores: e.indicadores, entregables: e.entregables,
         consultores: e.consultores.map((it) => {
           const p = it.pronostico;
           const v = it.vigencia;
@@ -493,8 +510,8 @@ function crearAgente({ servicio, cliente: clienteInyectado = null }) {
       };
     },
 
-    async detalle_consultor({ clave, fecha_corte }) {
-      const c = await porClave(clave);
+    async detalle_consultor({ clave, fecha_corte }, ctx) {
+      const c = await porClave(clave, ctx);
       const det = await servicio.detalleConsultor(c.consultor_id, { verPersonales: false, corte: fecha_corte });
       return {
         fecha_corte: ff(det.corte),
@@ -522,15 +539,18 @@ function crearAgente({ servicio, cliente: clienteInyectado = null }) {
     },
 
     async listar_alertas({ prioridad, clave }, ctx) {
-      const e = await servicio.estado();
+      if (clave) await porClave(clave, ctx); // el Jefe de Proyecto: solo profesionales de sus proyectos
+      const e = await servicio.estado({ proyectos: equipoDe(ctx) });
       const ids = clave ? null : await delProyecto(ctx);
       return e.alertas.filter((a) => (!prioridad || a.prioridad === prioridad) && (!clave || a.clave === String(clave).toUpperCase()) && (!ids || ids.has(a.consultor_id)))
         .map((a) => ({ prioridad: a.prioridad, codigo: a.codigo, clave: a.clave, titulo: a.titulo, detalle: a.detalle, accion: a.accion }));
     },
 
-    async resumen_proyectos({ fecha_corte }) {
-      const d = await servicio.datos();
-      const e = await servicio.estado({ corte: fecha_corte });
+    async resumen_proyectos({ fecha_corte }, ctx) {
+      const eq = equipoDe(ctx);
+      const todo = await servicio.datos();
+      const d = eq ? { ...todo, proyectos: todo.proyectos.filter((p) => eq.includes(Number(p.proyecto_id))) } : todo;
+      const e = await servicio.estado({ corte: fecha_corte, proyectos: eq });
       const vivos = d.proyectos.filter((p) => p.activo !== 0 && p.activo !== false);
       const equipos = Object.fromEntries(await Promise.all(vivos.map(async (p) => [p.proyecto_id, await servicio.equipoDe(p.proyecto_id)])));
       const r = construirPortafolio(d, e, { equipos });
@@ -541,7 +561,7 @@ function crearAgente({ servicio, cliente: clienteInyectado = null }) {
     },
 
     async consultar_partes_diarios({ clave, desde, hasta, limite = 15 }, ctx) {
-      const c = clave ? await porClave(clave) : null;
+      const c = clave ? await porClave(clave, ctx) : null;
       if (!c && !(ctx && ctx.proyecto)) throw new Error('Indique la clave del profesional o elija un proyecto');
       const d = await servicio.datos();
       const partes = await servicio.repo.listarPartes({ consultor_id: c && c.consultor_id, proyecto_id: c ? undefined : ctx.proyecto.proyecto_id, desde, hasta, limite: Math.min(Number(limite) || 15, 50) });
@@ -555,8 +575,9 @@ function crearAgente({ servicio, cliente: clienteInyectado = null }) {
       }));
     },
 
-    async simular_cambios({ cambios, fecha_corte }) {
-      const r = await servicio.simular(cambios, { corte: fecha_corte });
+    async simular_cambios({ cambios, fecha_corte }, ctx) {
+      await exigirActividadesDelEquipo(cambios, ctx);
+      const r = await servicio.simular(cambios, { corte: fecha_corte, proyectos: equipoDe(ctx) });
       return {
         fecha_corte: ff(r.corte),
         impacto: r.impacto.map((x) => ({ ...x, fin_probable_antes: ff(x.fin_probable_antes), fin_probable_despues: ff(x.fin_probable_despues), actividades: x.actividades.slice(0, 15).map((a) => ({ ...a, fin_probable_antes: ff(a.fin_probable_antes), fin_probable_despues: ff(a.fin_probable_despues) })) })),
@@ -565,8 +586,8 @@ function crearAgente({ servicio, cliente: clienteInyectado = null }) {
     },
 
     async consultar_historial_adendas({ clave }, ctx) {
-      const c = clave ? await porClave(clave) : null;
-      const e = await servicio.estado();
+      const c = clave ? await porClave(clave, ctx) : null;
+      const e = await servicio.estado({ proyectos: equipoDe(ctx) });
       const ids = c ? null : await delProyecto(ctx);
       // Solo se expone lo contractual: ni DNI, teléfono ni correo (regla 8).
       return e.consultores.filter((it) => (!c || it.consultor.consultor_id === c.consultor_id) && (!ids || ids.has(it.consultor.consultor_id))).map((it) => ({
@@ -587,7 +608,12 @@ function crearAgente({ servicio, cliente: clienteInyectado = null }) {
     },
 
     async consultar_bitacora({ clave, limite = 20 }, ctx) {
-      const c = clave ? await porClave(clave) : null;
+      const c = clave ? await porClave(clave, ctx) : null;
+      // el Jefe de Proyecto sin profesional ni proyecto en pantalla: la de cada uno de sus proyectos, nunca la general
+      if (!c && !(ctx && ctx.proyecto) && equipoDe(ctx)) {
+        const partes = await Promise.all(equipoDe(ctx).map((pid) => EJECUTORES.consultar_bitacora({ limite }, { ...ctx, proyecto: { proyecto_id: pid } })));
+        return partes.flat().sort((a, b) => String(b.fecha).localeCompare(String(a.fecha))).slice(0, Math.min(limite, 50));
+      }
       // Regla 8 y D4: el modelo nunca recibe datos personales ni el monto de la OS, ni siquiera cuando el usuario es ADMIN.
       const filas = servicio.sanearBitacora(await servicio.repo.listarBitacora({ consultor_id: c && c.consultor_id, proyecto_id: !c && ctx && ctx.proyecto ? ctx.proyecto.proyecto_id : undefined, limite: Math.min(limite, 50) }), { verPersonales: false, verMonto: () => false });
       // los textos libres (partes diarios, observaciones, motivos) pueden traer DNI, teléfonos o correos: se redactan
@@ -598,6 +624,7 @@ function crearAgente({ servicio, cliente: clienteInyectado = null }) {
 
     async proponer_cambios(entrada, ctx) {
       const cambiosAct = entrada.cambios.filter((c) => c.tipo === 'actualizar_actividad').map((c) => ({ actividad_id: c.actividad_id, ...c.campos }));
+      await exigirActividadesDelEquipo(cambiosAct, ctx);
       let impacto = null;
       if (cambiosAct.length) {
         try { impacto = (await servicio.simular(cambiosAct)).impacto; } catch (err) { return { error: `La propuesta no es válida: ${err.message}` }; }
@@ -667,10 +694,14 @@ function crearAgente({ servicio, cliente: clienteInyectado = null }) {
     const propio = ambito ? datosParam.consultores.find((c) => c.consultor_id === ambito.consultor_id) : null;
     // Proyecto en pantalla: el del menú lateral (o, para el PROFESIONAL, el suyo); acota las herramientas y el prompt
     const enFicha = consultor_id ? datosParam.consultores.find((c) => c.consultor_id === Number(consultor_id)) : null;
-    const pid = propio ? propio.proyecto_id : proyecto_id ? Number(proyecto_id) : enFicha ? enFicha.proyecto_id : null;
+    // el Jefe de Proyecto solo consulta los proyectos que tiene designados (17/12/2026): un proyecto ajeno no se toma
+    const equipo = usuario.rol === 'JEFE_PROYECTO' ? (usuario.proyectos || []).map(Number) : null;
+    const pidPedido = propio ? propio.proyecto_id : proyecto_id ? Number(proyecto_id) : enFicha ? enFicha.proyecto_id : null;
+    const pid = pidPedido && (!equipo || equipo.includes(Number(pidPedido))) ? pidPedido : null;
     const proyecto = pid ? (datosParam.proyectos || []).find((x) => x.proyecto_id === pid && x.activo !== 0 && x.activo !== false) || null : null;
-    const ctx = { conversacion_id: conv.conversacion_id, usuario: usuario.correo, propuestas: [], ambito, proyecto };
-    const aviso = propio ? `\n\nPERFIL PROFESIONAL: esta persona es ${propio.nombres} (clave ${propio.clave}). Responda únicamente sobre su propia información (su vigencia, adendas, plan, actividades, alertas y bitácora). Si pregunta por otros profesionales o por el portafolio, indique que su perfil solo permite consultar su propia información. No proponga cambios: registra lo que hizo y su avance con «Acciones» de cada actividad (o en «Registrar acciones ejecutadas»).` : '';
+    const ctx = { conversacion_id: conv.conversacion_id, usuario: usuario.correo, propuestas: [], ambito, proyecto, equipo };
+    const aviso = propio ? `\n\nPERFIL PROFESIONAL: esta persona es ${propio.nombres} (clave ${propio.clave}). Responda únicamente sobre su propia información (su vigencia, adendas, plan, actividades, alertas y bitácora). Si pregunta por otros profesionales o por el portafolio, indique que su perfil solo permite consultar su propia información. No proponga cambios: registra lo que hizo y su avance con «Acciones» de cada actividad (o en «Registrar acciones ejecutadas»).` : ''
+      + (equipo ? `\n\nPERFIL JEFE DE PROYECTO: solo puede consultar los proyectos que tiene designados (${(datosParam.proyectos || []).filter((x) => equipo.includes(Number(x.proyecto_id))).map((x) => x.codigo).join(', ') || 'ninguno por ahora'}). Si pregunta por otros proyectos o por toda la cartera, indique que solo el Director OTI los ve todos.` : '');
     const herramientas = ambito ? HERRAMIENTAS.filter((t) => !['proponer_cambios', 'resumen_proyectos'].includes(t.name)) : HERRAMIENTAS;
     const uso = { entrada: 0, salida: 0 };
     const herramientasUsadas = [];

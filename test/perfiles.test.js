@@ -403,9 +403,10 @@ test('Proyectos: alta, validaciones, profesional dentro del proyecto y filtro po
   const otro = await admin('POST', '/api/proyectos', { nombre: 'Segundo proyecto de prueba' });
   assert.match(otro.cuerpo.codigo, new RegExp(`^PRY-${anio}-002$`));
   const pid = nuevo.cuerpo.proyecto_id;
-  // sin estar en el equipo del proyecto nuevo, el Jefe de Proyecto lo ve pero no escribe en él
+  // sin estar en el equipo del proyecto nuevo, el Jefe de Proyecto no lo ve ni escribe en él (17/12/2026)
   const altaAntes = { clave: 'NEQ', nombres: 'Persona Fuera de Equipo', contrato_numero: '899-2026-TEST', adenda_inicio: '2026-11-01', adenda_plazo_dias: 30 };
-  assert.ok((await jefe('GET', '/api/proyectos')).cuerpo.some((p) => p.proyecto_id === pid && p.escribe === false), 'lo ve, marcado como solo lectura');
+  assert.ok(!(await jefe('GET', '/api/proyectos')).cuerpo.some((p) => p.proyecto_id === pid), 'no lo ve: no está designado');
+  assert.ok((await admin('GET', '/api/proyectos')).cuerpo.some((p) => p.proyecto_id === pid), 'el Director OTI ve todos');
   assert.equal((await jefe('POST', `/api/proyectos/${pid}/profesionales`, altaAntes)).estado, 403);
   assert.ok(!(await admin('GET', `/api/estado?proyecto_id=${pid}`)).cuerpo.consultores.length, 'el 403 no dejó nada escrito');
   await integrar(j.usuario.usuario_id, pid, true);
@@ -421,7 +422,8 @@ test('Proyectos: alta, validaciones, profesional dentro del proyecto y filtro po
   const alta = { clave: 'jqz', nombres: 'Juan Quispe Zamora', perfil: 'Analista de datos', contrato_numero: '900-2026-TEST', expediente: 'EXP-900', adenda_inicio: '2026-11-01', adenda_plazo_dias: 60 };
   assert.equal((await jefe('POST', `/api/proyectos/${pid}/profesionales`, { ...alta, clave: 'J1' })).estado, 400, 'clave inválida');
   assert.equal((await jefe('POST', `/api/proyectos/${pid}/profesionales`, { ...alta, contrato_numero: '033-2026-MIDAGRI-SERFOR-PKFW' })).estado, 409, 'contrato repetido');
-  assert.equal((await jefe('POST', '/api/proyectos/9999/profesionales', alta)).estado, 400, 'proyecto inexistente');
+  assert.equal((await admin('POST', '/api/proyectos/9999/profesionales', alta)).estado, 400, 'proyecto inexistente');
+  assert.equal((await jefe('POST', '/api/proyectos/9999/profesionales', alta)).estado, 403, 'para el Jefe, un proyecto que no tiene designado');
   const ok = await jefe('POST', `/api/proyectos/${pid}/profesionales`, alta);
   assert.equal(ok.estado, 200, JSON.stringify(ok.cuerpo));
   assert.equal(ok.cuerpo.consultor.clave, 'JQZ');
@@ -490,7 +492,8 @@ test('Proyectos sin adendas ni línea base: Orden de Servicio, documentos y cont
   const sinProf = await admin('POST', '/api/proyectos', { nombre: 'Proyecto de gestión sin personal', con_profesionales: 0, con_adendas: 1, con_orden_servicio: 1 });
   assert.equal(sinProf.estado, 200, JSON.stringify(sinProf.cuerpo));
   assert.deepEqual([sinProf.cuerpo.con_profesionales, sinProf.cuerpo.con_adendas, sinProf.cuerpo.con_orden_servicio, sinProf.cuerpo.con_tdr], [0, 0, 0, 0]);
-  assert.equal((await jefe('POST', `/api/proyectos/${sinProf.cuerpo.proyecto_id}/profesionales`, { clave: 'SIN', nombres: 'Persona Sin Proyecto', contrato_numero: 'OS-000' })).estado, 409);
+  assert.equal((await admin('POST', `/api/proyectos/${sinProf.cuerpo.proyecto_id}/profesionales`, { clave: 'SIN', nombres: 'Persona Sin Proyecto', contrato_numero: 'OS-000' })).estado, 409);
+  assert.equal((await jefe('POST', `/api/proyectos/${sinProf.cuerpo.proyecto_id}/profesionales`, { clave: 'SIN', nombres: 'Persona Sin Proyecto', contrato_numero: 'OS-000' })).estado, 403, 'el Jefe no designado ni lo ve');
 
   // con personal por Orden de Servicio: el registro es otro (test/contrataciones.test.js); el antiguo, con fechas a mano, ya no aplica
   const p = await admin('POST', '/api/proyectos', { nombre: 'Proyecto con personal por Orden de Servicio', con_profesionales: 1, con_adendas: 0, con_linea_base: 0, con_orden_servicio: 1, con_tdr: 1 });

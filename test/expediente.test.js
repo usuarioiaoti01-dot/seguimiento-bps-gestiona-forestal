@@ -63,7 +63,7 @@ test('construirExpediente: la observación y la conformidad van con su entregabl
   assert.deepEqual(r.documentos.map((d) => d.del_entregable), [null, 31, 31, null, 32, null]);
 });
 
-test('API del expediente: el equipo ve todo; un Jefe ajeno, sin los confidenciales', async () => {
+test('API del expediente: el equipo ve todo; un Jefe no designado no lo ve', async () => {
   const { app } = await crearApp();
   const servidor = await new Promise((ok) => { const s = app.listen(0, () => ok(s)); });
   const base = `http://127.0.0.1:${servidor.address().port}`;
@@ -95,9 +95,8 @@ test('API del expediente: el equipo ve todo; un Jefe ajeno, sin los confidencial
     assert.deepEqual(propio.documentos.map((d) => d.tipo), ['TDR', 'ORDEN_SERVICIO', 'NOTIFICACION']);
     assert.equal(propio.confidenciales_ocultos, 0);
     assert.ok(propio.documentos.every((d) => d.profesional === 'Elena Ximena Pardo' && d.pertenece_a === 'OS N.° OS-EXP-1'));
-    const ajeno = (await beto.c('GET', `/api/proyectos/${pid}/expediente`)).cuerpo;
-    assert.deepEqual(ajeno.documentos.map((d) => d.tipo), ['TDR']);
-    assert.equal(ajeno.confidenciales_ocultos, 2);
+    // un Jefe no designado en el proyecto no ve su expediente (17/12/2026)
+    assert.equal((await beto.c('GET', `/api/proyectos/${pid}/expediente`)).estado, 403);
     const os = propio.documentos.find((d) => d.tipo === 'ORDEN_SERVICIO');
     const desc = await fetch(`${base}/api/documentos/${os.documento_id}/archivo`, { headers: { 'X-SGF': '1' } });
     assert.equal(desc.status, 401, 'sin sesión no se descarga');

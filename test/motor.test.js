@@ -415,3 +415,16 @@ test('tablero general: avance promedio, días al próximo entregable y ciclo de 
   // sin proyectos con avance calculado: promedio nulo
   assert.equal(construirPortafolio({ ...d, proyectos: [], consultores: [] }, construirEstado(d, { corte: '2026-12-02' })).resumen.avance_promedio, null);
 });
+
+test('construirEstado: `proyectos` limita el estado a los proyectos visibles (Jefe de Proyecto, 17/12/2026)', () => {
+  const datos = JSON.parse(JSON.stringify(semilla));
+  const pid = datos.consultores[0].proyecto_id;
+  const otro = { ...datos.consultores[0], consultor_id: 99901, clave: 'ZZZ', nombres: 'Profesional de otro proyecto', proyecto_id: 99999 };
+  datos.consultores.push(otro);
+  const todos = construirEstado(datos, { corte: '2026-11-04' });
+  assert.ok(todos.consultores.some((it) => it.consultor.consultor_id === 99901), 'sin filtro: todos (Director OTI)');
+  const suyos = construirEstado(datos, { corte: '2026-11-04', proyectos: [pid] });
+  assert.ok(suyos.consultores.length > 0 && suyos.consultores.every((it) => it.consultor.proyecto_id === pid));
+  assert.ok(!suyos.alertas.some((a) => a.consultor_id === 99901), 'ni sus alertas');
+  assert.equal(construirEstado(datos, { corte: '2026-11-04', proyectos: [] }).consultores.length, 0, 'sin proyectos designados no ve ninguno');
+});

@@ -39,7 +39,8 @@ test('el agente usa herramientas, propone cambios y la propuesta se aplica con t
     { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Preparé la propuesta; aplíquela con el botón.' }] },
   ]);
   const agente = crearAgente({ servicio, cliente });
-  const usuario = { correo: 'editor@serfor.gob.pe', nombre: 'Editor', rol: 'JEFE_PROYECTO' };
+  // el Jefe de Proyecto consulta los proyectos que tiene designados (17/12/2026): aquí, el de APA
+  const usuario = { correo: 'editor@serfor.gob.pe', nombre: 'Editor', rol: 'JEFE_PROYECTO', proyectos: [d.consultores.find((c) => c.clave === 'APA').proyecto_id] };
   const r = await agente.conversar({ texto: '¿Cómo va Armando Pimentel?', usuario });
 
   assert.equal(r.respuesta, 'Preparé la propuesta; aplíquela con el botón.');
@@ -63,6 +64,35 @@ test('el agente usa herramientas, propone cambios y la propuesta se aplica con t
   const msgs = await repo.listarMensajes(r.conversacion_id);
   assert.equal(msgs.length, 2);
   assert.equal(msgs[1].tokens_entrada, 300);
+});
+
+test('el Jefe de Proyecto no consulta con el asistente profesionales ni proyectos que no tiene designados', async () => {
+  const repo = crearRepositorioMemoria({ semilla });
+  const servicio = crearServicio(repo);
+  const d = await servicio.datos(true);
+  const act = d.actividades.find((a) => a.plan_id === d.planes.find((p) => p.consultor_id === d.consultores.find((c) => c.clave === 'APA').consultor_id).plan_id);
+  const cliente = clienteSimulado([
+    { stop_reason: 'tool_use', content: [
+      { type: 'tool_use', id: 't1', name: 'detalle_consultor', input: { clave: 'APA' } },
+      { type: 'tool_use', id: 't2', name: 'resumen_proyectos', input: {} },
+      { type: 'tool_use', id: 't3', name: 'resumen_portafolio', input: {} },
+      { type: 'tool_use', id: 't4', name: 'simular_cambios', input: { cambios: [{ actividad_id: act.actividad_id, avance: 50 }] } },
+      { type: 'tool_use', id: 't5', name: 'consultar_bitacora', input: {} },
+    ] },
+    { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Solo puedo consultar sus proyectos.' }] },
+  ]);
+  const agente = crearAgente({ servicio, cliente });
+  const usuario = { correo: 'jefe.ajeno@serfor.gob.pe', nombre: 'Jefe Ajeno', rol: 'JEFE_PROYECTO', proyectos: [] };
+  const r = await agente.conversar({ texto: '¿Cómo va APA?', usuario, proyecto_id: d.consultores.find((c) => c.clave === 'APA').proyecto_id });
+  assert.equal(r.respuesta, 'Solo puedo consultar sus proyectos.');
+  const res = Object.fromEntries(cliente.llamadas[1].messages.at(-1).content.map((x) => [x.tool_use_id, JSON.parse(x.content)]));
+  assert.match(res.t1.error, /proyectos que tiene designados/);
+  assert.deepEqual(res.t2.proyectos, [], 'el resumen de proyectos no trae los ajenos');
+  assert.deepEqual(res.t3.consultores, [], 'ni el resumen del portafolio');
+  assert.match(res.t3.proyecto, /designados/, 'el proyecto en pantalla ajeno no se toma');
+  assert.match(res.t4.error, /no pertenece/);
+  assert.deepEqual(res.t5, [], 'ni la bitácora');
+  assert.match(cliente.llamadas[0].system[0].text, /PERFIL JEFE DE PROYECTO/);
 });
 
 test('sin clave de API el asistente responde 503 con un mensaje claro', async () => {
