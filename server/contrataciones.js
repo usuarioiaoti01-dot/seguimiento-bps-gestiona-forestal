@@ -27,7 +27,8 @@ const ff = (s) => (s ? String(s).slice(0, 10).split('-').reverse().join('/') : '
 const MONTO_MAX = 9999999999.99;
 const TTL_TEMPORAL = 60 * 60000;
 const FORMATOS_EVIDENCIA = ['pdf', 'jpg', 'png', 'docx', 'xlsx'];
-const FORMATOS_LINEA_BASE = ['pdf', 'docx', 'xlsx', 'csv', 'xml']; // documento de línea base del proyecto continuo
+const ESTADO_ENT = { PENDIENTE: 'pendiente', PRESENTADO: 'presentado', EN_REVISION: 'en revisión', OBSERVADO: 'observado', SUBSANADO: 'subsanado', CONFORME: 'conforme', ANULADO: 'anulado' };
+const FORMATOS_LINEA_BASE =['pdf', 'docx', 'xlsx', 'csv', 'xml']; // documento de línea base del proyecto continuo
 
 /** Toda escritura sobre una OS existente exige la revisión que leyó el cliente (regla invariante 4). */
 function exigirRevision(enviada, actual) {
@@ -304,7 +305,11 @@ function crearContrataciones({ servicio, repo, almacen, leerDocumento = null, ex
    * personales (redactarPersonales en el agente) y su respuesta es solo una propuesta.
    */
   async function leerTdr(token, ctx) {
-    const f = tomarTemporal(token, ctx, 'los Términos de Referencia');
+    return analizarTdr(tomarTemporal(token, ctx, 'los Términos de Referencia'), ctx);
+  }
+
+  /** Lee un TDR ({ buffer, nombre }) con el asistente y devuelve lo que declara, con sus advertencias. */
+  async function analizarTdr(f, ctx) {
     if (!leerDocumento) throw error(503, 'La lectura de documentos no está disponible');
     if (!extraerTdrConIA) throw error(503, 'La lectura del TDR requiere el asistente de IA, que no está configurado (ANTHROPIC_API_KEY)');
     const leido = await leerDocumento(f.buffer, f.nombre);
@@ -321,6 +326,177 @@ function crearContrataciones({ servicio, repo, almacen, leerDocumento = null, ex
       advertencias.push(...errores, ...adv);
     }
     return { ...t, advertencias, datos_personales_omitidos: r.omitidos || 0 };
+  }
+
+  // ---------------------------------------------------------------- corrección de los entregables (OS registrada o en ejecución)
+  const sinTilde = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const diasEntre = (desde, hasta) => aDia(hasta) - aDia(desde);
+
+  /**
+   * Revisa una lista de entregables corregida contra la OS (sin escribir) y calcula lo que cambiaría.
+   * entrada: { plazo_dias? (de la OS), entregables: [{ entregable_servicio_id?, nombre, plazo_dias | fecha_limite, porcentaje_pago, descripcion }] }
+   * Reglas: los ya presentados, observados o con conformidad no se tocan ni se quitan; los pendientes se corrigen, y solo
+   * se agregan al final o se quitan los últimos (la numeración la usan los hitos del plan). La fecha límite puede darse
+   * como plazo (días desde la notificación) o como fecha: el servidor las reconcilia.
+   */
+  function evaluarCorreccion({ d, k, entregables, entrada }) {
+    const e = entrada || {};
+    const errores = []; const filas = []; const cambios = [];
+    const notif = k.fecha_notificacion;
+    const plazoOS = e.plazo_dias === undefined || e.plazo_dias === null || e.plazo_dias === '' ? Number(k.plazo_dias) : Number(e.plazo_dias);
+    const lista = Array.isArray(e.entregables) ? e.entregables : [];
+    if (!lista.length) errores.push('Registre al menos un entregable');
+    const vistos = new Set();
+    const actividadesDe = (x) => (d.actividades || []).filter((a) => vivo(a) && a.estado !== 'ANULADA' && a.entregable_servicio_id === x.entregable_servicio_id).length;
+    const nuevos = [];
+    for (const [i, x] of lista.entries()) {
+      const previo = x.entregable_servicio_id ? entregables.find((p) => p.entregable_servicio_id === Number(x.entregable_servicio_id)) : null;
+      if (x.entregable_servicio_id && !previo) { errores.push(`Entregable ${i + 1}: ya no existe en esta Orden de Servicio. Recargue y vuelva a intentar`); continue; }
+      if (previo) vistos.add(previo.entregable_servicio_id);
+      // plazo y/o fecha límite
+      let plazo = x.plazo_dias === '' || x.plazo_dias === null || x.plazo_dias === undefined ? NaN : Number(x.plazo_dias);
+      if (x.fecha_limite) {
+        if (!esFecha(x.fecha_limite)) { errores.push(`Entregable ${previo ? previo.numero : i + 1}: la fecha límite debe tener formato AAAA-MM-DD`); continue; }
+        if (notif) {
+          const porFecha = diasEntre(notif, x.fecha_limite);
+          if (Number.isInteger(plazo) && plazo !== porFecha && !(previo && previo.fecha_limite === x.fecha_limite && previo.plazo_dias === plazo)) errores.push(`Entregable ${previo ? previo.numero : i + 1}: el plazo (${plazo} días) y la fecha límite (${ff(x.fecha_limite)}) no coinciden: indique solo uno`);
+          if (!Number.isInteger(plazo) || previo === null || plazo !== porFecha) plazo = porFecha;
+        }
+      }
+      const fila = { previo, entregable_servicio_id: previo ? previo.entregable_servicio_id : null, nombre: String(x.nombre || '').trim(), descripcion: x.descripcion ? String(x.descripcion).trim().slice(0, 1000) : (previo ? previo.descripcion || null : null), plazo_dias: plazo, porcentaje_pago: x.porcentaje_pago === '' || x.porcentaje_pago === undefined ? null : x.porcentaje_pago };
+      if (previo) fila.numero = previo.numero; else nuevos.push(fila);
+      filas.push(fila);
+    }
+    // los entregables que no vienen en la lista
+    const omitidos = entregables.filter((p) => !vistos.has(p.entregable_servicio_id));
+    for (const p of omitidos) {
+      if (p.estado !== 'PENDIENTE') errores.push(`El entregable ${p.numero} está ${(ESTADO_ENT[p.estado] || String(p.estado).toLowerCase())}: no se puede quitar`);
+      else if (actividadesDe(p)) errores.push(`El entregable ${p.numero} tiene actividades del plan de trabajo vinculadas: cámbielas de hito antes de quitarlo`);
+    }
+    // numeración: los existentes conservan su número; los nuevos siguen al último
+    const restantes = entregables.filter((p) => vistos.has(p.entregable_servicio_id));
+    const quitadosNum = omitidos.filter((p) => p.estado === 'PENDIENTE').map((p) => p.numero);
+    if (quitadosNum.length && restantes.some((p) => p.numero > Math.min(...quitadosNum))) errores.push('Solo se pueden quitar los últimos entregables: la numeración la usan los hitos del plan de trabajo');
+    const ultimoRestante = Math.max(0, ...restantes.map((p) => p.numero));
+    nuevos.forEach((f, j) => { f.numero = ultimoRestante + j + 1; });
+    filas.sort((a, b) => a.numero - b.numero);
+    // los bloqueados no cambian
+    for (const f of filas) {
+      const p = f.previo;
+      if (!p || p.estado === 'PENDIENTE') continue;
+      const igual = f.nombre === String(p.nombre).trim() && Number(f.plazo_dias) === Number(p.plazo_dias) && String(f.porcentaje_pago ?? '') === String(p.porcentaje_pago ?? '');
+      if (!igual) errores.push(`El entregable ${p.numero} está ${(ESTADO_ENT[p.estado] || String(p.estado).toLowerCase())}: no se modifica`);
+    }
+    const { errores: errVal, advertencias } = validarEntregables({ plazo_dias: plazoOS, entregables: filas.map((f) => ({ nombre: f.nombre, plazo_dias: f.plazo_dias, porcentaje_pago: f.porcentaje_pago })) });
+    errores.push(...errVal);
+    const resultado = filas.map((f) => {
+      const p = f.previo;
+      const fecha_limite = notif && Number.isInteger(f.plazo_dias) ? aFecha(aDia(notif) + f.plazo_dias) : null;
+      const cambia = !p ? 'NUEVO' : (Number(p.plazo_dias) !== Number(f.plazo_dias) ? 'PLAZO' : (f.nombre !== String(p.nombre).trim() || String(f.porcentaje_pago ?? '') !== String(p.porcentaje_pago ?? '') || (f.descripcion || null) !== (p.descripcion || null)) ? 'DATOS' : null);
+      if (cambia) cambios.push({ numero: f.numero, tipo: cambia, antes: p ? { nombre: p.nombre, plazo_dias: p.plazo_dias, fecha_limite: p.fecha_limite, porcentaje_pago: p.porcentaje_pago } : null, despues: { nombre: f.nombre, plazo_dias: f.plazo_dias, fecha_limite, porcentaje_pago: f.porcentaje_pago } });
+      return { entregable_servicio_id: f.entregable_servicio_id, numero: f.numero, nombre: f.nombre, descripcion: f.descripcion, plazo_dias: f.plazo_dias, fecha_limite, porcentaje_pago: f.porcentaje_pago, estado: p ? p.estado : 'PENDIENTE', bloqueado: !!p && p.estado !== 'PENDIENTE', cambio: cambia };
+    });
+    for (const p of omitidos.filter((x) => x.estado === 'PENDIENTE')) cambios.push({ numero: p.numero, tipo: 'QUITADO', antes: { nombre: p.nombre, plazo_dias: p.plazo_dias, fecha_limite: p.fecha_limite, porcentaje_pago: p.porcentaje_pago }, despues: null });
+    const cambiaPlazoOS = Number.isInteger(plazoOS) && plazoOS !== Number(k.plazo_dias);
+    if (cambiaPlazoOS) cambios.push({ numero: null, tipo: 'PLAZO_OS', antes: { plazo_dias: k.plazo_dias, fecha_fin: k.fecha_fin }, despues: { plazo_dias: plazoOS, fecha_fin: notif ? aFecha(aDia(notif) + plazoOS) : null } });
+    return { errores, advertencias, entregables: resultado, cambios, quitar: omitidos.filter((x) => x.estado === 'PENDIENTE'), plazoOS, cambiaPlazoOS, fin: notif && Number.isInteger(plazoOS) ? aFecha(aDia(notif) + plazoOS) : null };
+  }
+
+  /** Vista previa de la corrección (no escribe): fechas resultantes, cambios, errores y advertencias. */
+  async function previsualizarCorreccion(contrato_id, entrada) {
+    const { d, k, proy, entregables } = await contexto(contrato_id, false);
+    exigirOS(k, proy);
+    if (!['REGISTRADA', 'EN_EJECUCION'].includes(k.estado_contratacion)) throw error(409, 'Solo se corrigen los entregables de una Orden de Servicio registrada o en ejecución');
+    const r = evaluarCorreccion({ d, k, entregables, entrada });
+    return { errores: r.errores, advertencias: r.advertencias, entregables: r.entregables, cambios: r.cambios, fin: r.fin, plazo_dias: r.plazoOS, notificada: !!k.fecha_notificacion };
+  }
+
+  /**
+   * Corrige los entregables (nombre, plazo o fecha límite, % de pago, alta o baja de los últimos) y, si hace falta, el
+   * plazo total de la OS. Exige el motivo y, de preferencia, la cláusula del TDR que lo sustenta; queda en la bitácora.
+   * entrada: { entregables, plazo_dias?, motivo, sustento?, revision }
+   */
+  async function corregirEntregables(contrato_id, entrada, ctx) {
+    const e = entrada || {};
+    const { d, k, c, proy, entregables, periodos } = await contexto(contrato_id);
+    exigirOS(k, proy);
+    if (!['REGISTRADA', 'EN_EJECUCION'].includes(k.estado_contratacion)) throw error(409, 'Solo se corrigen los entregables de una Orden de Servicio registrada o en ejecución');
+    exigirRevision(e.revision, k.revision);
+    const motivo = String(e.motivo || '').trim();
+    if (motivo.length < 10 || motivo.length > 600) throw error(400, 'Explique el motivo de la corrección (de 10 a 600 caracteres)', { requiereMotivo: true });
+    const sustento = String(e.sustento || '').trim().slice(0, 200);
+    const r = evaluarCorreccion({ d, k, entregables, entrada: e });
+    if (r.errores.length) throw error(400, r.errores.join('. '), { errores: r.errores });
+    if (!r.cambios.length) throw error(400, 'No hay cambios que registrar');
+    const texto = `Corrección de los entregables de la Orden de Servicio N.° ${k.numero}${sustento ? ` (TDR: ${sustento})` : ''}: ${motivo}`;
+    const base = { usuario: ctx.usuario, motivo: texto, origen: ctx.origen || 'UI', consultor_id: c.consultor_id };
+    const ajuste = r.cambiaPlazoOS && k.fecha_notificacion ? ajusteAmpliaciones(periodos, r.fin) : null;
+    const contrato = await repo.transaccion(async (t) => {
+      for (const f of r.entregables) {
+        const campos = { nombre: f.nombre, descripcion: f.descripcion, plazo_dias: f.plazo_dias, porcentaje_pago: f.porcentaje_pago };
+        if (f.fecha_limite) campos.fecha_limite = f.fecha_limite;
+        if (!f.entregable_servicio_id) {
+          await t.crear('entregable_servicio', filtrarColumnas('entregable_servicio', { contrato_id: k.contrato_id, numero: f.numero, estado: 'PENDIENTE', ...campos }), base);
+        } else if (f.cambio) {
+          const previo = entregables.find((p) => p.entregable_servicio_id === f.entregable_servicio_id);
+          await t.actualizar('entregable_servicio', previo.entregable_servicio_id, filtrarColumnas('entregable_servicio', campos), { ...base, revision: previo.revision, accion: f.cambio === 'PLAZO' ? 'REPROGRAMAR' : 'MODIFICAR' });
+        }
+      }
+      for (const p of r.quitar) await t.actualizar('entregable_servicio', p.entregable_servicio_id, { estado: 'ANULADO', activo: 0 }, { ...base, accion: 'ANULAR', revision: p.revision });
+      if (r.cambiaPlazoOS) {
+        const campos = { plazo_dias: r.plazoOS };
+        if (k.fecha_notificacion) campos.fecha_fin = ajuste.fin;
+        const fila = (await t.actualizar('contrato', k.contrato_id, campos, { ...base, revision: k.revision, accion: 'REPROGRAMAR' })).fila;
+        if (k.fecha_notificacion && ajuste.original) await t.actualizar('adenda', ajuste.original.adenda_id, { fecha_fin: r.fin, plazo_dias: r.plazoOS }, { ...base, accion: 'REPROGRAMAR', revision: ajuste.original.revision });
+        if (k.fecha_notificacion && ajuste.delta) {
+          for (const a of ajuste.ampliaciones) await t.actualizar('adenda', a.adenda_id, { fecha_inicio: aFecha(aDia(a.fecha_inicio) + ajuste.delta), fecha_fin: aFecha(aDia(a.fecha_fin) + ajuste.delta) }, { ...base, accion: 'REPROGRAMAR', revision: a.revision });
+        }
+        return fila;
+      }
+      // La OS es la raíz del agregado: incrementar su revisión serializa dos correcciones concurrentes.
+      return (await t.actualizar('contrato', k.contrato_id, {}, { ...base, revision: k.revision, tocar: true })).fila;
+    });
+    await servicio.recalcularYGuardar(ctx.usuario, texto);
+    return { cambios: r.cambios, advertencias: r.advertencias, revision: contrato.revision, fin: contrato.fecha_fin || null };
+  }
+
+  /**
+   * Coteja los entregables registrados con el TDR guardado de la OS (o del proyecto): lo lee con el asistente, no escribe,
+   * y devuelve fila por fila lo que difiere y una propuesta lista para revisar en «Corregir entregables».
+   */
+  async function cotejarTdr(contrato_id, ctx) {
+    const { k, proy, entregables } = await contexto(contrato_id, false);
+    exigirOS(k, proy);
+    if (!extraerTdrConIA) throw error(503, 'El cotejo con el TDR requiere el asistente de IA, que no está configurado (ANTHROPIC_API_KEY)');
+    const f = almacen.vigente('TDR', 'contrato', k.contrato_id) || almacen.vigente('TDR', 'proyecto', proy.proyecto_id);
+    if (!f) throw error(409, 'La Orden de Servicio no tiene su TDR guardado: adjúntelo para poder cotejarlo');
+    const ruta = almacen.rutaAbsoluta(f);
+    if (!ruta || !fs.existsSync(ruta)) throw error(409, 'No se encontró el archivo del TDR guardado');
+    const t = await analizarTdr({ buffer: fs.readFileSync(ruta), nombre: f.nombre_original }, ctx);
+    const notif = k.fecha_notificacion;
+    const delTdr = (t.entregables || []).map((x, i) => {
+      let plazo = x.plazo_dias || null;
+      if (!plazo && x.fecha_limite && notif && esFecha(x.fecha_limite)) plazo = diasEntre(notif, x.fecha_limite);
+      return { numero: Number(x.numero) || i + 1, nombre: x.nombre, plazo_dias: plazo, porcentaje_pago: x.porcentaje_pago ?? null, plazo_texto: x.plazo_texto || null };
+    });
+    const filas = [];
+    const maxN = Math.max(delTdr.length, entregables.length);
+    for (let n = 1; n <= maxN; n += 1) {
+      const reg = entregables.find((x) => x.numero === n) || null;
+      const tdr = delTdr.find((x) => x.numero === n) || null;
+      const difiere = [];
+      if (reg && tdr) {
+        if (tdr.plazo_dias && Number(tdr.plazo_dias) !== Number(reg.plazo_dias)) difiere.push('plazo');
+        if (tdr.porcentaje_pago !== null && Number(tdr.porcentaje_pago) !== Number(reg.porcentaje_pago ?? NaN)) difiere.push('pago');
+        const a = sinTilde(reg.nombre); const b = sinTilde(tdr.nombre);
+        if (b && a && !a.includes(b) && !b.includes(a)) difiere.push('nombre');
+      } else difiere.push(reg ? 'no_figura_en_tdr' : 'falta_registrar');
+      filas.push({ numero: n, registrado: reg && { entregable_servicio_id: reg.entregable_servicio_id, nombre: reg.nombre, plazo_dias: reg.plazo_dias, fecha_limite: reg.fecha_limite, porcentaje_pago: reg.porcentaje_pago, estado: reg.estado }, tdr, difiere });
+    }
+    const avisos = [...(t.advertencias || [])];
+    if (t.tipo_dias === 'HABILES') avisos.push('El TDR parece contar los plazos en días HÁBILES; el sistema cuenta días calendario desde la notificación. Verifique cada plazo e ingrese la fecha límite que corresponda.');
+    if (t.plazo_dias && Number(t.plazo_dias) !== Number(k.plazo_dias)) avisos.push(`El TDR fija un plazo total de ${t.plazo_dias} días y la Orden de Servicio está registrada con ${k.plazo_dias}.`);
+    return { documento: f.nombre_original, plazo_dias_tdr: t.plazo_dias || null, plazo_dias_os: k.plazo_dias, tipo_dias: t.tipo_dias || null, filas, hay_diferencias: filas.some((x) => x.difiere.length) || (t.plazo_dias && Number(t.plazo_dias) !== Number(k.plazo_dias)), advertencias: avisos };
   }
 
   // ---------------------------------------------------------------- 4. término anticipado
@@ -395,7 +571,7 @@ function crearContrataciones({ servicio, repo, almacen, leerDocumento = null, ex
     return { estado_contratacion: 'ANULADA' };
   }
 
-  return { subirTemporal, tomarTemporal, liberarTemporal, documentoProyecto, tomarDocumento, FORMATOS_EVIDENCIA, leerTdr, resolver, anular, registrar, reemplazarEntregables, previsualizarNotificacion, notificar, ampliarPlazo };
+  return { subirTemporal, tomarTemporal, liberarTemporal, documentoProyecto, tomarDocumento, FORMATOS_EVIDENCIA, leerTdr, resolver, anular, registrar, reemplazarEntregables, previsualizarCorreccion, corregirEntregables, cotejarTdr, previsualizarNotificacion, notificar, ampliarPlazo };
 }
 
 module.exports = { crearContrataciones };

@@ -1717,3 +1717,11 @@ a.banda-celda.ini-enlace:hover { background: var(--hover-nav); color: inherit; t
 /* Ficha: días hábiles de cada subactividad, editables junto a sus fechas */
 .sub-dias { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; }
 .sub-dias input { width: 56px; padding: 3px 6px; text-align: right; }
+
+/* Corregir entregables (OS registrada o en ejecución) */
+.ent-verificar { display: grid; gap: 8px; margin: 0 0 10px; justify-items: start; }
+.ent-verificar .alerta { width: 100%; border: 1px solid var(--line); border-radius: 8px; }
+.corr-tabla input { width: 100%; }
+.corr-tabla input[type="number"], .corr-tabla input[type="date"] { width: auto; }
+.corr-tabla input.corr-cambia, .campo input.corr-cambia { background: var(--ambar-suave); border-color: var(--ambar); }
+.corr-tabla tr.corr-bloqueada td { opacity: .7; }

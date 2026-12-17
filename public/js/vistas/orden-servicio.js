@@ -2,6 +2,7 @@
 // Las fechas las calcula el servidor (motor/plazos.js); aquí solo se muestran.
 import { api, esc, ff, modal, aviso, fallo, estado, ICONOS } from '../util.js';
 import { verDocumento } from './acciones.js';
+import { corregirEntregables } from './corregir-entregables.js';
 
 const MAX_PDF = 15 * 1024 * 1024;
 export const SEMAFORO_ENT = { ROJO: ['b-rojo', 'Atrasado'], AMBAR: ['b-ambar', 'Atención'], VERDE: ['b-verde', 'En plazo'], AZUL: ['b-azul', 'Presentado'], GRIS: ['b-gris', '—'] };
@@ -560,6 +561,9 @@ export async function verEntregables(c, { editable = false } = {}) {
           <div><dt>Notificación</dt><dd>${k.fecha_notificacion ? `${ff(k.fecha_notificacion)}` : 'Pendiente'}</dd></div>
           <div><dt>Plazo</dt><dd>${k.plazo_dias ? `${k.plazo_dias} días<small>${ff(k.fecha_inicio)} – ${ff(k.fecha_fin)}</small>` : '—'}</dd></div>
           ${'monto' in k ? `<div><dt>Monto</dt><dd>${soles(k.monto)}</dd></div>` : ''}</dl>
+        ${editable && ['REGISTRADA', 'EN_EJECUCION'].includes(k.estado_contratacion) ? `<div class="ent-verificar">
+          ${(d.verificar || []).length ? `<div class="alerta"><span class="badge b-ambar">Verifique con el TDR</span>${d.verificar.map((x) => `<div class="d">${esc(x)}</div>`).join('')}</div>` : ''}
+          <button type="button" class="btn peq" data-acc="corregir|0" title="Corregir plazos, fechas límite y porcentajes que no coincidan con el TDR">Corregir entregables</button></div>` : ''}
         <ol class="ent-lista">
         ${d.entregables.map((e) => { const [cl, tx] = SEMAFORO_ENT[e.semaforo] || SEMAFORO_ENT.GRIS; const acc = acciones(e); return `<li class="ent">
           <span class="ent-num" aria-label="Entregable ${e.numero}">${e.numero}</span>
@@ -576,7 +580,7 @@ export async function verEntregables(c, { editable = false } = {}) {
         </ol>
         ${!ejec ? '<p class="mut2" style="margin:0">Los entregables se reciben cuando la Orden de Servicio está en ejecución (notificada).</p>' : ''}`,
     });
-    const velo = document.querySelector('.velo');
+    const velo = [...document.querySelectorAll('.velo')].pop(); // la ventana recién abierta (puede haber otra debajo, como la de alertas)
     if (velo) velo.addEventListener('click', (ev) => {
       // documento del entregable: se ve en una ventana emergente sobre esta; «Salir» vuelve a los entregables
       const v = ev.target.closest('[data-ver-doc]');
@@ -592,6 +596,7 @@ export async function verEntregables(c, { editable = false } = {}) {
     await espera;
     if (!elegido) return cambio;
     const [accion, id] = elegido.split('|');
+    if (accion === 'corregir') { if (await corregirEntregables(c, d)) cambio = true; continue; }
     if (await accionEntregable(accion, d.entregables.find((x) => x.entregable_servicio_id === Number(id)))) cambio = true;
   }
 }

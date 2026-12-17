@@ -13,6 +13,7 @@ const { crearServicio } = require('./servicio');
 const { crearAgente } = require('./ia/agente');
 const seg = require('./seguridad');
 const { hoyLima, aDia } = require('./motor/calendario');
+const { validarEntregables } = require('./motor/plazos');
 const { crearPlanesPdf } = require('./planes-pdf');
 const { crearDocumentos } = require('./documentos');
 const { leer: leerArchivo } = require('./documentos/lector');
@@ -666,9 +667,18 @@ async function crearApp() {
     const contrato = { ...k };
     if (!(await verMonto(req, k.consultor_id))) delete contrato.monto;
     const docs = (x) => almacen.deEntidad('entregable_servicio', x.entregable_servicio_id).map((f) => ({ documento_id: f.documento_id, tipo: f.tipo, nombre: f.nombre_original, tipo_mime: f.tipo_mime || null, subido_en: f.subido_en }));
-    return { contrato, entregables: it ? it.entregables.filter((x) => x.contrato_id === k.contrato_id).map((x) => ({ ...x, documentos: docs(x) })) : [], corte: e.corte };
+    // coherencia de lo registrado (último entregable frente al plazo de la OS, % de pago…): invita a verificar con el TDR
+    const proy = d.proyectos.find((p) => p.proyecto_id === (d.consultores.find((c) => c.consultor_id === k.consultor_id) || {}).proyecto_id);
+    const vivos = d.entregables_servicio.filter((x) => x.contrato_id === k.contrato_id && x.activo !== 0 && x.estado !== 'ANULADO').sort((a, b) => a.numero - b.numero);
+    const coherencia = ['REGISTRADA', 'EN_EJECUCION'].includes(k.estado_contratacion) ? validarEntregables({ plazo_dias: k.plazo_dias, entregables: vivos }) : { errores: [], advertencias: [] };
+    const tieneTdr = !!(almacen.vigente('TDR', 'contrato', k.contrato_id) || (proy && almacen.vigente('TDR', 'proyecto', proy.proyecto_id)));
+    return { contrato, entregables: it ? it.entregables.filter((x) => x.contrato_id === k.contrato_id).map((x) => ({ ...x, documentos: docs(x) })) : [], corte: e.corte, verificar: [...coherencia.errores, ...coherencia.advertencias], tiene_tdr: tieneTdr };
   }));
   app.post('/api/contratos/:id/entregables', seg.requiere('EDITOR'), h((req) => contrataciones.reemplazarEntregables(req.params.id, (req.body || {}).entregables, (req.body || {}).revision, ctx(req))));
+  // Corrección de los entregables (OS registrada o en ejecución): vista previa, aplicación y cotejo con el TDR guardado
+  app.post('/api/contratos/:id/entregables/previsualizar', seg.requiere('EDITOR'), h((req) => contrataciones.previsualizarCorreccion(req.params.id, req.body || {})));
+  app.post('/api/contratos/:id/entregables/corregir', seg.requiere('EDITOR'), h((req) => contrataciones.corregirEntregables(req.params.id, req.body || {}, ctx(req))));
+  app.post('/api/contratos/:id/entregables/cotejar-tdr', seg.requiere('EDITOR'), h((req) => contrataciones.cotejarTdr(req.params.id, ctx(req))));
   app.post('/api/contratos/:id/notificacion/previsualizar', seg.requiere('EDITOR'), h((req) => contrataciones.previsualizarNotificacion(req.params.id, req.body || {})));
   app.post('/api/contratos/:id/notificacion', seg.requiere('EDITOR'), h((req) => contrataciones.notificar(req.params.id, req.body || {}, ctx(req))));
   // ------------------------------------------------------------ tablero general (Etapa 4): todos los proyectos
