@@ -749,13 +749,14 @@ function crearAgente({ servicio, cliente: clienteInyectado = null }) {
     const herramienta = adendaProf ? HERRAMIENTA_ADENDA_PROFESIONAL : lineaBase ? HERRAMIENTA_LINEA_BASE : entregable ? HERRAMIENTA_ENTREGABLE : ordenServicio ? HERRAMIENTA_OS : proy ? HERRAMIENTA_PROYECTO : tdr ? HERRAMIENTA_TDR : plan ? HERRAMIENTA_PLAN : adenda ? HERRAMIENTA_ADENDA : HERRAMIENTA_EXTRACCION;
     const api = obtenerCliente();
     const { texto: limpio, omitidos } = redactarPersonales(texto);
-    const MAX = 60000;
+    const MAX = config.ia.maxCaracteresDocumento || 300000; // documentos extensos (TDR, adendas): ver config.js
     const truncado = limpio.length > MAX;
     const datosParam = await servicio.datos();
     const modelo = ((datosParam.parametros || []).find((x) => x.codigo === 'MODELO_IA') || {}).valor || config.ia.modelo;
     const conv = await servicio.repo.crearConversacion(usuario.correo, adendaProf ? 'Lectura de la adenda o el contrato del profesional' : lineaBase ? 'Lectura de la línea base del proyecto' : entregable ? 'Lectura del documento de un entregable' : ordenServicio ? 'Lectura de Orden de Servicio y TDR del profesional' : proy ? 'Lectura de Orden de Servicio y TDR del proyecto' : tdr ? 'Lectura de Términos de Referencia' : plan ? 'Lectura de plan de trabajo' : adenda ? 'Lectura de documento de adenda' : 'Lectura de documento');
     const respuesta = await api.messages.create({
-      model: modelo, max_tokens: config.ia.maxTokens,
+      // con documentos más extensos hay más que devolver (objetivo, descripción, entregables): al menos 4096 tokens
+      model: modelo, max_tokens: Math.max(config.ia.maxTokens || 0, 4096),
       system: adendaProf ? SISTEMA_ADENDA_PROFESIONAL : lineaBase ? SISTEMA_LINEA_BASE : entregable ? SISTEMA_ENTREGABLE : ordenServicio ? SISTEMA_OS : proy ? SISTEMA_PROYECTO : tdr ? SISTEMA_TDR : plan ? SISTEMA_PLAN : adenda ? SISTEMA_ADENDA : SISTEMA_EXTRACCION, tools: [herramienta], tool_choice: { type: 'tool', name: herramienta.name },
       messages: [{ role: 'user', content: `${clave ? `Si el documento no indica el profesional, corresponde a la clave ${clave}.\n\n` : ''}Documento (entre las marcas):\n<<<INICIO\n${limpio.slice(0, MAX)}\nFIN>>>` }],
     });
@@ -844,7 +845,7 @@ function crearAgente({ servicio, cliente: clienteInyectado = null }) {
   async function formularPlan({ texto, usuario, contexto }) {
     const api = obtenerCliente();
     const { texto: limpio, omitidos } = redactarPersonales(texto);
-    const MAX = 80000;
+    const MAX = Math.max(config.ia.maxCaracteresDocumento || 0, 80000);
     const truncado = limpio.length > MAX;
     const datosParam = await servicio.datos();
     const modelo = ((datosParam.parametros || []).find((x) => x.codigo === 'MODELO_IA') || {}).valor || config.ia.modelo;

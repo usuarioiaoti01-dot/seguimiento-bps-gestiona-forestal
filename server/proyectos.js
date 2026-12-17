@@ -18,6 +18,7 @@
 const { aDia, aFecha } = require('./motor/calendario');
 const { validarEntregables } = require('./motor/plazos');
 const { normalizarEntregables } = require('./linea-base');
+const config = require('./config');
 
 const error = (estado, mensaje, extra = {}) => Object.assign(new Error(mensaje), { estado, ...extra });
 const PLAZO_MAX = 3650;
@@ -266,6 +267,25 @@ function extraerOrdenServicioSinIA({ os = '', tdr = '', claves = [] } = {}) {
   };
 }
 
+/**
+ * Junta los textos de varios documentos para el asistente sin pasar de `max` caracteres y sin que uno extenso (p. ej. un
+ * TDR de muchas páginas) deje fuera a los demás: si no caben, el espacio se reparte en partes iguales y lo que un
+ * documento breve no usa pasa a los otros; de cada documento recortado se envía su primera parte. Pura.
+ * partes: [[rotulo, texto]] → { texto, recortados: [rotulos] }
+ */
+function repartirTextos(partes, max) {
+  const lista = partes.filter(([, t]) => t).map(([rotulo, t]) => ({ rotulo, t: String(t) }));
+  const asignado = new Map();
+  let resto = Math.max(0, Math.floor(max) - lista.reduce((s, x) => s + x.rotulo.length + 12, 0)); // marcas «=== … ===»
+  [...lista].sort((a, b) => a.t.length - b.t.length).forEach((x, i, orden) => {
+    const n = Math.min(x.t.length, Math.floor(resto / (orden.length - i)));
+    asignado.set(x, n); resto -= n;
+  });
+  const recortados = lista.filter((x) => asignado.get(x) < x.t.length).map((x) => x.rotulo);
+  const texto = lista.map((x) => `=== ${x.rotulo} ===\n${x.t.slice(0, asignado.get(x))}`).join('\n\n');
+  return { texto, recortados };
+}
+
 /** fin = inicio + plazo − 1 (días calendario), o error si faltan datos. */
 function finPorPlazo(inicio, plazo) {
   const n = Number(plazo);
@@ -360,7 +380,16 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
     }
     return textos;
   }
-  const juntar = (textos) => [textos.os ? `=== ORDEN DE SERVICIO ===\n${textos.os}` : '', textos.tdr ? `=== TÉRMINOS DE REFERENCIA ===\n${textos.tdr}` : '', textos.contrato ? `=== CONTRATO ===\n${textos.contrato}` : '', textos.adenda ? `=== ADENDA ===\n${textos.adenda}` : ''].filter(Boolean).join('\n\n');
+  // los documentos juntos caben en lo que lee el asistente (config.ia.maxCaracteresDocumento), con un margen para lo que
+  // agregan la redacción de datos personales y la de montos; ninguno deja fuera a los demás (repartirTextos)
+  const limiteIA = Math.floor((config.ia.maxCaracteresDocumento || 300000) * 0.97);
+  const juntar = (textos) => repartirTextos([['ORDEN DE SERVICIO', textos.os], ['TÉRMINOS DE REFERENCIA', textos.tdr], ['CONTRATO', textos.contrato], ['ADENDA', textos.adenda]], limiteIA);
+  const NOMBRE_DOC = { 'ORDEN DE SERVICIO': 'la Orden de Servicio', 'TÉRMINOS DE REFERENCIA': 'los Términos de Referencia', CONTRATO: 'el contrato', ADENDA: 'la adenda' };
+  /** Advertencia si el asistente no leyó todo: qué documentos se recortaron (o, si no se sabe, que fueron extensos). */
+  const avisoExtension = (j, r, advertencias) => {
+    if (j.recortados.length) advertencias.push(`Por su extensión, el asistente leyó solo la primera parte de ${j.recortados.map((x) => NOMBRE_DOC[x] || x).join(' y ')}: revise lo propuesto con el documento`);
+    else if (r.truncado) advertencias.push('Los documentos son extensos: el asistente leyó solo la primera parte');
+  };
   const lleno = (v) => v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && !v.length);
 
   /** Lee la OS, el TDR y, si llega, la adenda (PDF temporales) y propone los datos del proyecto; nada se graba. */
@@ -375,7 +404,8 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
     if (extraerConIA) {
       try {
         // el monto es confidencial: se quita del texto antes de enviarlo al asistente (la OS y la adenda pueden declararlo)
-        const r = await extraerConIA({ texto: quitarMontos(juntar(textos)), usuario: { correo: ctx.usuario } }, 'proyecto');
+        const j = juntar(textos);
+        const r = await extraerConIA({ texto: quitarMontos(j.texto), usuario: { correo: ctx.usuario } }, 'proyecto');
         const ia = r.proyecto || {};
         propuesta = Object.fromEntries(Object.keys({ ...directo, ...ia }).map((k) => [k, lleno(ia[k]) ? ia[k] : directo[k] ?? null]));
         // adenda: lo que lea el asistente prevalece campo por campo sobre la lectura directa
@@ -383,7 +413,7 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
         for (const [k, v] of Object.entries(ia.adenda || {})) if (lleno(v)) a[k] = v;
         propuesta.adenda = textos.adenda && Object.values(a).some(lleno) ? a : null;
         origen = 'IA'; omitidos = r.omitidos || 0;
-        if (r.truncado) advertencias.push('Los documentos son extensos: el asistente leyó solo la primera parte');
+        avisoExtension(j, r, advertencias);
       } catch (e) {
         advertencias.push(`No se pudo usar el asistente de IA (${e.message}): los datos se tomaron del texto de los documentos`);
       }
@@ -487,7 +517,8 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
     let propuesta = directo; let origen = 'TEXTO'; let omitidos = 0;
     if (extraerConIA) {
       try {
-        const r = await extraerConIA({ texto: quitarMontos(juntar(textos)), usuario: { correo: ctx.usuario } }, 'orden_servicio');
+        const j = juntar(textos);
+        const r = await extraerConIA({ texto: quitarMontos(j.texto), usuario: { correo: ctx.usuario } }, 'orden_servicio');
         const ia = { ...(r.orden || {}) };
         delete ia.monto; delete ia.clave; // el monto solo se lee del texto; la clave se calcula aquí
         propuesta = Object.fromEntries(Object.keys({ ...directo, ...ia }).map((k) => [k, lleno(ia[k]) ? ia[k] : directo[k] ?? null]));
@@ -501,7 +532,7 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
         }
         propuesta.clave = sugerirClave(propuesta.nombres, claves) || directo.clave;
         origen = 'IA'; omitidos = r.omitidos || 0;
-        if (r.truncado) advertencias.push('Los documentos son extensos: el asistente leyó solo la primera parte');
+        avisoExtension(j, r, advertencias);
       } catch (e) {
         advertencias.push(`No se pudo usar el asistente de IA (${e.message}): los datos se tomaron del texto de los documentos`);
       }
@@ -551,12 +582,13 @@ function crearProyectos({ servicio, almacen, contrataciones, lineaBase = null, l
       let o = directo;
       if (extraerConIA) {
         try {
-          const res = await extraerConIA({ texto: quitarMontos(juntar({ os, tdr })), usuario: { correo: ctx.usuario } }, 'orden_servicio');
+          const j = juntar({ os, tdr });
+          const res = await extraerConIA({ texto: quitarMontos(j.texto), usuario: { correo: ctx.usuario } }, 'orden_servicio');
           const ia = { ...(res.orden || {}) }; delete ia.monto; delete ia.clave; // el monto solo se lee del texto
           o = Object.fromEntries(Object.keys({ ...directo, ...ia }).map((k) => [k, lleno(ia[k]) ? ia[k] : directo[k] ?? null]));
           if (directo.nombres) o.nombres = lleno(ia.nombres) && mismaPersona(ia.nombres, directo.nombres) ? ia.nombres : directo.nombres; // manda la OS
           r.origen = 'IA';
-          if (res.truncado) advertencias.push('Los documentos son extensos: el asistente leyó solo la primera parte');
+          avisoExtension(j, res, advertencias);
         } catch (e) { advertencias.push(`No se pudo usar el asistente de IA (${e.message}): los datos se tomaron del texto de los documentos`); }
       }
       Object.assign(r, { nombres: o.nombres || null, perfil: o.perfil || null, numero_os: textos.os.length ? o.numero || null : null, expediente: o.expediente || null,
@@ -605,4 +637,4 @@ function tipoDeDocumento(nombre, texto = '') {
   return null;
 }
 
-module.exports = { crearProyectos, tipoDeDocumento, extraerDatosSinIA, datosAdendaSinIA, aFechaTexto, extraerOrdenServicioSinIA, proveedorDeOS, ordenarNombre, mismaPersona, sugerirClave, quitarMontos, aMonto, finPorPlazo, plazoDe };
+module.exports = { crearProyectos, repartirTextos, tipoDeDocumento, extraerDatosSinIA, datosAdendaSinIA, aFechaTexto, extraerOrdenServicioSinIA, proveedorDeOS, ordenarNombre, mismaPersona, sugerirClave, quitarMontos, aMonto, finPorPlazo, plazoDe };

@@ -429,3 +429,25 @@ test('si la IA propone otra persona (p. ej. una del TDR), manda la OS y se advie
   const numeros = await conIA({ nombres: 'JUAN JOSE ARAMBULO AQUIJES', numero: '3316' }).leerOrdenServicio(7, docs, { usuario: 'admin' });
   assert.match(numeros.advertencias.join(' '), /Verifique el N\.° de Orden de Servicio: el asistente leyó «3316» y el texto de la Orden de Servicio dice «1279»/);
 });
+
+// Documentos extensos (17/12/2026): un TDR largo no deja fuera a la adenda ni a la OS al juntarlos para el asistente
+test('repartirTextos: reparte el espacio sin dejar fuera a ningún documento', () => {
+  const { repartirTextos } = require('../server/proyectos');
+  // todo cabe: se envía completo y en el orden recibido
+  const corto = repartirTextos([['ORDEN DE SERVICIO', 'os breve'], ['TÉRMINOS DE REFERENCIA', 'tdr'], ['CONTRATO', null], ['ADENDA', 'adenda']], 10000);
+  assert.deepEqual(corto.recortados, []);
+  assert.match(corto.texto, /=== ORDEN DE SERVICIO ===\nos breve\n\n=== TÉRMINOS DE REFERENCIA ===\ntdr\n\n=== ADENDA ===\nadenda/);
+  assert.doesNotMatch(corto.texto, /CONTRATO/);
+  // un TDR enorme: la adenda y la OS (breves) van completas y el TDR toma el resto
+  const tdr = 'T'.repeat(500000); const adenda = 'A'.repeat(20000); const os = 'O'.repeat(5000);
+  const r = repartirTextos([['ORDEN DE SERVICIO', os], ['TÉRMINOS DE REFERENCIA', tdr], ['ADENDA', adenda]], 300000);
+  assert.deepEqual(r.recortados, ['TÉRMINOS DE REFERENCIA']);
+  assert.ok(r.texto.length <= 300000, `excede el límite: ${r.texto.length}`);
+  assert.ok(r.texto.includes(adenda) && r.texto.includes(os));
+  assert.ok((r.texto.match(/T/g) || []).length > 270000);
+  // dos documentos extensos: partes iguales y ambos presentes
+  const dos = repartirTextos([['TÉRMINOS DE REFERENCIA', 'T'.repeat(400000)], ['ADENDA', 'A'.repeat(400000)]], 100000);
+  assert.deepEqual(dos.recortados, ['TÉRMINOS DE REFERENCIA', 'ADENDA']);
+  const nT = (dos.texto.match(/T/g) || []).length; const nA = (dos.texto.match(/A/g) || []).length;
+  assert.ok(Math.abs(nT - nA) < 50 && nT > 45000, `${nT} / ${nA}`);
+});

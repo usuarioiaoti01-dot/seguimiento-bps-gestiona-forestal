@@ -25,8 +25,15 @@ const DOCS = [['ORDEN_SERVICIO', 'Orden de Servicio', 'la Orden de Servicio'], [
 const DOC_ADENDA = ['ADENDA', 'Adenda', 'la adenda'];
 const conAdenda = (modalidad) => modalidad === 'CONTRATO_ADENDAS';
 const docsDe = (modalidad) => (conAdenda(modalidad) ? [...DOCS, DOC_ADENDA] : DOCS);
-const tituloDocs = (modalidad) => (conAdenda(modalidad) ? 'Orden de Servicio, Términos de Referencia y Adenda' : 'Orden de Servicio y Términos de Referencia');
-const textoDocs = (modalidad, p) => `${p ? 'Al editar no son obligatorios: adjúntelos cuando los tenga o para reemplazar los vigentes.' : 'Son requisito para registrar el proyecto.'} Cargue ${conAdenda(modalidad) ? 'los tres PDF' : 'los dos PDF'} y pulse «Analizar documentos»: el sistema propone el plazo, el nombre, el objetivo, la descripción y la unidad usuaria${conAdenda(modalidad) ? ', lee el número, el contrato y el periodo de la adenda' : ''}, y la primera Orden de Servicio del proyecto se registra con ellos. Revise lo propuesto antes de ${p ? 'guardar' : 'registrar'}.`;
+// En contrato con adendas la Orden de Servicio es opcional (decisión del usuario del 17/12/2026): se exigen el TDR y la adenda
+const opcionalEn = (modalidad, tipo) => conAdenda(modalidad) && tipo === 'ORDEN_SERVICIO';
+const requeridos = (modalidad) => docsDe(modalidad).filter(([t]) => !opcionalEn(modalidad, t));
+const tituloDocs = (modalidad) => (conAdenda(modalidad) ? 'Términos de Referencia, Adenda y Orden de Servicio' : 'Orden de Servicio y Términos de Referencia');
+const textoDocs = (modalidad, p) => (conAdenda(modalidad)
+  ? `${p ? 'Al editar no son obligatorios: adjúntelos cuando los tenga o para reemplazar los vigentes.' : 'Los Términos de Referencia y la adenda son requisito para registrar el proyecto; la Orden de Servicio es opcional en esta modalidad.'} Cargue los PDF y pulse «Analizar documentos»: el sistema propone el plazo, el nombre, el objetivo, la descripción y la unidad usuaria, y lee el número, el contrato y el periodo de la adenda. Revise lo propuesto antes de ${p ? 'guardar' : 'registrar'}.`
+  : `${p ? 'Al editar no son obligatorios: adjúntelos cuando los tenga o para reemplazar los vigentes.' : 'Son requisito para registrar el proyecto.'} Cargue los dos PDF y pulse «Analizar documentos»: el sistema propone el plazo, el nombre, el objetivo, la descripción y la unidad usuaria, y la primera Orden de Servicio del proyecto se registra con ellos. Revise lo propuesto antes de ${p ? 'guardar' : 'registrar'}.`);
+const subDoc = (modalidad, tipo) => (tipo === 'ORDEN_SERVICIO' ? (opcionalEn(modalidad, tipo) ? 'PDF · opcional en esta modalidad · confidencial: la ven el Director OTI y el equipo' : 'PDF · confidencial: la ven el Director OTI y el equipo')
+  : tipo === 'ADENDA' ? 'PDF · modalidad contrato con adendas' : 'PDF, hasta 15 MB');
 
 /** Los proyectos vigentes (menú lateral y lista); se vuelve a leer tras registrar o cambiar uno. */
 export async function cargarProyectos() {
@@ -80,7 +87,7 @@ function formProyecto(p, areas, mods, previo) {
     const act = docs.find((d) => d.tipo === tipo);
     return `<label class="zona" data-zona="${tipo}" ${tipo === 'ADENDA' && !conAdenda(v.modalidad) ? 'hidden' : ''}><input type="file" name="__${tipo}" accept="application/pdf,.pdf" aria-label="${esc(nombre)} (PDF)">
       <span class="zona-ico">${ICONOS.adendas}</span>
-      <span class="zona-txt"><b>${esc(nombre)}</b><small>${tipo === 'ORDEN_SERVICIO' ? 'PDF · confidencial: la ven el Director OTI y el equipo' : tipo === 'ADENDA' ? 'PDF · modalidad contrato con adendas' : 'PDF, hasta 15 MB'}</small>
+      <span class="zona-txt"><b>${esc(nombre)}</b><small data-sub>${subDoc(v.modalidad, tipo)}</small>
         <span class="zona-arch" data-arch data-vacio="${act ? `Vigente: ${esc(act.nombre_original || 'documento confidencial')} · elija otro para reemplazarlo` : 'Arrastre el PDF aquí o pulse para elegirlo'}">${act ? `Vigente: ${esc(act.nombre_original || 'documento confidencial')} · elija otro para reemplazarlo` : 'Arrastre el PDF aquí o pulse para elegirlo'}</span></span></label>`;
   };
   const cuenta = (n, max) => `<span class="contador" data-contador="${n}">${String(v[n] || '').length} / ${max}</span>`;
@@ -131,9 +138,10 @@ function enlazarFormulario(velo, { p, mods, archivos, subidos }) {
   const modalidad = () => (el('modalidad') ? el('modalidad').value : (p && p.modalidad) || 'ORDEN_SERVICIO');
   const pintarOblig = () => {
     const m = modalidad();
-    velo.querySelector('#docs-oblig').textContent = docsDe(m).every(([t]) => vigentes.some((d) => d.tipo === t)) ? '· vigentes; elija otro PDF solo para reemplazarlos' : p ? '· opcionales al editar' : '· obligatorios';
+    velo.querySelector('#docs-oblig').textContent = docsDe(m).every(([t]) => vigentes.some((d) => d.tipo === t)) ? '· vigentes; elija otro PDF solo para reemplazarlos' : p ? '· opcionales al editar' : conAdenda(m) ? '· TDR y adenda obligatorios; OS opcional' : '· obligatorios';
     velo.querySelector('#docs-titulo').textContent = tituloDocs(m);
     velo.querySelector('#docs-texto').textContent = textoDocs(m, p);
+    velo.querySelectorAll('.zona[data-zona]').forEach((z) => { const s = z.querySelector('[data-sub]'); if (s) s.textContent = subDoc(m, z.dataset.zona); z.classList.toggle('opcional', opcionalEn(m, z.dataset.zona)); });
     velo.querySelector('.zona[data-zona="ADENDA"]').hidden = !conAdenda(m);
     velo.querySelector('.reg-docs').dataset.docs = conAdenda(m) ? '3' : '2';
   };
@@ -207,7 +215,7 @@ function enlazarFormulario(velo, { p, mods, archivos, subidos }) {
   });
   bA.onclick = async () => {
     const elegidos = docsDe(modalidad()).filter(([t]) => archivos[t]);
-    if (!elegidos.length) { aviso(conAdenda(modalidad()) ? 'Elija primero la Orden de Servicio, los TDR y la adenda (PDF)' : 'Elija primero la Orden de Servicio y los TDR (PDF)', 'error'); return; }
+    if (!elegidos.length) { aviso(conAdenda(modalidad()) ? 'Elija primero los TDR y la adenda (PDF); la Orden de Servicio es opcional' : 'Elija primero la Orden de Servicio y los TDR (PDF)', 'error'); return; }
     bA.disabled = true; bA.classList.add('cargando'); est.textContent = 'Analizando los documentos…'; adv.hidden = true; info.hidden = true; dif.hidden = true;
     try {
       const documentos = {};
@@ -236,7 +244,7 @@ function enlazarFormulario(velo, { p, mods, archivos, subidos }) {
   const validar = () => {
     const faltan = [];
     if (String(el('nombre').value || '').trim().length < 5) faltan.push('el nombre del proyecto (al menos 5 caracteres)');
-    if (!p) for (const [t, , rotulo] of docsDe(modalidad())) if (falta(t)) faltan.push(`${rotulo} (PDF)`);
+    if (!p) for (const [t, , rotulo] of requeridos(modalidad())) if (falta(t)) faltan.push(`${rotulo} (PDF)`);
     const n = el('plazo_dias').value;
     if (n !== '' && (!Number.isInteger(Number(n)) || Number(n) < 1 || Number(n) > 3650)) faltan.push('un plazo válido (de 1 a 3650 días)');
     if (n !== '' && !el('fecha_inicio').value) faltan.push('la fecha de inicio (para calcular el periodo)');

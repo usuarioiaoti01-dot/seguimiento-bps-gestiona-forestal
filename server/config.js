@@ -90,6 +90,9 @@ const config = {
     modelo: e.ANTHROPIC_MODELO || 'claude-haiku-5-5',
     maxTokens: Number(e.IA_MAX_TOKENS || 2048),
     maxIteraciones: Number(e.IA_MAX_ITERACIONES || 8),
+    // caracteres de documento (TDR, adenda, OS…) que se envían al asistente en una lectura: 300 000 ≈ 80 000 tokens en
+    // español (Haiku 5.5 admite 1M y conserva su tarifa base hasta 100 000; Haiku 4.5, 200 000)
+    maxCaracteresDocumento: Number(e.IA_MAX_CARACTERES_DOCUMENTO || 300000),
   },
 };
 
