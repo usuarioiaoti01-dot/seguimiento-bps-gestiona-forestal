@@ -71,7 +71,95 @@ function crearCierre({ servicio, repo, almacen, contrataciones }) {
     return { ...r, informe: { documento_id: doc.documento_id } };
   }
 
-  return { evaluar, cerrar };
+  /**
+   * Eliminación del proyecto (distinta del cierre): para un proyecto registrado por error, de prueba o que no se
+   * ejecutará. Es una baja lógica (regla 2): el proyecto pasa a ANULADO con activo = 0 y salen con él sus
+   * profesionales, contrataciones, adendas, planes, entregables, la copia de su línea base y su equipo; las cuentas
+   * de sus profesionales se desactivan. Nada se borra: queda en la base, en el almacén documental y en la bitácora.
+   * No se elimina un proyecto CERRADO (su cierre es un acto formal que se conserva) ni el proyecto inicial GF2026.
+   * Lo hace solo el Director OTI o el Administrador (la ruta lo exige).
+   */
+  async function evaluarEliminacion(proyecto_id, forzar = false) {
+    const d = await servicio.datos(forzar);
+    const p = d.proyectos.find((x) => x.proyecto_id === Number(proyecto_id) && vivo(x));
+    if (!p) throw error(404, 'Proyecto no encontrado');
+    const consultores = d.consultores.filter((c) => c.proyecto_id === p.proyecto_id && vivo(c));
+    const ids = new Set(consultores.map((c) => c.consultor_id));
+    const contratos = d.contratos.filter((k) => ids.has(k.consultor_id) && vivo(k));
+    const kids = new Set(contratos.map((k) => k.contrato_id));
+    const adendas = d.adendas.filter((a) => kids.has(a.contrato_id) && vivo(a));
+    const planes = d.planes.filter((x) => ids.has(x.consultor_id) && vivo(x));
+    const pids = new Set(planes.map((x) => x.plan_id));
+    const actividades = d.actividades.filter((a) => pids.has(a.plan_id) && vivo(a) && a.estado !== 'ANULADA');
+    const entregables = (d.entregables_servicio || []).filter((e) => kids.has(e.contrato_id) && vivo(e));
+    const presentados = entregables.filter((e) => e.fecha_presentacion || ['PRESENTADO', 'EN_REVISION', 'OBSERVADO', 'SUBSANADO', 'CONFORME'].includes(e.estado));
+    const conPartes = consultores.filter((c) => (d.ultimos_partes || []).some((x) => x.consultor_id === c.consultor_id));
+    const enEjecucion = contratos.filter((k) => k.estado_contratacion === 'EN_EJECUCION');
+    const lineaBase = (d.linea_base || []).filter((x) => Number(x.proyecto_id) === p.proyecto_id && vivo(x));
+    const miembros = (d.miembros || []).filter((m) => m.proyecto_id === p.proyecto_id && vivo(m));
+    const cuentas = ids.size ? (await repo.listarUsuarios()).filter((u) => ids.has(u.consultor_id) && vivo(u)) : [];
+    const documentos = almacen.deProyecto(p.proyecto_id).filter(vivo).length;
+    const impedimentos = [
+      ...(p.codigo === 'GF2026' ? ['GF2026 es el proyecto inicial (caso atípico del contrato con adendas): no se elimina'] : []),
+      ...(p.estado === 'CERRADO' ? ['El proyecto está cerrado: su cierre es un acto formal que se conserva'] : []),
+    ];
+    // trabajo ya realizado: no impide eliminar, pero se advierte y se pide confirmarlo expresamente
+    const trabajo = [
+      enEjecucion.length ? `${enEjecucion.length} Orden(es) de Servicio en ejecución` : '',
+      presentados.length ? `${presentados.length} entregable(s) presentado(s)` : '',
+      conPartes.length ? `partes diarios o acciones de ${conPartes.length} profesional(es)` : '',
+      actividades.some((a) => Number(a.avance) > 0) ? 'actividades con avance registrado' : '',
+    ].filter(Boolean);
+    return {
+      proyecto: { proyecto_id: p.proyecto_id, codigo: p.codigo, nombre: p.nombre, estado: p.estado, revision: p.revision },
+      puede_eliminar: !impedimentos.length, impedimentos, trabajo,
+      impacto: { profesionales: consultores.length, contrataciones: contratos.length, adendas: adendas.length, planes: planes.length, actividades: actividades.length, entregables: entregables.length, linea_base: lineaBase.length, equipo: miembros.length, cuentas: cuentas.length, documentos },
+      _filas: { consultores, contratos, adendas, planes, entregables, lineaBase, miembros, cuentas, p },
+    };
+  }
+
+  /** entrada: { motivo (≥ 10), confirmar_codigo (el código del proyecto), confirmar_trabajo (si hubo trabajo), revision } */
+  async function eliminar(proyecto_id, entrada, ctx) {
+    const e = entrada || {};
+    const motivo = String(e.motivo || '').trim();
+    if (motivo.length < 10 || motivo.length > 500) throw error(400, 'Indique el motivo de la eliminación (de 10 a 500 caracteres)', { requiereMotivo: true });
+    const ev = await evaluarEliminacion(proyecto_id, true);
+    if (!ev.puede_eliminar) throw error(409, `No se puede eliminar el proyecto: ${ev.impedimentos.join('; ')}`);
+    if (e.revision === undefined || e.revision === null || Number(e.revision) !== Number(ev.proyecto.revision)) throw error(409, 'Otro usuario modificó el proyecto. Recargue y vuelva a intentar.');
+    if (String(e.confirmar_codigo || '').trim().toUpperCase() !== String(ev.proyecto.codigo).toUpperCase()) throw error(400, `Para confirmar, escriba el código del proyecto (${ev.proyecto.codigo})`);
+    if (ev.trabajo.length && !e.confirmar_trabajo) throw error(400, `El proyecto tiene trabajo registrado (${ev.trabajo.join(', ')}): confirme que desea eliminarlo de todos modos`);
+    const { consultores, contratos, adendas, planes, entregables, lineaBase, miembros, cuentas, p } = ev._filas;
+    const hoy = hoyLima();
+    const texto = `Eliminación del proyecto ${p.codigo}: ${motivo}`;
+    const base = { usuario: ctx.usuario, motivo: texto, origen: ctx.origen || 'UI', accion: 'ANULAR' };
+    const delConsultor = new Map(contratos.map((k) => [k.contrato_id, k.consultor_id]));
+    await repo.transaccion(async (t) => {
+      for (const x of lineaBase) await t.actualizar('linea_base_entregable', x.entregable_id, { activo: 0 }, { ...base, revision: x.revision, consultor_id: x.consultor_id || null });
+      for (const x of entregables) await t.actualizar('entregable_servicio', x.entregable_servicio_id, { activo: 0 }, { ...base, revision: x.revision, consultor_id: delConsultor.get(x.contrato_id) || null });
+      for (const a of adendas) await t.actualizar('adenda', a.adenda_id, { activo: 0 }, { ...base, revision: a.revision, consultor_id: delConsultor.get(a.contrato_id) || null });
+      for (const x of planes) await t.actualizar('plan_trabajo', x.plan_id, { activo: 0 }, { ...base, revision: x.revision, consultor_id: x.consultor_id });
+      for (const k of contratos) {
+        // el número queda marcado para que el índice único permita registrarlo de nuevo (el original, en la bitácora)
+        const marca = `[ELIMINADO ${k.consultor_id}]`;
+        await t.actualizar('contrato', k.contrato_id, { numero: `${String(k.numero).slice(0, 60 - marca.length - 1)} ${marca}`, activo: 0 }, { ...base, revision: k.revision, consultor_id: k.consultor_id });
+      }
+      for (const c of consultores) {
+        const obs = `Proyecto ${p.codigo} eliminado el ${ff(hoy)} (clave original ${c.clave}): ${motivo}`;
+        await t.actualizar('consultor', c.consultor_id, { clave: `X${c.consultor_id}`.slice(0, 5), activo: 0, observacion: [c.observacion, obs].filter(Boolean).join(' · ').slice(0, 500) }, { ...base, revision: c.revision, consultor_id: c.consultor_id });
+      }
+      for (const m of miembros) await t.actualizar('proyecto_miembro', m.miembro_id, { activo: 0, hasta: hoy }, { ...base, revision: m.revision });
+      await t.actualizar('proyecto', p.proyecto_id, { estado: 'ANULADO', activo: 0 }, { ...base, revision: e.revision });
+    });
+    for (const u of cuentas) {
+      await repo.actualizarUsuario(u.usuario_id, { activo: 0, consultor_id: null });
+      await repo.registrarBitacora({ usuario: ctx.usuario, entidad: 'usuario', entidad_id: u.usuario_id, accion: 'MODIFICAR', motivo: `Cuenta desactivada al eliminar el proyecto ${p.codigo}: ${motivo}`, origen: ctx.origen || 'UI', cambios_json: { correo: u.correo, activo: 0, consultor_id: null } });
+    }
+    await servicio.recalcularYGuardar(ctx.usuario, texto);
+    return { ok: true, codigo: p.codigo, nombre: p.nombre, ...ev.impacto };
+  }
+
+  const sinFilas = ({ _filas, ...r }) => r;
+  return { evaluar, cerrar, evaluarEliminacion: async (id) => sinFilas(await evaluarEliminacion(id)), eliminar };
 }
 
 module.exports = { crearCierre };

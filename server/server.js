@@ -759,6 +759,9 @@ async function crearApp() {
   app.post('/api/contratos/:id/anular', seg.requiere('EDITOR'), h((req) => contrataciones.anular(req.params.id, req.body || {}, ctx(req))));
   app.get('/api/proyectos/:id/cierre', seg.requiere('EDITOR'), h((req) => cierre.evaluar(req.params.id)));
   app.post('/api/proyectos/:id/cierre', seg.requiere('ADMIN'), h((req) => cierre.cerrar(req.params.id, req.body || {}, ctx(req))));
+  // eliminación (baja lógica; distinta del cierre): solo el Director OTI o el Administrador
+  app.get('/api/proyectos/:id/eliminacion', seg.requiere('ADMIN'), h((req) => cierre.evaluarEliminacion(req.params.id)));
+  app.post('/api/proyectos/:id/eliminar', seg.requiere('ADMIN'), h((req) => cierre.eliminar(req.params.id, req.body || {}, ctx(req))));
   app.post('/api/contratos/:id/ampliacion', seg.requiere('EDITOR'), h((req) => contrataciones.ampliarPlazo(req.params.id, req.body || {}, ctx(req))));
   // PDF de la Orden de Servicio (o contrato) y de los Términos de Referencia de cada profesional: contrato_id
   const contratoDe = async (id) => {

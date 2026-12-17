@@ -458,6 +458,10 @@ tbody.proy { border-top: 6px solid transparent; }
 .pry-acc { margin-top: 6px; }
 .pry-acc .pry-cerrar { color: var(--risk-ink); margin-left: auto; }
 .pry-acc .pry-cerrar:hover { background: var(--risk-fill); color: var(--risk-ink); }
+.pry-acc .pry-eliminar { color: var(--risk-ink); border-color: var(--risk); }
+.pry-acc .pry-cerrar + .pry-eliminar { margin-left: 0; }
+.pry-acc .pry-eliminar:not(.pry-cerrar + .pry-eliminar) { margin-left: auto; }
+.pry-acc .pry-eliminar:hover { background: var(--risk-fill); color: var(--risk-ink); }
 /* Profesionales por Orden de Servicio: una tarjeta por profesional (título, botones debajo y datos sin desplazamiento) */
 .pos-lista { display: grid; gap: 16px; }
 .pos > .cab h2 { overflow-wrap: anywhere; }

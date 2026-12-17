@@ -451,6 +451,7 @@ function fichaProyecto(p) {
     `<button class="btn peq" data-exp="${p.proyecto_id}" type="button">Expediente</button>`,
     puede('ADMIN') ? `<button class="btn peq" data-editar="${p.proyecto_id}" type="button">${ICONOS.editar} Editar</button>` : '',
     puede('ADMIN') && !['CERRADO', 'ANULADO'].includes(p.estado) ? `<button class="btn peq fantasma pry-cerrar" data-cerrar="${p.proyecto_id}" type="button">Cerrar proyecto</button>` : '',
+    puede('ADMIN') && p.estado !== 'CERRADO' && p.codigo !== 'GF2026' ? `<button class="btn peq fantasma pry-eliminar" data-eliminar="${p.proyecto_id}" type="button" title="Retira el proyecto registrado por error, de prueba o que no se ejecutará (no es el cierre)">Eliminar proyecto</button>` : '',
   ].filter(Boolean).join('');
   const sinEquipo = !(p.equipo || []).length;
   return `<article class="pry" data-id="${p.proyecto_id}" aria-labelledby="pry-nom-${p.proyecto_id}">
@@ -572,6 +573,7 @@ export async function vistaProyectos(el) {
     el.querySelectorAll('[data-editar]').forEach((b) => { b.onclick = async () => { if (await registrarProyecto(buscar(b.dataset.editar))) pintar(); }; });
     el.querySelectorAll('[data-equipo]').forEach((b) => { b.onclick = () => editarEquipo(Number(b.dataset.equipo), pintar).then(pintar).catch(fallo); });
     el.querySelectorAll('[data-cerrar]').forEach((b) => { b.onclick = async () => { if (await cerrarProyecto(Number(b.dataset.cerrar))) pintar(); }; });
+    el.querySelectorAll('[data-eliminar]').forEach((b) => { b.onclick = async () => { if (await eliminarProyecto(Number(b.dataset.eliminar))) pintar(); }; });
     el.querySelectorAll('[data-informe]').forEach((b) => {
       b.onclick = async () => {
         try { const ev = await api('GET', `/proyectos/${b.dataset.informe}/cierre`); if (ev.informe) window.open(`/api/documentos/${ev.informe.documento_id}/archivo`, '_blank', 'noopener'); else aviso('El proyecto no tiene informe de cierre registrado', 'error'); } catch (err) { fallo(err); }
@@ -616,6 +618,46 @@ async function cerrarProyecto(id) {
     if (!sub.ok) throw new Error(`Informe de cierre: ${t.error || `Error ${sub.status}`}`);
     await api('POST', `/proyectos/${id}/cierre`, { informe: t.token, lecciones_aprendidas: r.datos.lecciones_aprendidas, fecha_cierre: r.datos.fecha_cierre, revision: ev.proyecto.revision });
     aviso(`Proyecto ${ev.proyecto.codigo} cerrado`, 'exito');
+    await cargarProyectos(); pintarSelectorProyecto();
+    return true;
+  } catch (err) { fallo(err); return false; }
+}
+
+/**
+ * Eliminación del proyecto (no es el cierre): baja lógica de un proyecto registrado por error, de prueba o que no se
+ * ejecutará. Muestra lo que sale con él, advierte el trabajo ya registrado y pide el motivo y el código del proyecto.
+ */
+async function eliminarProyecto(id) {
+  let ev;
+  try { ev = await api('GET', `/proyectos/${id}/eliminacion`); } catch (err) { fallo(err); return false; }
+  const p = ev.proyecto;
+  const i = ev.impacto;
+  const fila = (n, t) => (n ? `<li><b>${n}</b> ${t}</li>` : '');
+  const lista = [fila(i.profesionales, 'profesional(es) (sus cuentas de acceso: ' + i.cuentas + ' se desactivan)'), fila(i.contrataciones, 'Orden(es) de Servicio o contrato(s)'), fila(i.adendas, 'periodo(s) o adenda(s)'),
+    fila(i.planes, 'plan(es) de trabajo'), fila(i.actividades, 'actividad(es)'), fila(i.entregables, 'entregable(s)'), fila(i.linea_base, 'actividad(es) de su línea base'), fila(i.equipo, 'integrante(s) de su equipo')].join('');
+  if (!ev.puede_eliminar) {
+    await modal({ titulo: `Eliminar el proyecto ${p.codigo}`, contenido: `<p style="margin:0">${esc(p.nombre)}</p><div class="alerta"><span class="badge b-rojo">No se elimina</span><div class="d">${ev.impedimentos.map(esc).join('<br>')}</div></div>`, botones: [{ texto: 'Cerrar', valor: null }] });
+    return false;
+  }
+  const r = await modal({
+    titulo: `Eliminar el proyecto ${p.codigo}`, ancho: 680,
+    contenido: `<p style="margin:0"><b>${esc(p.nombre)}</b></p>
+      <p class="mut" style="margin:6px 0 0">Eliminar <b>no es cerrar</b>: el cierre deja constancia de un proyecto terminado; la eliminación retira un proyecto registrado por error, de prueba o que no se ejecutará. Deja de verse en el tablero, en el menú y en las listas, y su código no se vuelve a usar. Nada se borra de la base: queda en la bitácora y sus documentos se conservan en el almacén.</p>
+      <p style="margin:10px 0 4px">Sale con el proyecto:</p>
+      ${lista ? `<ul style="margin:0 0 0 18px">${lista}</ul>` : '<p class="mut2" style="margin:0">Nada más: el proyecto no tiene profesionales ni planes registrados.</p>'}
+      ${ev.trabajo.length ? `<div class="alerta" style="margin-top:10px"><span class="badge b-ambar">Atención</span><div class="d"><b>El proyecto tiene trabajo registrado:</b> ${ev.trabajo.map(esc).join(', ')}. Si ese trabajo es real, corresponde cerrar el proyecto, no eliminarlo.</div></div>
+        <label class="caja-car" style="margin-top:8px"><input type="checkbox" name="confirmar_trabajo"><span><b>Entiendo y deseo eliminarlo de todos modos</b><small>El trabajo registrado deja de verse junto con el proyecto</small></span></label>` : ''}
+      <div class="form" style="margin-top:10px">
+        <div class="campo ancho"><label>Motivo de la eliminación</label><textarea name="motivo" maxlength="500" placeholder="Por ejemplo: proyecto registrado por error; se registró de nuevo como PRY-…"></textarea></div>
+        <div class="campo ancho"><label>Para confirmar, escriba el código del proyecto: <b>${esc(p.codigo)}</b></label><input name="confirmar_codigo" autocomplete="off" spellcheck="false"></div>
+      </div>`,
+    botones: [{ texto: 'Cancelar', valor: null }, { texto: 'Eliminar el proyecto', clase: 'peligro', valor: 'ok' }],
+  });
+  if (r.valor !== 'ok') return false;
+  try {
+    const x = await api('POST', `/proyectos/${id}/eliminar`, { motivo: r.datos.motivo, confirmar_codigo: r.datos.confirmar_codigo, confirmar_trabajo: !!r.datos.confirmar_trabajo, revision: p.revision });
+    aviso(`Proyecto ${x.codigo} eliminado${x.profesionales ? ` con sus ${x.profesionales} profesional(es)` : ''}`, 'exito');
+    if (estado.proyecto_id === Number(id)) fijarProyecto(null);
     await cargarProyectos(); pintarSelectorProyecto();
     return true;
   } catch (err) { fallo(err); return false; }

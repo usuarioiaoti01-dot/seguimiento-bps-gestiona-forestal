@@ -116,7 +116,7 @@ async function crearRepositorioSqlServer(config) {
         SELECT * FROM sgf.control_cambio WHERE activo = 1;
         SELECT CONVERT(CHAR(10), fecha, 23) AS fecha, descripcion, tipo FROM sgf.feriado ORDER BY fecha;
         SELECT codigo, valor, descripcion FROM sgf.parametro;
-        SELECT * FROM sgf.proyecto WHERE activo = 1 ORDER BY proyecto_id;
+        SELECT * FROM sgf.proyecto ORDER BY proyecto_id; -- también los eliminados (activo = 0), como en memoria: su código no se reutiliza
         SELECT * FROM sgf.proyecto_miembro WHERE activo = 1 ORDER BY proyecto_id, miembro_id;
         SELECT * FROM sgf.entregable_servicio WHERE activo = 1 ORDER BY contrato_id, numero;
         SELECT consultor_id, CONVERT(CHAR(10), MAX(fecha), 23) AS ultimo FROM sgf.parte_diario WHERE activo = 1 GROUP BY consultor_id;
