@@ -64,6 +64,21 @@ function asignarHitosPorDias(actividades, entregables = [], periodo = null, feri
   return actividades;
 }
 
+/**
+ * Hito que el documento (o la IA) indica para una actividad (`entregable_numero`): 0 = plan de trabajo; n = el entregable
+ * n de la Orden de Servicio. Sin entregables registrados (p. ej. contrato con adendas) el hito n se conserva tal cual: agrupa
+ * las actividades de ese producto del TDR, sin fecha límite. Con entregables, un n que no existe queda sin hito.
+ */
+function hitoDeDocumento(numero, entregables = []) {
+  const n = numero === null || numero === undefined || numero === '' ? NaN : Number(numero);
+  const nada = { hito_numero: null, entregable_numero: null, entregable_servicio_id: null };
+  if (!Number.isInteger(n) || n < 0 || n > 99) return nada;
+  if (n === 0) return { hito_numero: 0, entregable_numero: null, entregable_servicio_id: null };
+  const ent = (entregables || []).find((e) => Number(e.numero) === n);
+  if (ent) return { hito_numero: ent.numero, entregable_numero: ent.numero, entregable_servicio_id: ent.entregable_servicio_id };
+  return (entregables || []).length ? nada : { hito_numero: n, entregable_numero: n, entregable_servicio_id: null };
+}
+
 const ES_PLAN = /\b(plan de trabajo|cronograma de (trabajo|actividades))\b/i;
 
 /**
@@ -83,15 +98,12 @@ function componerPlan({ fuentes, entregables = [], periodo = null, feriados = []
   const elegida = planes[0] || conActs.filter((f) => f.tipo !== 'PLAN').sort((a, b) => puntaje(b) - puntaje(a))[0] || null;
   const exigido = !!(planTrabajo && planTrabajo.exigido);
   if (!elegida && !exigido) return { base: null, archivos: [], actividades: [], area_usuaria: null, supuestos: null, hito0: null };
-  const porNumero = new Map((entregables || []).map((e) => [Number(e.numero), e]));
   const actividades = (elegida ? elegida.plan.actividades : []).map((a) => {
-    const n = a.entregable_numero === null || a.entregable_numero === undefined || a.entregable_numero === '' ? NaN : Number(a.entregable_numero);
-    const ent = Number.isInteger(n) && porNumero.get(n);
-    const hito = n === 0 ? 0 : ent ? ent.numero : null;
+    const h = hitoDeDocumento(a.entregable_numero, entregables);
     return {
       descripcion: a.descripcion, producto: a.producto || '', dias: a.dias ?? null,
       subactividades: (a.subactividades || []).map((s) => ({ texto: s.texto, dias: s.dias ?? null, producto: s.producto || '' })),
-      hito_numero: hito, entregable_numero: ent ? ent.numero : null, entregable_servicio_id: ent ? ent.entregable_servicio_id : null,
+      hito_numero: h.hito_numero, entregable_numero: h.entregable_numero, entregable_servicio_id: h.entregable_servicio_id,
       origen: elegida.tipo === 'PLAN' ? 'DOCUMENTO' : 'DERIVADA', estimada: false, provisional: false,
       advertencias: [...(a.advertencias || [])].filter((w) => !/no indica los días/.test(w)),
     };
@@ -295,4 +307,4 @@ function ajustarAPlazos({ actividades = [], entregables = [], inicio, feriados =
   return { ajustable: true, hitos: resumen, cambios };
 }
 
-module.exports = { componerPlan, dictaminar, pedidos, ventanasEntregables, faltantesDe, asignarHitosPorDias, ajustarAPlazos };
+module.exports = { componerPlan, dictaminar, pedidos, ventanasEntregables, faltantesDe, asignarHitosPorDias, ajustarAPlazos, hitoDeDocumento };

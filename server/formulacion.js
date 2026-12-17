@@ -18,13 +18,25 @@ const path = require('path');
 const crypto = require('crypto');
 const { generarPdfPlan } = require('./plan-trabajo-pdf');
 const { planDeTablas, normalizarPlan } = require('./documentos/plan');
-const { componerPlan, dictaminar, pedidos, asignarHitosPorDias, ajustarAPlazos } = require('./documentos/asistente-plan');
+const { componerPlan, dictaminar, pedidos, asignarHitosPorDias, ajustarAPlazos, hitoDeDocumento } = require('./documentos/asistente-plan');
 const { claveHito, resumenHitos, faltantesHitos, tituloHito } = require('./hitos');
 const { cotejoPuro } = require('./linea-base');
 
 const error = (estado, mensaje) => Object.assign(new Error(mensaje), { estado });
 const esFecha = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
 const vivo = (x) => x.activo !== 0 && x.activo !== false;
+/** Número de hito de la entrada (0 a 99) o null. */
+const numeroHito = (v) => { if (v === null || v === undefined || v === '') return null; const n = Number(v); return Number.isInteger(n) && n >= 0 && n <= 99 ? n : null; };
+/**
+ * Hitos que ofrece el asistente de formulación: el HITO 0 si lo exige el TDR o lo trae el documento, y los entregables de la
+ * Orden de Servicio; sin entregables registrados (contrato con adendas), del 1 al mayor hito que indica el documento.
+ */
+function hitosDelAnalisis(plan, ents) {
+  const cero = plan.hito0 || plan.actividades.some((a) => a.hito_numero === 0) ? [{ numero: 0, titulo: tituloHito(0), nombre: 'Elaboración y presentación del plan de trabajo' }] : [];
+  if (ents.length) return [...cero, ...ents.map((e) => ({ numero: e.numero, titulo: tituloHito(e.numero), nombre: e.nombre, entregable_servicio_id: e.entregable_servicio_id }))];
+  const max = Math.max(0, ...plan.actividades.map((a) => a.hito_numero).filter((n) => Number.isInteger(n) && n > 0));
+  return [...cero, ...Array.from({ length: max }, (_, i) => ({ numero: i + 1, titulo: tituloHito(i + 1), nombre: `Producto ${i + 1} del TDR` }))];
+}
 const PROYECTO = 'Gestiona Forestal 2026 – Proyecto Bosques PI 2 (UE 003 – CUI 2455355)';
 const AREA_TECNICA = 'Oficina de Tecnologías de la Información (OTI)';
 const EN_FORMULACION = ['POR_REGISTRAR', 'EN_FORMULACION'];
@@ -212,8 +224,9 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
       subs,
       f: { descripcion: String(e.descripcion ?? '').trim(), producto: subs.length ? resumenProducto(subs) : String(e.producto ?? '').trim(), dias_plan: Number(e.dias_plan), subactividades: subs.length ? JSON.stringify(subs) : null,
         entregable_servicio_id: e.entregable_servicio_id === '' || e.entregable_servicio_id === undefined || e.entregable_servicio_id === null ? null : Number(e.entregable_servicio_id),
-        // HITO 0 (plan de trabajo) se indica así; el hito de un entregable se deriva de él en validarActividad
-        hito_numero: e.hito_numero === 0 || e.hito_numero === '0' ? 0 : null,
+        // HITO 0 (plan de trabajo) o el número de hito; con entregables registrados, el hito se deriva del entregable en
+        // validarActividad (sin entregables, p. ej. contrato con adendas, el hito n agrupa las actividades del producto n)
+        hito_numero: numeroHito(e.hito_numero),
         // requerimiento de la línea base (proyecto continuo) que cubre la actividad
         entregable_id: e.entregable_id === '' || e.entregable_id === undefined || e.entregable_id === null ? null : Number(e.entregable_id) },
     };
@@ -260,6 +273,11 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
       const ent = ents.find((e) => e.entregable_servicio_id === f.entregable_servicio_id);
       if (!ent) throw error(400, 'El entregable elegido no pertenece a la Orden de Servicio vigente del profesional');
       f.hito_numero = ent.numero; // el hito es el entregable
+    } else if (f.hito_numero > 0 && ents.length) {
+      // con entregables, el hito n es el entregable n
+      const ent = ents.find((e) => Number(e.numero) === f.hito_numero);
+      if (!ent) throw error(400, `El profesional no tiene el entregable ${f.hito_numero}: elija el hito entre los entregables de su Orden de Servicio`);
+      f.entregable_servicio_id = ent.entregable_servicio_id;
     }
     if (ents.length && (f.hito_numero === null || f.hito_numero === undefined)) throw error(400, 'Indique el hito (entregable del TDR) al que pertenece la actividad');
     if (!subs.length && !f.producto) throw error(400, 'Indique el producto / evidencia verificable');
@@ -330,8 +348,10 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
       plan = normalizarPlan(r.plan);
       if (!plan.actividades.length) throw error(400, 'No se encontraron actividades en el documento. Compruebe que sea un plan de trabajo o cronograma de actividades');
     }
-    // cada actividad en su hito (entregable): el documento no lo dice, se asigna por sus días y se pide revisarlo
-    asignarHitosPorDias(plan.actividades, entregablesDe(c), periodo(c.adenda, c.d), c.d.feriados || []);
+    // cada actividad en su hito (entregable): el que indica el documento (columna «Hito») o, si no lo dice, por sus días
+    const entsDoc = entregablesDe(c);
+    for (const a of plan.actividades) if (a.entregable_numero !== undefined && a.entregable_numero !== null) Object.assign(a, hitoDeDocumento(a.entregable_numero, entsDoc));
+    asignarHitosPorDias(plan.actividades, entsDoc, periodo(c.adenda, c.d), c.d.feriados || []);
     const existentes = c.plan ? activasDe(c.d, c.plan) : [];
     let acumulado = existentes.reduce((t, a) => t + (Number(a.dias_plan) || 0), 0);
     for (const a of plan.actividades) {
@@ -513,7 +533,7 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
       plan: { area_usuaria: plan.area_usuaria, supuestos: plan.supuestos, actividades: plan.actividades },
       entregables: ents.map((e) => ({ entregable_servicio_id: e.entregable_servicio_id, numero: e.numero, nombre: e.nombre, plazo_dias: e.plazo_dias })),
       hito0: plan.hito0,
-      hitos: [...(plan.hito0 ? [{ numero: 0, titulo: tituloHito(0), nombre: 'Elaboración y presentación del plan de trabajo' }] : []), ...ents.map((e) => ({ numero: e.numero, titulo: tituloHito(e.numero), nombre: e.nombre, entregable_servicio_id: e.entregable_servicio_id }))],
+      hitos: hitosDelAnalisis(plan, ents),
     };
   }
 
@@ -547,7 +567,7 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
       reemplazadas = actuales.length;
     }
     for (const a of lista) {
-      const entrada = { descripcion: a.descripcion, producto: a.producto, dias_plan: a.dias === '' || a.dias === null || a.dias === undefined ? NaN : Number(a.dias), subactividades: Array.isArray(a.subactividades) ? a.subactividades : [], entregable_servicio_id: a.entregable_servicio_id || null, hito_numero: Number(a.hito_numero) === 0 && a.hito_numero !== null && a.hito_numero !== '' ? 0 : null };
+      const entrada = { descripcion: a.descripcion, producto: a.producto, dias_plan: a.dias === '' || a.dias === null || a.dias === undefined ? NaN : Number(a.dias), subactividades: Array.isArray(a.subactividades) ? a.subactividades : [], entregable_servicio_id: a.entregable_servicio_id || null, hito_numero: numeroHito(a.hito_numero) };
       try {
         const fila = await agregarActividad(consultor_id, entrada, ctxAct);
         creadas.push({ numero: fila.numero, descripcion: String(a.descripcion || '') });

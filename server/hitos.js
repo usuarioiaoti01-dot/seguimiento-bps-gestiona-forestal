@@ -3,7 +3,8 @@
  * Hitos del plan de trabajo (funciones puras). Un hito equivale a un entregable del TDR y agrupa sus actividades:
  *   HITO 0 - PLAN DE TRABAJO      solo si el TDR exige presentar un plan o cronograma (su actividad es elaborarlo).
  *   HITO n - PRIMER/SEGUNDO… ENTREGABLE  el entregable n de la Orden de Servicio.
- * `actividad.hito_numero` (db/19): null = sin hito (planes con adendas, GF2026), 0 = plan de trabajo, n = entregable n.
+ * `actividad.hito_numero` (db/19): null = sin hito (GF2026), 0 = plan de trabajo, n = entregable n. Sin entregables
+ * registrados (contrato con adendas) el hito n puede venir del plan (columna «Hito»): agrupa sus actividades, sin fecha límite.
  */
 const ORDINAL = ['', 'PRIMER', 'SEGUNDO', 'TERCER', 'CUARTO', 'QUINTO', 'SEXTO', 'SÉPTIMO', 'OCTAVO', 'NOVENO', 'DÉCIMO'];
 const DIA = 86400000;
@@ -44,6 +45,12 @@ function resumenHitos(actividades, entregables = [], periodo = null) {
     const ref = !real && periodo && periodo.inicio && e.plazo_dias ? sumar(periodo.inicio, Number(e.plazo_dias) - 1) : null;
     lista.push({ numero: e.numero, titulo: tituloHito(e.numero), nombre: nombreSinPrefijo(e.nombre), entregable_servicio_id: e.entregable_servicio_id, plazo_dias: e.plazo_dias ?? null, fecha_limite: real || ref, limite_referencial: !real && !!ref });
   }
+  // sin entregables registrados (contrato con adendas), los hitos que trae el plan: agrupan sus actividades, sin fecha límite
+  if (!(entregables || []).length) {
+    const nums = [...new Set((actividades || []).map(claveHito).filter((n) => n > 0 && n < 999))].sort((a, b) => a - b);
+    for (const n of nums) lista.push({ numero: n, titulo: tituloHito(n), nombre: `Producto ${n} del TDR`, entregable_servicio_id: null, plazo_dias: null, fecha_limite: null, limite_referencial: false });
+  }
+  const conHitos = (entregables || []).length || lista.some((h) => h.numero > 0);
   for (const h of lista) {
     const acts = de(h.numero);
     h.actividades = acts.length;
@@ -53,7 +60,7 @@ function resumenHitos(actividades, entregables = [], periodo = null) {
     h.excede = !!(h.fin && h.fecha_limite && h.fin > h.fecha_limite);
   }
   const sinHito = (actividades || []).filter((a) => claveHito(a) === 999);
-  if (sinHito.length && (entregables || []).length) lista.push({ numero: null, titulo: 'SIN HITO ASIGNADO', nombre: 'Indique a qué entregable aporta cada una', entregable_servicio_id: null, actividades: sinHito.length, dias: sinHito.reduce((t, a) => t + (Number(a.dias_habiles ?? a.dias_plan) || 0), 0), inicio: null, fin: null, excede: false, fecha_limite: null });
+  if (sinHito.length && conHitos) lista.push({ numero: null, titulo: 'SIN HITO ASIGNADO', nombre: 'Indique a qué entregable aporta cada una', entregable_servicio_id: null, actividades: sinHito.length, dias: sinHito.reduce((t, a) => t + (Number(a.dias_habiles ?? a.dias_plan) || 0), 0), inicio: null, fin: null, excede: false, fecha_limite: null });
   return lista;
 }
 

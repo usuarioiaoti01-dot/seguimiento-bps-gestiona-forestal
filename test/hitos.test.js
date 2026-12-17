@@ -248,3 +248,64 @@ test('cierre por conformidad (puro): el entregable de la actividad por su víncu
   assert.equal(cierreConformidad({ hito_numero: 2 }, ents, 10), null, 'presentado sin conformidad: aún se puede corregir');
   assert.equal(cierreConformidad({ hito_numero: 1, es_resumen: 1 }, ents, 10), null);
 });
+
+// Plan con la columna «Hito» (17/12/2026): en contrato con adendas no hay entregables registrados, pero el plan trae sus
+// hitos (0 = plan de trabajo, 1…n = productos del TDR); se respetan en vez de dejarlos «sin hito»
+test('columna «Hito» del Excel: se lee, se respeta sin entregables registrados y con entregables manda sobre los días', async () => {
+  const { planDeTablas } = require('../server/documentos/plan');
+  const { hitoDeDocumento } = require('../server/documentos/asistente-plan');
+  const hojas = [{ nombre: 'Plan de trabajo', filas: [
+    ['PLAN DE TRABAJO'],
+    ['N.°', 'Hito', 'Nivel', 'Actividad', 'Producto / evidencia', 'Días hábiles'],
+    ['1', 0, 'Actividad', 'Elaboración y presentación del plan de trabajo', 'Plan de trabajo', 2],
+    ['2', 1, 'Actividad', 'Análisis funcional', 'Informe de análisis', 5],
+    ['3', 'Hito 2', 'Actividad', 'Prototipos', 'Prototipos', 4],
+    ['3.1', 2, 'Subactividad', 'Elaborar prototipos', 'Prototipos del visor', 2],
+    ['3.2', 2, 'Subactividad', 'Aprobar prototipos', 'Acta', 2],
+    ['4', '', 'Actividad', 'Sin hito en el documento', 'Algo', 3],
+    ['', '', '', 'TOTAL', '', 14],
+  ] }];
+  const plan = planDeTablas(hojas);
+  assert.deepEqual(plan.actividades.map((a) => a.entregable_numero), [0, 1, 2, undefined]);
+  assert.equal(plan.actividades[2].subactividades.length, 2);
+  assert.deepEqual(hitoDeDocumento(3, []), { hito_numero: 3, entregable_numero: 3, entregable_servicio_id: null }, 'sin entregables, el hito del documento se conserva');
+  assert.deepEqual(hitoDeDocumento(3, [{ entregable_servicio_id: 9, numero: 1 }]).hito_numero, null, 'con entregables, un hito que no existe queda sin hito');
+
+  // sin entregables (contrato con adendas): cada actividad queda en el hito que dice el documento y nada falta
+  const p = componerPlan({ fuentes: [{ archivo: 'plan.xlsx', tipo: 'PLAN', plan }], entregables: [], periodo: { inicio: '2026-12-07', dias_habiles: 104 }, planTrabajo: { exigido: true, plazo_dias: 10 } });
+  assert.deepEqual(p.actividades.map((a) => a.hito_numero), [0, 1, 2, null]);
+  assert.deepEqual(p.actividades.slice(0, 3).map((a) => a.faltantes), [[], [], []]);
+  // con entregables, el hito del documento manda (no se asigna por días ni se pide revisarlo)
+  const ents = [1, 2].map((n) => ({ entregable_servicio_id: 20 + n, numero: n, nombre: `E${n}`, plazo_dias: n * 60 }));
+  const q = componerPlan({ fuentes: [{ archivo: 'plan.xlsx', tipo: 'PLAN', plan: planDeTablas(hojas) }], entregables: ents, periodo: { inicio: '2026-12-07', dias_habiles: 104 } });
+  const qd = (txt) => q.actividades.find((a) => a.descripcion === txt);
+  assert.deepEqual(['Elaboración y presentación del plan de trabajo', 'Análisis funcional', 'Prototipos'].map((txt) => [qd(txt).hito_numero, qd(txt).entregable_servicio_id]), [[0, null], [1, 21], [2, 22]]);
+  assert.ok(!qd('Análisis funcional').advertencias.some((w) => /por sus días/.test(w)));
+  assert.ok(qd('Sin hito en el documento').advertencias.some((w) => /por sus días/.test(w)), 'la que el documento no dice, por sus días');
+
+  // resumen por hito sin entregables: HITO 0, los del plan y las que no tienen hito aparte
+  const r = resumenHitos([{ numero: '1', hito_numero: 0, dias_habiles: 2 }, { numero: '2', hito_numero: 1, dias_habiles: 5 }, { numero: '3', hito_numero: 3, dias_habiles: 4 }, { numero: '4', hito_numero: null, dias_habiles: 1 }], []);
+  assert.deepEqual(r.map((h) => [h.numero, h.titulo, h.actividades]), [[0, 'HITO 0 - PLAN DE TRABAJO', 1], [1, 'HITO 1 - PRIMER ENTREGABLE', 1], [3, 'HITO 3 - TERCER ENTREGABLE', 1], [null, 'SIN HITO ASIGNADO', 1]]);
+  assert.equal(resumenHitos([{ numero: '1', hito_numero: null, dias_habiles: 2 }], []).length, 0, 'GF2026 (sin hitos) no cambia');
+
+  // registro: un profesional sin entregables (contrato con adendas) guarda el hito n que se le indica
+  const repo = await crearRepositorio();
+  const servicio = crearServicio(repo);
+  const f = crearFormulacion({ servicio, repo, docs: crearActividadDocs({ dir: path.join(tmp, 'docs2') }), planesPdf: crearPlanesPdf({ dir: path.join(tmp, 'planes2') }) });
+  const d = await servicio.datos(true);
+  const conEnt = new Set(d.entregables_servicio.filter((e) => e.activo !== 0).map((e) => d.contratos.find((k) => k.contrato_id === e.contrato_id).consultor_id));
+  const it = (await servicio.estado()).consultores.find((c) => c.vigencia.adenda_vigente && !conEnt.has(c.consultor.consultor_id));
+  const id = it.consultor.consultor_id;
+  const admin = { usuario: 'a@serfor.gob.pe', nombre: 'Administrador', rol: 'ADMIN' };
+  await f.reiniciarPlanes('prueba');
+  const x2 = await f.agregarActividad(id, { descripcion: 'Prototipos', producto: 'Prototipos', dias_plan: 2, hito_numero: 2 }, admin);
+  assert.equal(x2.hito_numero, 2);
+  const x0 = await f.agregarActividad(id, { descripcion: 'Elaboración del plan de trabajo', producto: 'Plan', dias_plan: 1, hito_numero: '0' }, admin);
+  assert.equal(x0.hito_numero, 0);
+  const det = await f.detalle(id, admin);
+  assert.deepEqual(det.hitos.map((h) => h.numero), [0, 2]);
+  assert.deepEqual(det.actividades.map((a) => a.hito_numero), [0, 2], 'ordenadas por hito');
+  const prot = det.actividades.find((a) => a.hito_numero === 2);
+  await f.modificarActividad(prot.actividad_id, { descripcion: 'Prototipos aprobados', revision: prot.revision }, admin);
+  assert.equal((await f.detalle(id, admin)).actividades.find((a) => a.actividad_id === prot.actividad_id).hito_numero, 2, 'editar otra cosa conserva el hito');
+});

@@ -3,6 +3,7 @@
  * Plan de trabajo ya elaborado en un documento → actividades del plan (función pura).
  *   - `planDeTablas(hojas)`: Excel / CSV con las columnas de la plantilla del cronograma
  *     (N.°, Actividad, Producto / evidencia, Inicio, Fin, Días). Las filas «1.1», «1.2»… son subactividades de la «1».
+ *     Con la columna opcional «Hito» (0 = plan de trabajo, n = entregable n) cada actividad trae su hito (`entregable_numero`).
  *   - `normalizarPlan(crudo)`: la salida del asistente de IA (PDF/Word) con la misma forma.
  * Resultado: { actividades: [{ descripcion, producto, dias, subactividades: [{ texto, dias, producto }], advertencias }], area_usuaria, supuestos }.
  * Los días son hábiles (1 a 99); si el documento solo trae fechas se cuentan los días hábiles entre ellas (sin feriados).
@@ -27,6 +28,8 @@ function mapaColumnas(fila) {
     const h = sinTilde(c).replace(/[^a-z0-9. ]/g, '');
     if (!h) return;
     if (m.num === undefined && /^(n|no|nro|num|numero|item|n\.?)\.?$/.test(h.replace(/\s/g, ''))) m.num = i;
+    // «Hito» (0 = plan de trabajo, n = entregable / producto n del TDR): el documento ya dice a qué hito va cada actividad
+    else if (m.hito === undefined && /^hito(\s|$)/.test(h)) m.hito = i;
     else if (m.desc === undefined && /(^|\s)(actividad|actividades|descripcion|tarea)/.test(h) && !/producto|evidencia/.test(h)) m.desc = i;
     else if (m.prod === undefined && /(producto|evidencia|entregable)/.test(h)) m.prod = i;
     else if (m.ini === undefined && /^inicio/.test(h)) m.ini = i;
@@ -37,6 +40,8 @@ function mapaColumnas(fila) {
 }
 
 const entero = (v) => { const n = Number(String(v ?? '').replace(',', '.')); return Number.isFinite(n) && n > 0 ? Math.round(n) : null; };
+/** «0», «2», «Hito 3», «H4» → número de hito (0 a 99); otra cosa → null. */
+const hitoDe = (v) => { const x = /^\s*(?:hito\s*|h\s*)?(\d{1,2})\s*$/i.exec(String(v ?? '')); return x ? Number(x[1]) : null; };
 const fechaIso = (v) => { const s = String(v ?? '').trim(); return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : null; };
 
 function planDeTablas(hojas) {
@@ -61,6 +66,8 @@ function planDeTablas(hojas) {
         continue;
       } else {
         actual = { descripcion: desc, producto: texto(f[m.prod]), dias, subactividades: [], advertencias: [], __deFechas: deFechas };
+        const hito = m.hito === undefined ? null : hitoDe(f[m.hito]);
+        if (hito !== null) actual.entregable_numero = hito;
         actividades.push(actual);
       }
     }
