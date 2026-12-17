@@ -1731,3 +1731,9 @@ a.banda-celda.ini-enlace:hover { background: var(--hover-nav); color: inherit; t
 .corr-tabla input[type="number"], .corr-tabla input[type="date"] { width: auto; }
 .corr-tabla input.corr-cambia, .campo input.corr-cambia { background: var(--ambar-suave); border-color: var(--ambar); }
 .corr-tabla tr.corr-bloqueada td { opacity: .7; }
+
+/* Acciones dentro de cada subactividad (17/12/2026): la línea de tiempo de una subactividad va bajo su fila */
+.foco-subs li > .foco-sub-acc { grid-column: 1 / -1; display: grid; gap: 6px; padding: 2px 0 6px 56px; }
+tr.acc-desplegable.acc-de-sub > td { background: var(--surface-sunk); }
+tr.acc-desplegable.acc-de-sub > td:last-child { padding-left: 28px; }
+@media (max-width: 720px) { .foco-subs li > .foco-sub-acc { padding-left: 0; } }

@@ -1,14 +1,14 @@
 import { api, enviarConMotivo, estado, esc, ff, ffc, fh, pct, titulo, badge, semaforo, diasBadge, barraAvance, dia, puede, puedeProyecto, aviso, fallo, modal, opciones, pedirTexto, esProfesional, alertaDelEquipo, alertasAltas, ETIQ, accionesCabecera } from '../util.js';
 import { abrirAsistente } from './asistente.js';
 import { soles } from './orden-servicio.js';
-import { abrirAcciones, botonAccionesMini, filaAccionesMini, conectarAccionesMini, pistaAvance } from './acciones.js';
+import { abrirAcciones, botonAccionesMini, filaAccionesMini, conectarAccionesMini, pistaAvance, accionesDeSub, claveAcc } from './acciones.js';
 import { enlazarLecturaDocumento, subirPdfAdenda } from './lectura-documento.js';
 
 const ESTADOS = ['PENDIENTE', 'EN_CURSO', 'CONCLUIDA', 'SUSPENDIDA'];
 const CLASIF = ['ALINEADA', 'REASIGNADA', 'NUEVA', 'TRANSVERSAL'];
 const POR_PAGINA = 5; // actividades por página en el plan de trabajo
 const subsCerradas = new Set(); // actividades cuyas subactividades se ocultaron (por defecto se ven)
-const accAbiertas = new Set(); // actividades con el desplegable de acciones registradas abierto
+const accAbiertas = new Set(); // desplegables de acciones registradas abiertos (claveAcc: de la actividad o de una subactividad)
 const paginaActual = { consultor: null, n: 1 }; // sobrevive a "refrescar" tras editar una actividad
 const mesGantt = { consultor: null, ym: null }; // mes que muestra el cronograma (por defecto, el del corte)
 // planes en seguimiento (el motor los usa): todos menos los que aún se formulan o revisan
@@ -311,23 +311,31 @@ function pintarActividades(cont, d, editor) {
     const editaSub = editor && !anul && !bloqueada;
     const notaCierre = conf ? `<small class="estado-nota nota-conforme" title="El equipo dio la conformidad al Entregable ${conf.numero}${conf.ref ? ` (${esc(conf.ref)})` : ''}: la actividad no se modifica">✓ Entregable ${conf.numero} conforme${conf.fecha ? ` el ${ffc(conf.fecha)}` : ''}</small>`
       : a.cierre_entregable ? `<small class="mut2 estado-nota" title="${a.cierre_entregable === 'REGULARIZACION' ? 'El entregable ya estaba presentado cuando se aprobó el plan (regularización)' : 'Seguía pendiente cuando se presentó el entregable'}">por el Entregable ${a.hito_numero ?? ''}${a.cierre_entregable === 'REGULARIZACION' ? ' (regularización)' : ''}</small>` : '';
-    const acciones = (d.acciones || {})[a.actividad_id] || [];
-    const accAbierta = accAbiertas.has(a.actividad_id);
-    const filaAcc = acciones.length && accAbierta ? filaAccionesMini(acciones, a.actividad_id, { antes: 1, columnas: 7, editable: enSeguimiento(d.plan) && (esProfesional() || editor), subactividades: subs }) : '';
+    const todasAcc = (d.acciones || {})[a.actividad_id] || [];
+    // con subactividades, cada acción va dentro de la suya; en la principal solo las registradas sin subactividad
+    const acciones = conSubs ? accionesDeSub(todasAcc, null) : todasAcc;
+    const accEnSubs = todasAcc.length - acciones.length;
+    const editaAcc = enSeguimiento(d.plan) && (esProfesional() || editor);
+    const accAbierta = accAbiertas.has(claveAcc(a.actividad_id));
+    const filaAcc = acciones.length && accAbierta ? filaAccionesMini(acciones, a.actividad_id, { antes: 1, columnas: 7, editable: editaAcc, subactividades: subs }) : '';
     const togAcc = botonAccionesMini(acciones, a.actividad_id, accAbierta);
-    const filasSub = subs.map((s) => `<tr class="act-sub-seg" data-subde="${a.actividad_id}" data-sub="${s.indice}">
+    const filasSub = subs.map((s) => {
+      const accS = accionesDeSub(todasAcc, s.indice);
+      const abiertaS = accAbiertas.has(claveAcc(a.actividad_id, s.indice));
+      return `<tr class="act-sub-seg" data-subde="${a.actividad_id}" data-sub="${s.indice}">
       <td class="num mut2">${esc(a.numero)}.${s.indice + 1}</td>
-      <td class="desc"><span class="sub-t">${esc(s.texto)}</span>${s.producto ? `<small>Evidencia: ${esc(s.producto)}</small>` : ''}</td>
+      <td class="desc"><span class="sub-t">${esc(s.texto)}</span>${s.producto ? `<small>Evidencia: ${esc(s.producto)}</small>` : ''}${botonAccionesMini(accS, a.actividad_id, abiertaS, s.indice)}</td>
       <td class="num" style="white-space:nowrap"><span class="mut2">Plan</span> ${ffc(s.inicio_plan)}–${ffc(s.fin_plan)}<br>${editaSub ? `<label class="sub-dias"><input class="en-linea num" type="number" min="1" max="99" step="1" value="${s.dias}" data-subdias aria-label="Días hábiles de la subactividad ${esc(a.numero)}.${s.indice + 1}" title="Corregir los días hábiles: el fin de la actividad se recalcula (reprogramación, con motivo)"><span class="mut2">d háb.</span></label>` : `<span class="mut2">${s.dias} d háb.</span>`}</td>
       <td>${editaSub ? `<input class="en-linea num" type="number" min="0" max="100" step="5" value="${s.avance}" data-subavance aria-label="Avance % de la subactividad ${esc(a.numero)}.${s.indice + 1}">` : `<div class="av-celda">${pistaAvance(s.avance)}<span class="num">${pct(s.avance)}</span></div>`}</td>
       <td>${badge(s.estado)}</td>
       <td class="mut2 c-term">—</td>
       <td class="c-gantt"><div class="gantt">${lineas}
         <div class="plan sub" style="${barra(s.inicio_plan, s.fin_plan)}" title="Plan: ${ff(s.inicio_plan)} – ${ff(s.fin_plan)} · avance ${pct(s.avance)}"><div class="lleno" style="width:${relleno(s.inicio_plan, s.fin_plan, s.avance)}%"></div></div></div></td>
-      <td></td></tr>`).join('');
+      <td>${enSeguimiento(d.plan) && !res && !anul ? `<div class="acc-botones"><button class="btn peq b-acciones" data-acciones="${a.actividad_id}" data-accionessub="${s.indice}" title="Acciones ejecutadas en la subactividad ${esc(a.numero)}.${s.indice + 1}: registrar lo realizado, su avance y sus documentos">Acciones</button></div>` : ''}</td></tr>${accS.length && abiertaS ? filaAccionesMini(accS, a.actividad_id, { antes: 1, columnas: 7, editable: editaAcc, sub: s.indice }) : ''}`;
+    }).join('');
     return `${separador(a)}<tr class="${res ? 'resumen' : ''} ${anul ? 'anulada' : ''} ${conSubs ? 'con-subs' : ''}" data-act="${a.actividad_id}">
       <td class="num">${pr.critica ? '<span class="critica" title="Ruta crítica">◆</span> ' : ''}${esc(a.numero)}</td>
-      <td class="desc">${conSubs ? `<button type="button" class="btn peq desplegar sub-toggle" data-subtoggle aria-expanded="${!subsCerradas.has(a.actividad_id) ? 'true' : 'false'}" title="Mostrar u ocultar las subactividades">${!subsCerradas.has(a.actividad_id) ? '▾' : '▸'}</button>` : ''}${esc(a.descripcion)}<small>${d.con_linea_base ? `${badge(a.clasificacion)} ` : ''}${a.edt_ref ? esc(a.edt_ref) : ''}${a.es_hito ? ' · hito' : ''}${conSubs ? ` · ${subs.length} subactividad${subs.length === 1 ? '' : 'es'}` : ''}${a.predecesoras.length ? ` · depende de ${a.predecesoras.map((p) => esc((acts.find((y) => y.actividad_id === p.predecesora_id) || {}).numero || p.predecesora_id)).join(', ')}` : ''}</small>${togAcc}</td>
+      <td class="desc">${conSubs ? `<button type="button" class="btn peq desplegar sub-toggle" data-subtoggle aria-expanded="${!subsCerradas.has(a.actividad_id) ? 'true' : 'false'}" title="Mostrar u ocultar las subactividades">${!subsCerradas.has(a.actividad_id) ? '▾' : '▸'}</button>` : ''}${esc(a.descripcion)}<small>${d.con_linea_base ? `${badge(a.clasificacion)} ` : ''}${a.edt_ref ? esc(a.edt_ref) : ''}${a.es_hito ? ' · hito' : ''}${conSubs ? ` · ${subs.length} subactividad${subs.length === 1 ? '' : 'es'}${accEnSubs ? ` · ${accEnSubs === 1 ? '1 acción' : `${accEnSubs} acciones`} en sus subactividades` : ''}` : ''}${a.predecesoras.length ? ` · depende de ${a.predecesoras.map((p) => esc((acts.find((y) => y.actividad_id === p.predecesora_id) || {}).numero || p.predecesora_id)).join(', ')}` : ''}</small>${togAcc}</td>
       <td class="num" style="white-space:nowrap"><span class="mut2">Plan</span> ${ffc(a.inicio_plan)}–${ffc(a.fin_plan)}<br><span class="mut2">Real</span> ${a.inicio_real || a.fin_real ? `${a.inicio_real ? ffc(a.inicio_real) : '…'}–${a.fin_real ? ffc(a.fin_real) : '…'}` : '<span class="mut2">sin registro</span>'}</td>
       <td>${editable ? `<input class="en-linea num" type="number" min="0" max="100" step="5" value="${Number(a.avance)}" data-campo="avance" aria-label="Avance %">`
         : (conSubs || bloqueada) && editor && !res && !anul ? `<input class="en-linea num estado-calculado" type="number" value="${Number(a.avance)}" disabled aria-label="Avance %${bloqueada ? '' : ' (según sus subactividades)'}" title="${bloqueada ? 'Su entregable tiene conformidad: no se puede modificar' : 'El avance sale de sus subactividades'}">`
@@ -341,7 +349,7 @@ function pintarActividades(cont, d, editor) {
         ${pr.inicio_probable ? `<div class="prob ${esc(pr.situacion)}" style="${barra(pr.inicio_probable, pr.fin_probable)}" title="Probable: ${ff(pr.inicio_probable)} – ${ff(pr.fin_probable)} · avance ${pct(a.avance)}"><div class="lleno" style="width:${relleno(pr.inicio_probable, pr.fin_probable, a.avance)}%"></div></div>` : ''}${fuera(a, pr)}</div></td>
       <td>${!res && !anul ? `<div class="acc-botones">${esProfesional() ? '' : `<button class="btn peq${editor && !bloqueada ? ' b-editar' : ''}" data-editar="${a.actividad_id}"${bloqueada ? ` title="${conf ? `El Entregable ${conf.numero} tiene conformidad: la actividad ya no se edita` : 'Concluida por su entregable: no se edita'}"` : ''}>${editor && !bloqueada ? 'Editar' : 'Ver'}</button>`}${enSeguimiento(d.plan) ? `<button class="btn peq${esProfesional() && a.estado !== 'CONCLUIDA' && !bloqueada ? ' prim' : ' b-acciones'}" data-acciones="${a.actividad_id}" title="Acciones ejecutadas: registrar lo realizado, su avance y sus documentos">Acciones</button>` : ''}</div>` : ''}</td></tr>${filaAcc}${filasSub}`;
   }).join('')}</tbody></table>${paginador}`;
-  cont.querySelectorAll('tr.act-sub-seg').forEach((tr) => { tr.hidden = subsCerradas.has(Number(tr.dataset.subde)); });
+  cont.querySelectorAll('tr.act-sub-seg, tr.acc-de-sub').forEach((tr) => { tr.hidden = subsCerradas.has(Number(tr.dataset.subde)); });
   cont.querySelectorAll('[data-subtoggle]').forEach((b) => {
     b.onclick = () => {
       const id = Number(b.closest('tr').dataset.act);
@@ -351,7 +359,7 @@ function pintarActividades(cont, d, editor) {
   });
   conectarAccionesMini(cont, d.acciones, { alternar: (id) => { if (accAbiertas.has(id)) accAbiertas.delete(id); else accAbiertas.add(id); pintarActividades(cont, d, editor); }, alCerrar: () => window.sgfRefrescar && window.sgfRefrescar() });
   cont.querySelectorAll('[data-mes]').forEach((b) => { b.onclick = () => { const k = Number(b.dataset.mes); mesGantt.ym = k ? mover(mesGantt.ym, k) : String(d.corte).slice(0, 7); pintarActividades(cont, d, editor); }; });
-  cont.querySelectorAll('[data-acciones]').forEach((b) => { b.onclick = () => abrirAcciones(Number(b.dataset.acciones), { alCerrar: () => window.sgfRefrescar && window.sgfRefrescar() }); });
+  cont.querySelectorAll('[data-acciones]').forEach((b) => { b.onclick = () => abrirAcciones(Number(b.dataset.acciones), { subactividad: b.dataset.accionessub ?? null, alCerrar: () => window.sgfRefrescar && window.sgfRefrescar() }); });
   cont.querySelectorAll('[data-pag]').forEach((b) => { b.onclick = () => { paginaActual.n = Number(b.dataset.pag); pintarActividades(cont, d, editor); }; });
   conectarActividades(cont, d, editor);
 }
