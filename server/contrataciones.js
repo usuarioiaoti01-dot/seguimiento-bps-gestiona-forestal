@@ -36,7 +36,7 @@ function exigirRevision(enviada, actual) {
   if (Number(enviada) !== Number(actual)) throw error(409, 'Otro usuario modificó esta Orden de Servicio. Recargue y vuelva a intentar.', { actual });
 }
 
-function crearContrataciones({ servicio, repo, almacen, leerDocumento = null, extraerTdrConIA = null }) {
+function crearContrataciones({ servicio, repo, almacen, leerDocumento = null, extraerTdrConIA = null, cronograma = null }) {
   // ---------------------------------------------------------------- PDF temporales (se suben antes de registrar)
   const temporales = new Map(); // token -> { usuario, nombre, buffer, creado }
   const limpiar = () => { const t = Date.now(); for (const [k, v] of temporales) if (t - v.creado > TTL_TEMPORAL) temporales.delete(k); };
@@ -402,13 +402,36 @@ function crearContrataciones({ servicio, repo, almacen, leerDocumento = null, ex
     return { errores, advertencias, entregables: resultado, cambios, quitar: omitidos.filter((x) => x.estado === 'PENDIENTE'), plazoOS, cambiaPlazoOS, fin: notif && Number.isInteger(plazoOS) ? aFecha(aDia(notif) + plazoOS) : null };
   }
 
-  /** Vista previa de la corrección (no escribe): fechas resultantes, cambios, errores y advertencias. */
-  async function previsualizarCorreccion(contrato_id, entrada) {
-    const { d, k, proy, entregables } = await contexto(contrato_id, false);
+  /**
+   * Hitos del plan cuya ventana cambia con la corrección: la de un entregable va del plazo del anterior al suyo, así que
+   * cambia si cambia su plazo o el del anterior (y los entregables nuevos).
+   */
+  function hitosQueCambian(entregables, nuevos) {
+    const antes = new Map(entregables.map((e) => [Number(e.numero), Number(e.plazo_dias)]));
+    const despues = [...nuevos].sort((a, b) => a.numero - b.numero);
+    return despues.filter((e, i) => antes.get(Number(e.numero)) !== Number(e.plazo_dias)
+      || (i > 0 && antes.get(Number(despues[i - 1].numero)) !== Number(despues[i - 1].plazo_dias))).map((e) => Number(e.numero));
+  }
+
+  /** Efecto de la corrección en el cronograma del plan (formulación): qué hitos se ajustan y cómo quedan. */
+  async function efectoCronograma(c, k, r, ctx) {
+    if (!cronograma || !k.fecha_notificacion || !c) return null;
+    const hitos = hitosQueCambian(r.entregablesPrevios, r.entregables);
+    if (!hitos.length) return null;
+    try {
+      const aj = await cronograma.ajusteCronograma(c.consultor_id, { entregables: r.entregables.map((e) => ({ numero: e.numero, plazo_dias: e.plazo_dias, estado: e.estado })), hitos }, ctx);
+      return { ...aj, hitos_ajustados: hitos };
+    } catch (err) { return { aplicable: false, motivo: err.message, hitos: [], cambios: [] }; }
+  }
+
+  /** Vista previa de la corrección (no escribe): fechas resultantes, cambios, errores, advertencias y efecto en el plan. */
+  async function previsualizarCorreccion(contrato_id, entrada, ctx = null) {
+    const { d, k, c, proy, entregables } = await contexto(contrato_id, false);
     exigirOS(k, proy);
     if (!['REGISTRADA', 'EN_EJECUCION'].includes(k.estado_contratacion)) throw error(409, 'Solo se corrigen los entregables de una Orden de Servicio registrada o en ejecución');
     const r = evaluarCorreccion({ d, k, entregables, entrada });
-    return { errores: r.errores, advertencias: r.advertencias, entregables: r.entregables, cambios: r.cambios, fin: r.fin, plazo_dias: r.plazoOS, notificada: !!k.fecha_notificacion };
+    const plan = !r.errores.length && ctx ? await efectoCronograma(c, k, { ...r, entregablesPrevios: entregables }, ctx) : null;
+    return { errores: r.errores, advertencias: r.advertencias, entregables: r.entregables, cambios: r.cambios, fin: r.fin, plazo_dias: r.plazoOS, notificada: !!k.fecha_notificacion, cronograma: plan };
   }
 
   /**
@@ -457,7 +480,16 @@ function crearContrataciones({ servicio, repo, almacen, leerDocumento = null, ex
       return (await t.actualizar('contrato', k.contrato_id, {}, { ...base, revision: k.revision, tocar: true })).fila;
     });
     await servicio.recalcularYGuardar(ctx.usuario, texto);
-    return { cambios: r.cambios, advertencias: r.advertencias, revision: contrato.revision, fin: contrato.fecha_fin || null };
+    // el cronograma del plan (aún no aprobado) se ajusta a las nuevas fechas límite de los hitos que cambiaron
+    let plan = null;
+    const hitos = cronograma && k.fecha_notificacion ? hitosQueCambian(entregables, r.entregables) : [];
+    if (hitos.length) {
+      try {
+        const aj = await cronograma.ajustarCronograma(c.consultor_id, { hitos, motivo: `Cronograma ajustado por la corrección de los entregables de la Orden de Servicio N.° ${k.numero}` }, ctx);
+        plan = { aplicado: aj.aplicado, hitos: aj.hitos };
+      } catch (err) { plan = { aplicado: 0, motivo: err.message }; }
+    }
+    return { cambios: r.cambios, advertencias: r.advertencias, revision: contrato.revision, fin: contrato.fecha_fin || null, cronograma: plan };
   }
 
   /**

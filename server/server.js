@@ -142,7 +142,7 @@ async function crearApp() {
   // Cada manejador corre dentro del alcance del usuario (permisos.js): el repositorio rechaza escrituras fuera de su equipo
   const h = (fn) => (req, res, next) => permisos.ejecutarConAlcance(permisos.alcanceDe(req.usuario), () => Promise.resolve().then(() => fn(req, res)))
     .then((r) => { if (!res.headersSent) res.json(r ?? { ok: true }); }).catch(next);
-  const contrataciones = crearContrataciones({ servicio, repo, almacen, leerDocumento: leerArchivo, extraerTdrConIA: (a) => agente.extraerDocumento({ ...a, modo: 'tdr' }) });
+  const contrataciones = crearContrataciones({ servicio, repo, almacen, leerDocumento: leerArchivo, extraerTdrConIA: (a) => agente.extraerDocumento({ ...a, modo: 'tdr' }), cronograma: formulacion });
   const supervision = crearSupervision({ servicio, repo, almacen, contrataciones });
   const lineaBase = crearLineaBase({ servicio, repo, almacen, contrataciones, leerDocumento: leerArchivo, quitarMontos, extraerConIA: config.ia.claveApi ? (a, modo) => agente.extraerDocumento({ ...a, modo }) : null,
     seleccionarConIA: config.ia.claveApi ? (a) => agente.seleccionarLineaBase(a) : null });
@@ -447,6 +447,9 @@ async function crearApp() {
     }).catch(next);
   });
   app.post('/api/formulacion/actividades/:id/quitar', seg.requiere('LECTOR'), h((req) => formulacion.quitarActividad(req.params.id, ctxF(req))));
+  // ajustar el cronograma a las fechas límite de los entregables: vista previa (GET) y aplicación (POST)
+  app.get('/api/formulacion/:id/ajuste-plazos', seg.requiere('LECTOR'), h((req) => formulacion.ajusteCronograma(req.params.id, {}, ctxF(req))));
+  app.post('/api/formulacion/:id/ajuste-plazos', seg.requiere('LECTOR'), h((req) => formulacion.ajustarCronograma(req.params.id, { motivo: 'Cronograma ajustado a las fechas límite de los entregables (Formular plan de trabajo)' }, ctxF(req))));
   app.post('/api/formulacion/:id/transicion', seg.requiere('LECTOR'), h((req) => formulacion.transicion(req.params.id, (req.body || {}).accion, (req.body || {}).comentario, ctxF(req), { fechas: (req.body || {}).fechas })));
   // PDF del plan aprobado: lo genera solo el Administrador y queda como el PDF del plan (versión anterior conservada)
   app.post('/api/formulacion/:id/pdf', seg.requiere('ADMIN'), h(async (req) => {
@@ -676,8 +679,8 @@ async function crearApp() {
   }));
   app.post('/api/contratos/:id/entregables', seg.requiere('EDITOR'), h((req) => contrataciones.reemplazarEntregables(req.params.id, (req.body || {}).entregables, (req.body || {}).revision, ctx(req))));
   // Corrección de los entregables (OS registrada o en ejecución): vista previa, aplicación y cotejo con el TDR guardado
-  app.post('/api/contratos/:id/entregables/previsualizar', seg.requiere('EDITOR'), h((req) => contrataciones.previsualizarCorreccion(req.params.id, req.body || {})));
-  app.post('/api/contratos/:id/entregables/corregir', seg.requiere('EDITOR'), h((req) => contrataciones.corregirEntregables(req.params.id, req.body || {}, ctx(req))));
+  app.post('/api/contratos/:id/entregables/previsualizar', seg.requiere('EDITOR'), h((req) => contrataciones.previsualizarCorreccion(req.params.id, req.body || {}, ctxF(req))));
+  app.post('/api/contratos/:id/entregables/corregir', seg.requiere('EDITOR'), h((req) => contrataciones.corregirEntregables(req.params.id, req.body || {}, ctxF(req))));
   app.post('/api/contratos/:id/entregables/cotejar-tdr', seg.requiere('EDITOR'), h((req) => contrataciones.cotejarTdr(req.params.id, ctx(req))));
   app.post('/api/contratos/:id/notificacion/previsualizar', seg.requiere('EDITOR'), h((req) => contrataciones.previsualizarNotificacion(req.params.id, req.body || {})));
   app.post('/api/contratos/:id/notificacion', seg.requiere('EDITOR'), h((req) => contrataciones.notificar(req.params.id, req.body || {}, ctx(req))));

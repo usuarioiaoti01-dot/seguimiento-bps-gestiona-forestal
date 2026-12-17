@@ -201,4 +201,98 @@ function pedidos({ actividades, faltantesIA = [], diasPeriodo = null }) {
   return out.slice(0, 12);
 }
 
-module.exports = { componerPlan, dictaminar, pedidos, ventanasEntregables, faltantesDe, asignarHitosPorDias };
+/**
+ * Reparte `total` días entre unidades con peso (los días que tienen hoy): en proporción, mínimo 1 cada una.
+ * Si hay más unidades que días, cada una queda con 1 (el total resultante excede al pedido).
+ */
+function repartir(unidades, total) {
+  if (!unidades.length) return;
+  const suma0 = unidades.reduce((t, u) => t + u.w, 0) || unidades.length;
+  unidades.forEach((u) => { u.v = Math.max(1, Math.floor(((u.w || 1) * total) / suma0)); });
+  let suma = unidades.reduce((t, u) => t + u.v, 0);
+  const orden = [...unidades].sort((x, y) => y.w - x.w);
+  let vueltas = 0;
+  for (let k = 0; suma > total && vueltas < orden.length * 100; k = (k + 1) % orden.length, vueltas += 1) if (orden[k].v > 1) { orden[k].v -= 1; suma -= 1; }
+  for (let k = 0; suma < total; k = (k + 1) % orden.length) { orden[k].v += 1; suma += 1; }
+}
+
+/**
+ * Ajusta los días del plan para que cada hito termine en la fecha límite de su entregable (función pura).
+ * Las actividades van una tras otra desde el inicio del periodo; la ventana de cada entregable son los días hábiles
+ * desde el día siguiente al plazo del anterior hasta el suyo, y el HITO 0 (plan de trabajo) comparte la del primero.
+ * Cada hito ajustado recibe los días que faltan para llegar a su fecha límite (los que sobran o faltan en un hito
+ * anterior se compensan en el siguiente), repartidos en proporción a los días que ya tenía cada actividad o
+ * subactividad, con un mínimo de 1; el HITO 0 conserva sus días si dejan al menos 1 a cada actividad del HITO 1.
+ * @param {object} p
+ * @param {Array} p.actividades  del plan, en su orden (con `hito_numero`, `dias_plan` y `subactividades` en JSON)
+ * @param {Array} p.entregables  [{ numero, plazo_dias }] (los vigentes o los que quedarían tras una corrección)
+ * @param {string} p.inicio      inicio del periodo (AAAA-MM-DD)
+ * @param {Array<number>|null} p.hitos  números de entregable a ajustar (null = todos)
+ * @returns {{ ajustable: boolean, motivo?: string, hitos: Array, cambios: Array }}
+ */
+function ajustarAPlazos({ actividades = [], entregables = [], inicio, feriados = [], hitos = null }) {
+  const ventanas = ventanasEntregables(entregables, inicio, feriados);
+  if (!ventanas.size) return { ajustable: false, motivo: 'Los entregables no tienen plazos para calcular sus fechas límite', hitos: [], cambios: [] };
+  if (actividades.some((a) => claveHito(a) === 999)) return { ajustable: false, motivo: 'Hay actividades sin hito asignado: indique a qué entregable aporta cada una', hitos: [], cambios: [] };
+  const cal = crearCalendario({ tipo: 'HABILES', feriados });
+  const nums = [...ventanas.keys()].sort((a, b) => a - b);
+  const grupo = (a) => (claveHito(a) === 0 ? nums[0] : claveHito(a));
+  const subsDe = (a) => { try { const x = JSON.parse(a.subactividades || '[]'); return Array.isArray(x) ? x : []; } catch { return []; } };
+  // días nuevos de cada actividad (y de sus subactividades)
+  const nuevo = new Map(actividades.map((a) => [a, { dias: Number(a.dias_plan) || 1, subs: subsDe(a).map((s) => ({ ...s })) }]));
+  const diasDe = (a) => Number(a.dias_plan) || 1;
+  let usado = 0; let acum = 0;
+  const resumen = [];
+  for (const n of nums) {
+    const v = ventanas.get(n);
+    acum += v.dias;
+    const acts = actividades.filter((a) => grupo(a) === n);
+    const antes = acts.reduce((t, a) => t + diasDe(a), 0);
+    const ajustar = !hitos || hitos.map(Number).includes(n);
+    if (!acts.length || !ajustar) { usado += antes; resumen.push({ numero: n, ajustado: false, desde: v.desde, hasta: v.hasta, dias_ventana: v.dias, dias_antes: antes, dias: antes, actividades: acts.length }); continue; }
+    const objetivo = acum - usado;
+    const unidades = [];
+    for (const a of acts) {
+      const x = nuevo.get(a);
+      if (x.subs.length) x.subs.forEach((s) => unidades.push({ a, s, w: Number(s.d) || 1, cero: claveHito(a) === 0 }));
+      else unidades.push({ a, w: diasDe(a), cero: claveHito(a) === 0 });
+    }
+    const total = Math.max(unidades.length, objetivo);
+    const ceros = unidades.filter((u) => u.cero); const resto = unidades.filter((u) => !u.cero);
+    const diasCero = ceros.reduce((t, u) => t + u.w, 0);
+    if (ceros.length && resto.length && total - diasCero >= resto.length) { ceros.forEach((u) => { u.v = u.w; }); repartir(resto, total - diasCero); } else repartir(unidades, total);
+    for (const u of unidades) { if (u.s) u.s.d = u.v; else nuevo.get(u.a).dias = u.v; }
+    for (const a of acts) { const x = nuevo.get(a); if (x.subs.length) x.dias = x.subs.reduce((t, s) => t + (Number(s.d) || 0), 0); }
+    usado += total;
+    resumen.push({ numero: n, ajustado: true, desde: v.desde, hasta: v.hasta, dias_ventana: v.dias, dias_antes: antes, dias: total, actividades: acts.length, excede: total > objetivo });
+  }
+  // fechas antes y después (una tras otra desde el inicio del periodo), para mostrar el efecto por hito
+  const fechas = (diasPor) => {
+    let cursor = aDia(inicio); const m = new Map();
+    for (const a of actividades) { const ini = cal.siguienteLaborable(cursor); const fin = cal.finDesde(ini, diasPor(a)); m.set(a, { ini, fin }); cursor = fin + 1; }
+    return m;
+  };
+  const f0 = fechas(diasDe); const f1 = fechas((a) => nuevo.get(a).dias);
+  const iso = (n) => new Date(n * DIA).toISOString().slice(0, 10);
+  for (const h of resumen) {
+    const acts = actividades.filter((a) => grupo(a) === h.numero && claveHito(a) !== 0);
+    const delGrupo = actividades.filter((a) => grupo(a) === h.numero);
+    const ult = (m, xs) => (xs.length ? iso(Math.max(...xs.map((a) => m.get(a).fin))) : null);
+    h.fin_antes = ult(f0, acts.length ? acts : delGrupo); h.fin = ult(f1, acts.length ? acts : delGrupo);
+    h.fecha_limite = h.hasta;
+    h.excede = !!(h.fin && h.fin > h.hasta);
+  }
+  const cambios = [];
+  for (const a of actividades) {
+    const x = nuevo.get(a);
+    const subsAntes = subsDe(a);
+    const cambianSubs = x.subs.some((s, i) => Number(s.d) !== Number(subsAntes[i].d));
+    if (x.dias !== diasDe(a) || cambianSubs) {
+      cambios.push({ actividad_id: a.actividad_id, numero: a.numero, hito: claveHito(a), descripcion: a.descripcion, dias_antes: diasDe(a), dias: x.dias,
+        subactividades: x.subs.length ? x.subs : null, fin_antes: iso(f0.get(a).fin), fin: iso(f1.get(a).fin) });
+    }
+  }
+  return { ajustable: true, hitos: resumen, cambios };
+}
+
+module.exports = { componerPlan, dictaminar, pedidos, ventanasEntregables, faltantesDe, asignarHitosPorDias, ajustarAPlazos };

@@ -2,6 +2,7 @@
 // Las fechas oficiales las calcula y valida el servidor (vista previa antes de guardar); aquí solo se vinculan el plazo
 // y la fecha límite para que quien corrige pueda escribir cualquiera de los dos.
 import { api, esc, ff, modal, aviso, fallo } from '../util.js';
+import { efectoAjuste } from './formulacion.js';
 
 const sumar = (f, n) => { const d = new Date(`${f}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const dias = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
@@ -128,7 +129,16 @@ function confirmacion(vp, est) {
       return `<div class="alerta"><span class="badge b-ambar">${esc(TIPO[c.tipo] || c.tipo)}${c.numero ? ` · entregable ${c.numero}` : ''}</span><div class="d">${linea}</div></div>`;
     }).join('')}
     ${(vp.advertencias || []).map((x) => `<div class="d" style="color:var(--ambar)">▲ ${esc(x)}</div>`).join('')}
+    ${cronograma(vp.cronograma)}
     <div class="mut2" style="margin-top:8px">Sustento: ${esc(est.sustento || 'sin indicar')} · Motivo: ${esc(est.motivo)}</div>`;
+}
+
+/** Efecto de la corrección en el cronograma del plan de trabajo (si lo tiene y aún no está aprobado). */
+function cronograma(cr) {
+  if (!cr) return '';
+  if (!cr.aplicable) return `<div class="alerta"><span class="badge b-gris">Plan de trabajo</span><div class="d">El cronograma no se ajusta solo: ${esc(cr.motivo)}</div></div>`;
+  if (!cr.cambios.length) return '<div class="alerta"><span class="badge b-verde">Plan de trabajo</span><div class="d">El cronograma ya cumple las nuevas fechas límite: no cambia.</div></div>';
+  return `<h3 style="margin:12px 0 4px">El cronograma del plan de trabajo se ajusta</h3>${efectoAjuste(cr)}`;
 }
 
 /**
@@ -167,8 +177,10 @@ export async function corregirEntregables(c, d) {
     const ok = await modal({ titulo: 'Confirmar la corrección', ancho: 760, contenido: confirmacion(vp, est), botones: [{ texto: 'Volver', valor: 'volver' }, { texto: 'Confirmar y guardar', clase: 'prim', valor: 'ok' }] });
     if (ok.valor !== 'ok') continue;
     try {
-      await api('POST', `/contratos/${k.contrato_id}/entregables/corregir`, { ...aEnvio(est), motivo: est.motivo, sustento: est.sustento, revision: k.revision });
-      aviso('Entregables corregidos · fechas y alertas recalculadas', 'exito');
+      const x = await api('POST', `/contratos/${k.contrato_id}/entregables/corregir`, { ...aEnvio(est), motivo: est.motivo, sustento: est.sustento, revision: k.revision });
+      const cr = x.cronograma;
+      aviso(`Entregables corregidos · fechas y alertas recalculadas${cr && cr.aplicado ? ` · cronograma del plan ajustado (${cr.aplicado} actividad(es))` : ''}`, 'exito');
+      if (cr && !cr.aplicado && cr.motivo) aviso(`El cronograma del plan no se ajustó: ${cr.motivo}`, 'error');
       return true;
     } catch (err) { fallo(err); if (err.estado === 409) return false; est.errores = [err.message]; }
   }

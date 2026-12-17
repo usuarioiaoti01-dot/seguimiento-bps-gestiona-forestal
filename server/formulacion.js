@@ -18,7 +18,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { generarPdfPlan } = require('./plan-trabajo-pdf');
 const { planDeTablas, normalizarPlan } = require('./documentos/plan');
-const { componerPlan, dictaminar, pedidos, asignarHitosPorDias } = require('./documentos/asistente-plan');
+const { componerPlan, dictaminar, pedidos, asignarHitosPorDias, ajustarAPlazos } = require('./documentos/asistente-plan');
 const { claveHito, resumenHitos, faltantesHitos, tituloHito } = require('./hitos');
 const { cotejoPuro } = require('./linea-base');
 
@@ -663,6 +663,48 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
   }
 
   /**
+   * Efecto de ajustar el cronograma a las fechas límite de los entregables (no escribe): cada hito termina en la fecha
+   * límite de su entregable (`ajustarAPlazos`). `entregables` permite simular los que quedarían tras una corrección y
+   * `hitos`, limitar el ajuste a los entregables cuyo plazo cambió. Solo para planes que aún no se aprueban: un plan en
+   * seguimiento se reprograma actividad por actividad, con su motivo.
+   */
+  async function ajusteCronograma(consultor_id, { entregables = null, hitos = null } = {}, ctx) {
+    const c = await contexto(consultor_id, ctx);
+    const no = (motivo) => ({ aplicable: false, motivo, plan_estado: c.plan ? c.plan.estado : null, hitos: [], cambios: [] });
+    if (!c.plan) return no('El profesional aún no tiene plan de trabajo');
+    const acts = activasDe(c.d, c.plan);
+    if (!acts.length) return no('El plan aún no tiene actividades');
+    if (c.plan.estado === 'APROBADO') return no('El plan ya está aprobado y en seguimiento: sus fechas no se ajustan solas; reprograme las actividades que correspondan (con su motivo)');
+    if (!permisos(c.plan, ctx, consultor_id).puedeEditar) return no('El plan está en una etapa de revisión en la que su perfil no puede modificarlo: el ajuste lo hace quien lo revisa, desde «Formular plan de trabajo»');
+    if (!c.adenda) return no('La Orden de Servicio aún no tiene periodo (notificación): no hay fechas límite que respetar');
+    const ents = (entregables || entregablesDe(c)).filter((e) => e.estado !== 'ANULADO');
+    const r = ajustarAPlazos({ actividades: acts, entregables: ents, inicio: String(c.adenda.fecha_inicio).slice(0, 10), feriados: c.d.feriados || [], hitos });
+    if (!r.ajustable) return no(r.motivo);
+    return { aplicable: true, plan_id: c.plan.plan_id, plan_estado: c.plan.estado, hitos: r.hitos, cambios: r.cambios };
+  }
+
+  /** Aplica el ajuste: nuevos días de las actividades (y subactividades) y fechas recalculadas, con su motivo. */
+  async function ajustarCronograma(consultor_id, { entregables = null, hitos = null, motivo = null } = {}, ctx) {
+    const aj = await ajusteCronograma(consultor_id, { entregables, hitos }, ctx);
+    if (!aj.aplicable) throw error(409, aj.motivo);
+    if (!aj.cambios.length) return { ...aj, aplicado: 0 };
+    const c = await contexto(consultor_id, ctx);
+    const texto = motivo || 'Cronograma ajustado a las fechas límite de los entregables';
+    const vigentes = new Map(c.d.actividades.map((a) => [a.actividad_id, a]));
+    await repo.transaccion(async (t) => {
+      for (const x of aj.cambios) {
+        const a = vigentes.get(x.actividad_id);
+        const campos = { dias_plan: x.dias };
+        if (x.subactividades) campos.subactividades = JSON.stringify(x.subactividades);
+        await t.actualizar('actividad', x.actividad_id, campos, { usuario: ctx.usuario, motivo: `${texto}: días ${x.dias_antes} → ${x.dias}`, origen: ctx.origen || 'UI', consultor_id: c.consultor.consultor_id, accion: 'REPROGRAMAR', revision: a ? a.revision : undefined });
+      }
+    });
+    await recalcularFechas(c.plan.plan_id, aDia(c.adenda.fecha_inicio), ctx, texto);
+    await servicio.recalcularYGuardar(ctx.usuario, texto);
+    return { ...aj, aplicado: aj.cambios.length };
+  }
+
+  /**
    * Fechas que tendría el plan si sus actividades corren una tras otra desde `desde` (día numérico), sin grabar nada.
    * Sirve para que el Director OTI elija al aprobar: conservar las del plan o contarlas desde la aprobación.
    */
@@ -799,7 +841,7 @@ function crearFormulacion({ servicio, repo, docs = null, planesPdf = null, almac
     return { planes, actividades };
   }
 
-  return { detalle, historialGeneral, generarPdf, agregarDocumento, quitarDocumento, rutaDocumento, guardarCabecera, agregarActividad, previsualizarPlan, aplicarPlan, asistenteContexto, asistenteSubir, asistenteQuitar, asistenteAnalizar, asistenteGenerar, rutaOrigen, modificarActividad, quitarActividad, transicion, reiniciarPlanes };
+  return { detalle, historialGeneral, generarPdf, agregarDocumento, quitarDocumento, rutaDocumento, guardarCabecera, agregarActividad, previsualizarPlan, aplicarPlan, ajusteCronograma, ajustarCronograma, asistenteContexto, asistenteSubir, asistenteQuitar, asistenteAnalizar, asistenteGenerar, rutaOrigen, modificarActividad, quitarActividad, transicion, reiniciarPlanes };
 }
 
 module.exports = { crearFormulacion };

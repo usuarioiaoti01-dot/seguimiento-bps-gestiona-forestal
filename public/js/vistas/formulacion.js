@@ -188,7 +188,7 @@ ${lineaHitos(d)}
         <div class="opcion-plan opcion-asist">${avatarIA('formulacion', 40)}<b>${ASISTENTES.formulacion.nombre}</b><span>Suba el plan elaborado, el cronograma o los TDR: el asistente los analiza y arma el plan. Si la información alcanza, lo genera al confirmar; si alcanza en parte, le muestra lo que sirve y le pide lo que falta.</span><button type="button" class="btn prim" id="o-asistente">Formular con el asistente</button></div>
         <div class="opcion-plan"><b>Cargar un documento con el plan</b><span>Si ya tiene el plan elaborado en Excel, CSV, PDF o Word, súbalo: se lee, se le muestra lo que se entendió y al confirmar se genera el plan en la aplicación.</span><button type="button" class="btn" id="o-importar">Cargar documento del plan</button></div>
         <div class="opcion-plan"><b>Registrar las actividades una a una</b><span>Complete cada actividad con sus subactividades, su producto o evidencia y sus días hábiles; las fechas las calcula la aplicación.</span><button type="button" class="btn" id="o-agregar">Agregar actividad</button></div></div></div>` : ''}
-      ${(d.hitos || []).length && d.actividades.length ? `<div class="hitos-acciones"><span class="mut2">${d.hitos.filter((h) => h.numero !== null).length} hitos · pulse un hito para mostrar u ocultar sus actividades</span><button type="button" class="btn peq" id="b-desplegar-hitos">Desplegar todos</button><button type="button" class="btn peq" id="b-plegar-hitos">Plegar todos</button></div>` : ''}
+      ${(d.hitos || []).length && d.actividades.length ? `<div class="hitos-acciones"><span class="mut2">${d.hitos.filter((h) => h.numero !== null).length} hitos · pulse un hito para mostrar u ocultar sus actividades</span>${ed && per && d.hitos.some((h) => h.fecha_limite && !h.limite_referencial) ? `<button type="button" class="btn peq ${d.hitos.some((h) => h.excede) ? 'b-aviso' : ''}" id="b-ajustar-plazos" title="Reparte los días de cada hito para que termine en la fecha límite de su entregable">Ajustar a las fechas límite</button>` : ''}<button type="button" class="btn peq" id="b-desplegar-hitos">Desplegar todos</button><button type="button" class="btn peq" id="b-plegar-hitos">Plegar todos</button></div>` : ''}
       <div class="cuerpo sin"><table class="tabla-plan">
         <thead><tr><th class="c-tog"></th><th class="c-num">N.°</th><th class="c-act">Actividad</th><th class="c-prod">Producto / evidencia verificable</th><th class="c-doc">Documentos</th><th class="c-fecha">Inicio</th><th class="c-fecha">Fin</th><th class="c-dias d">Días háb.</th><th class="c-acc"><span class="solo-lector">Acciones</span></th></tr></thead>
         ${conHitos(d, (a) => `<tbody class="grupo${a.agregada_por ? ' de-jefe' : ''}" data-id="${a.actividad_id}"><tr class="act-cab"><td>${subDe(a).length ? '<button type="button" class="btn peq desplegar" data-desplegar aria-expanded="true" title="Mostrar u ocultar las subactividades">▾</button>' : ''}</td><td class="num"><b>${esc(a.numero)}</b></td>
@@ -469,6 +469,7 @@ ${lineaHitos(d)}
     const todos = (plegar) => { el.querySelectorAll('.hito-cab').forEach((c) => { if (!c.querySelector('[data-plegar-hito]').disabled) plegarHito(c, plegar); }); recordar(); };
     on('#b-plegar-hitos', () => todos(true));
     on('#b-desplegar-hitos', () => todos(false));
+    on('#b-ajustar-plazos', () => ajustarAPlazos(d.consultor.consultor_id).then((ok) => { if (ok) recargar(); }));
     el.querySelectorAll('[data-ir-hito]').forEach((b) => {
       b.onclick = () => {
         const cab = el.querySelector(`.hito-cab[data-hito="${b.dataset.irHito}"]`); if (!cab) return;
@@ -516,4 +517,26 @@ ${lineaHitos(d)}
     on('#b-aprobar', () => aprobarPlan());
   }
   pintar();
+}
+
+/** Tabla del efecto del ajuste por hito: días y fin antes → después frente a la fecha límite. */
+export function efectoAjuste(aj) {
+  const fila = (h) => `<tr><td><b>${esc(h.numero === 0 ? 'HITO 0' : `HITO ${h.numero}`)}</b>${h.ajustado ? '' : ' <span class="mut2">(sin cambio)</span>'}</td><td class="d">${h.dias_antes} → <b>${h.dias}</b></td><td>${h.fin_antes ? ff(h.fin_antes) : '—'} → <b class="${h.excede ? 'bad' : ''}">${h.fin ? ff(h.fin) : '—'}</b></td><td>${ff(h.fecha_limite)}</td></tr>`;
+  const exceden = aj.hitos.filter((h) => h.excede);
+  return `<div class="tabla-env"><table class="corr-tabla"><thead><tr><th>Hito</th><th class="d">Días hábiles</th><th>Termina</th><th>Fecha límite</th></tr></thead><tbody>${aj.hitos.map(fila).join('')}</tbody></table></div>
+    <p class="mut2" style="margin:6px 0 0">El HITO 0 (plan de trabajo) comparte el plazo del primer entregable. Se ajustan ${aj.cambios.length} actividad(es); los días se reparten en proporción a los que tenía cada actividad o subactividad (mínimo 1).</p>
+    ${exceden.length ? `<div class="alerta"><span class="badge b-rojo">No cabe</span><div class="d">${exceden.map((h) => `HITO ${h.numero}: tiene más actividades o subactividades (${h.dias}) que días hábiles hasta su fecha límite; aun con 1 día cada una termina el ${ff(h.fin)}.`).join(' ')} Agrupe o retire actividades.</div></div>` : ''}`;
+}
+
+/** Ajusta el cronograma del plan a las fechas límite de los entregables (vista previa y confirmación). */
+async function ajustarAPlazos(consultor_id) {
+  let aj;
+  try { aj = await api('GET', `/formulacion/${consultor_id}/ajuste-plazos`); } catch (err) { fallo(err); return false; }
+  if (!aj.aplicable) { await modal({ titulo: 'Ajustar a las fechas límite', contenido: `<p>${esc(aj.motivo)}</p>`, botones: [{ texto: 'Entendido', valor: null, clase: 'prim' }] }); return false; }
+  if (!aj.cambios.length) { aviso('El cronograma ya termina cada hito en la fecha límite de su entregable', 'exito'); return false; }
+  const r = await modal({ titulo: 'Ajustar el cronograma a las fechas límite', ancho: 760,
+    contenido: `<p class="mut" style="margin:0 0 8px">Cada hito pasará a terminar en la fecha límite de su entregable. Las fechas se recalculan y el cambio queda en la bitácora.</p>${efectoAjuste(aj)}`,
+    botones: [{ texto: 'Cancelar', valor: null }, { texto: 'Ajustar el cronograma', clase: 'prim', valor: 'ok' }] });
+  if (r.valor !== 'ok') return false;
+  try { const x = await api('POST', `/formulacion/${consultor_id}/ajuste-plazos`, {}); aviso(`Cronograma ajustado: ${x.aplicado} actividad(es) con nuevos días`, 'exito'); return true; } catch (err) { fallo(err); return false; }
 }
